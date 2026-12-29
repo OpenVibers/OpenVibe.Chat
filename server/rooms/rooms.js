@@ -140,6 +140,11 @@ async function bySlug(slug) {
     return await db.get('SELECT * FROM rooms WHERE slug = ? AND archived_at IS NULL', [String(slug || '').toLowerCase()]) || null;
 }
 
+/** The room by id as it is now, or null once archived (the join's read after subscribing, server/chat/chat-server.js). */
+async function byId(id) {
+    return await db.get('SELECT * FROM rooms WHERE id = ? AND archived_at IS NULL', [id]) || null;
+}
+
 /**
  * Whether a page of `room` counts its opens in Media now (the page's data-ov-view-open markers, server/web/pages.js and
  * server/web/server-pages.js): a public room that is not a Vibe chat, and for a server's channel a public server too.
@@ -921,7 +926,7 @@ module.exports = {
     LIMITS,
     isWorkspace, isStaffRoom,
     postAsAi,
-    ensureSchema, create, list, bySlug, access, viewsCounted, join, leave, post, editMessage, history, historyPage, markRead, deleteMessage, setRole, update, setLinkPreviews, members, publicRoom, messageById,
+    ensureSchema, create, list, bySlug, byId, access, viewsCounted, join, leave, post, editMessage, history, historyPage, markRead, deleteMessage, setRole, update, setLinkPreviews, members, publicRoom, messageById,
     attach, detach, attachments, joinRoleOf, unreadTotal, isStaff, siteBanned, insightOn, POSTERS, TALKERS,
     RoomError, SLUG_RE, KINDS, ROLES, KIND_ROLES, JOIN_ROLE, JOIN_ROLES_CALL, ATTACH_SERVICES, _reset,
 };

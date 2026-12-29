@@ -584,14 +584,18 @@ async function archive(server, actor) {
     const a = await access(server, actor);
     if (!a.owner && !a.staff) fail(403, 'servers.not_owner', 'Only the owner deletes the server');
     const sv = require('../web/server-views');
+    let archived = [];
     await db.tx(async () => {
         await db.run('UPDATE rooms SET archived_at = ov_now() WHERE server_id = ? AND archived_at IS NULL', [server.id]);
         await db.run('UPDATE chat_server_invites SET revoked_at = ov_now() WHERE server_id = ? AND revoked_at IS NULL', [server.id]);
         await db.run('UPDATE chat_servers SET archived_at = ov_now() WHERE id = ?', [server.id]);
         // Archived server: no former owner may keep reading its Media audience rows (queued with the archive).
-        await sv.queueOwnership(sv.ownershipRefsForServer(server, await db.all('SELECT id, channel_slug FROM rooms WHERE server_id = ?', [server.id]), null));
+        archived = await db.all('SELECT id, channel_slug FROM rooms WHERE server_id = ?', [server.id]);
+        await sv.queueOwnership(sv.ownershipRefsForServer(server, archived, null));
     });
-    leaveArchived((await db.all('SELECT id FROM rooms WHERE server_id = ?', [server.id])).map((r) => r.id));
+    // The rooms read in the archive itself: once it is committed no further read may stand between it and the open
+    // tabs, since a request failing here could not be retried (the server is no longer found).
+    leaveArchived(archived.map((r) => r.id));
     await sv.flushOwnershipOutbox().catch(() => false);
     if (!a.owner) await db.logModerationAction({ scope_type: 'server', scope_id: server.slug, actor_user_id: actor.id, target_user_id: server.owner_id, action_type: 'server_delete', details: {} });
 }

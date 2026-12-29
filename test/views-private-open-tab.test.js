@@ -512,4 +512,167 @@ t('a rendered forum or channel page whose channel is deleted sends Media no 60 s
     } finally { forum.list = keep; config.media.serverOpens = false; }
 });
 
+// ── Review of #942 on d70dbdc1 ──
+
+/** The server's end of bob's socket following `roomId` (one per case). */
+function serverEnd(roomId) {
+    const found = [...h.chatServer.clients].filter(([, c]) => c.roomId != null && Number(c.roomId) === Number(roomId) && c.user && c.user.id === bob.id);
+    assert.strictEqual(found.length, 1, 'one socket of bob follows the room');
+    return found[0][0];
+}
+/** Its send buffer reads as full (262,145 bytes, over MAX_SEND_BACKPRESSURE): sendTo() drops every frame for it. */
+function fillBuffer(end) { Object.defineProperty(end, 'bufferedAmount', { configurable: true, get: () => 256 * 1024 + 1 }); }
+const closedOf = (ws) => new Promise((r) => { if (ws.readyState === 3) r(); else ws.once('close', r); });
+// bob joins a server for every case: the per-minute join limit starts over for each test below.
+const freshLimits = () => require('../server/net/actor-limits').limits.reset();
+
+// Point 1: a tab whose socket's buffer is full when the room is archived (or made private, or it is removed) cannot be
+// sent room_left or counted: false; sendTo() dropped it and the socket stayed open with its subscription cleared, so
+// a later invite-only switch reached nobody. Such a socket is now cut: the page pauses its markers on close and, on
+// joining again, is refused.
+t('point 1: a socket too full to hear room_left, or counted: false, is cut, never left open and silent', async () => {
+    freshLimits();
+    const WebSocket = require('ws');
+    const servers = require('../server/rooms/servers');
+    const cases = [
+        ['channel, settings form', 'text', (o, s, ch) => formPost(o, `/s/${s.slug}/channels/${ch.channel_slug}`, { delete: '1' })],
+        ['channel, DELETE API', 'text', (o, s, ch) => h.http('DELETE', `/api/chat/servers/${s.slug}/channels/${ch.channel_slug}`, { token: o.token })],
+        ['server, settings form', 'server', (o, s) => formPost(o, `/s/${s.slug}/delete`, { confirm: '1' })],
+        ['server, DELETE API', 'server', (o, s) => h.http('DELETE', `/api/chat/servers/${s.slug}`, { token: o.token })],
+        ['server made invite-only, PATCH API', 'private', (o, s) => h.http('PATCH', `/api/chat/servers/${s.slug}`, { token: o.token, body: { visibility: 'private' } })],
+        ['server made invite-only, settings form', 'private', (o, s) => formPost(o, `/s/${s.slug}/settings`, { visibility: 'private' })],
+    ];
+    let n = 0;
+    for (const [what, kind, act] of cases) {
+        const owner = await newOwner();
+        const s = await joinedServer(`Full Buffer ${++n}`, owner);
+        const ch = kind === 'text' ? await servers.createChannel(s.server, actorOf(owner), { name: `Full ${n}`, kind: 'text' })
+            : await h.db.get('SELECT * FROM rooms WHERE slug = ?', [s.room]);
+        const { ws, joined } = await follow(bob, ch.slug);
+        assert.strictEqual(joined.counted, true, `${what}: counted before`);
+        const end = serverEnd(ch.id);
+        const closed = closedOf(ws);
+        fillBuffer(end);
+        const r = await act(owner, s, ch);
+        assert.ok([200, 204, 303].includes(r.status), `${what}: ${r.status}`);
+        assert.notStrictEqual(end.readyState, WebSocket.OPEN, `${what}: the socket that could not be told is cut`);
+        await closed;
+        assert.ok(!ws.all.some((m) => m.type === 'room_access' && m.counted === true && m.room === ch.slug), `${what}: never told it still counts`);
+    }
+    // A member removed (removeFromRoom, the role and block routes): the same rule.
+    const owner = await newOwner();
+    const s = await joinedServer('Full Buffer Removed', owner);
+    const ch = await h.db.get('SELECT * FROM rooms WHERE slug = ?', [s.room]);
+    const { ws } = await follow(bob, ch.slug);
+    const end = serverEnd(ch.id);
+    const closed = closedOf(ws);
+    fillBuffer(end);
+    assert.strictEqual(h.chatServer.removeFromRoom(ch.id, bob.id), 1);
+    assert.notStrictEqual(end.readyState, WebSocket.OPEN, 'removed: the socket that could not be told is cut');
+    await closed;
+});
+
+// Point 2: deleting a whole server read its rooms a second time after the archive committed; that read failing made
+// the request fail with the server archived (a retry finds nothing) and no open tab told. The rooms the archive read
+// in its own transaction are the ones told.
+t('point 2: a failed room read after the server archive commits neither fails the request nor leaves its tabs untold', async () => {
+    freshLimits();
+    const database = require('../server/db/database');
+    const keep = database.all;
+    let armed = false, failed = 0;
+    database.all = async function (sql, ...rest) {
+        const q = String(sql);
+        // The archive's own read, in its transaction: from then on the next read of the server's rooms fails once.
+        if (/^SELECT id, channel_slug FROM rooms WHERE server_id = \?$/.test(q)) { const out = await keep.call(this, sql, ...rest); armed = true; return out; }
+        if (armed && !failed && /^SELECT [\w, ]+ FROM rooms WHERE server_id = \?$/.test(q)) { failed++; throw new Error('injected: room lookup failed'); }
+        return await keep.call(this, sql, ...rest);
+    };
+    try {
+        for (const [what, del] of [
+            ['DELETE API', (o, s) => h.http('DELETE', `/api/chat/servers/${s.slug}`, { token: o.token })],
+            ['settings form', (o, s) => formPost(o, `/s/${s.slug}/delete`, { confirm: '1' })],
+        ]) {
+            armed = false; failed = 0;
+            const owner = await newOwner();
+            const s = await joinedServer(`Archive Lookup ${what}`, owner);
+            const { ws, joined } = await follow(bob, s.room);
+            assert.strictEqual(joined.counted, true);
+            const r = await del(owner, s);
+            assert.ok(armed, `${what}: the archive read its rooms in its transaction`);
+            assert.ok([204, 303].includes(r.status), `${what}: the request succeeds (${r.status})`);
+            const left = await ws.next((m) => m.type === 'room_left');
+            assert.strictEqual(left.reason, 'deleted', `${what}: the open tab is told`);
+            ws.close();
+        }
+    } finally { database.all = keep; }
+});
+
+// Point 3: a join that had found the room and was still waiting for its access when the room was archived (or made
+// private) was missed by closeRoom / refreshRoomAccess, then subscribed and was told counted: true from the old row.
+// The join reads the room again after subscribing.
+t('point 3: a join already waiting for access when its room is archived or made private is refused or not counted', async () => {
+    freshLimits();
+    const rooms = require('../server/rooms/rooms');
+    const servers = require('../server/rooms/servers');
+    const keep = rooms.access;
+    let hook = null;
+    rooms.access = async function (room, user) {
+        const out = await keep.call(this, room, user);
+        if (hook && user && user.id === bob.id && Number(room.id) === Number(hook.id)) { const run = hook.run; hook = null; await run(); }
+        return out;   // the answer from before the change, as the waiting join had it
+    };
+    try {
+        const standalone = async (name, member) => {
+            const r = await h.http('POST', '/api/chat/rooms', { token: ann.token, body: { name, visibility: 'public' } });
+            assert.strictEqual(r.status, 201, r.text);
+            if (member) assert.strictEqual((await h.http('POST', `/api/chat/rooms/${r.body.room.slug}/join`, { token: bob.token, body: {} })).status, 200);
+            return await h.db.get('SELECT * FROM rooms WHERE slug = ?', [r.body.room.slug]);
+        };
+        const cases = [
+            ['channel deleted (DELETE API)', 'refused', async () => {
+                const o = await newOwner(); const s = await joinedServer('Late Join Channel', o);
+                const ch = await servers.createChannel(s.server, actorOf(o), { name: 'Late', kind: 'text' });
+                return { room: ch, run: async () => assert.strictEqual((await h.http('DELETE', `/api/chat/servers/${s.slug}/channels/${ch.channel_slug}`, { token: o.token })).status, 204) };
+            }],
+            ['channel deleted (settings form)', 'refused', async () => {
+                const o = await newOwner(); const s = await joinedServer('Late Join Form', o);
+                const ch = await servers.createChannel(s.server, actorOf(o), { name: 'Late', kind: 'text' });
+                return { room: ch, run: async () => assert.strictEqual((await formPost(o, `/s/${s.slug}/channels/${ch.channel_slug}`, { delete: '1' })).status, 303) };
+            }],
+            ['server deleted', 'refused', async () => {
+                const o = await newOwner(); const s = await joinedServer('Late Join Server', o);
+                const ch = await h.db.get('SELECT * FROM rooms WHERE slug = ?', [s.room]);
+                return { room: ch, run: async () => assert.strictEqual((await h.http('DELETE', `/api/chat/servers/${s.slug}`, { token: o.token })).status, 204) };
+            }],
+            ['room made private, a member', 'uncounted', async () => {
+                const room = await standalone('Late Join Member', true);
+                return { room, run: async () => assert.strictEqual((await h.http('PATCH', `/api/chat/rooms/${room.slug}`, { token: ann.token, body: { visibility: 'private' } })).status, 200) };
+            }],
+            ['room made private, not a member', 'refused', async () => {
+                const room = await standalone('Late Join Guest', false);
+                return { room, run: async () => assert.strictEqual((await h.http('PATCH', `/api/chat/rooms/${room.slug}`, { token: ann.token, body: { visibility: 'private' } })).status, 200) };
+            }],
+        ];
+        for (const [what, expect, make] of cases) {
+            const { room, run } = await make();
+            hook = { id: room.id, run };
+            const ws = await h.ws({ token: bob.token });
+            ws.sendJson({ type: 'join_room', room: room.slug });
+            const answer = await ws.next((m) => m.type === 'room_joined' || m.type === 'room_error');
+            assert.strictEqual(hook, null, `${what}: the change ran while the join waited`);
+            if (expect === 'refused') {
+                assert.strictEqual(answer.type, 'room_error', `${what}: the join is refused (${JSON.stringify(answer)})`);
+                assert.strictEqual(answer.code, 'rooms.not_found');
+                assert.ok(![...h.chatServer.clients.values()].some((c) => c.user && c.user.id === bob.id && Number(c.roomId) === Number(room.id)), `${what}: not subscribed`);
+            } else {
+                assert.strictEqual(answer.type, 'room_joined', what);
+                assert.strictEqual(answer.counted, false, `${what}: the page is told it does not count`);
+            }
+            await h.settle(ws);
+            assert.ok(!ws.all.some((m) => (m.type === 'room_joined' || m.type === 'room_access') && m.counted === true), `${what}: never told counted: true`);
+            ws.close();
+        }
+    } finally { rooms.access = keep; hook = null; }
+});
+
 t.run(async () => { if (media) await new Promise((r) => media.close(r)); if (h && h.close) await h.close(); });

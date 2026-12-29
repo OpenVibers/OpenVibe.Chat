@@ -837,12 +837,25 @@ class ChatServer {
                 await this._applyJoinToken(client, msg);
                 if (await this._tokenRefuses(ws, client, 'read', msg)) break;
                 const rooms = require('../rooms/rooms');
-                const room = await rooms.bySlug(msg.room);
+                const notFound = () => this.sendTo(ws, { type: 'room_error', room: msg.room || null, code: 'rooms.not_found', message: 'No such room' });
+                const found = await rooms.bySlug(msg.room);
+                const first = found ? await rooms.access(found, client.user) : null;
+                if (!found || !first.read) { notFound(); break; }
+                const previous = client.roomId && Number(client.roomId) !== Number(found.id) ? { id: client.roomId, slug: client.roomSlug } : null;
+                client.roomId = found.id;
+                client.roomSlug = found.slug;
+                // Subscribed first, then read again: a deletion (closeRoom) or a private switch (refreshRoomAccess) that
+                // ran while the lookups above were waiting missed this socket, as it followed no room yet. Read after
+                // subscribing, the room is either seen archived or changed here, or its change comes later and reaches
+                // this socket; never a channel archived meanwhile joined and counted from the old row.
+                const room = await rooms.byId(found.id);
                 const a = room ? await rooms.access(room, client.user) : null;
-                if (!room || !a.read) { this.sendTo(ws, { type: 'room_error', room: msg.room || null, code: 'rooms.not_found', message: 'No such room' }); break; }
-                const previous = client.roomId && Number(client.roomId) !== Number(room.id) ? { id: client.roomId, slug: client.roomSlug } : null;
-                client.roomId = room.id;
-                client.roomSlug = room.slug;
+                if (!room || !a.read) {
+                    if (client.roomId === found.id) { client.roomId = null; client.roomSlug = null; }
+                    notFound();
+                    if (previous) await this._afterPresence(previous.id, previous.slug);
+                    break;
+                }
                 if (previous) await this._afterPresence(previous.id, previous.slug);
                 // answers_by_ref: this release answers every room_message that carries a ref (room_sent or room_error with
                 // the ref), so the page may keep a send until its answer. The previous release does not say it and never
@@ -3420,6 +3433,18 @@ class ChatServer {
         }
     }
 
+    /**
+     * sendTo() for a frame the page must not miss: a room left (archived, removed) or whether its page still counts its
+     * opens (room_access counted). sendTo() drops a frame on a socket with more than MAX_SEND_BACKPRESSURE buffered; here
+     * such a socket is cut instead, so the page pauses its view markers on close and, joining again, hears the room's
+     * current state (refused, or counted: false). Never a silently dropped frame on a socket left open.
+     */
+    sendOrCut(ws, data) {
+        if (ws.readyState !== WebSocket.OPEN) return;
+        if (ws.bufferedAmount <= MAX_SEND_BACKPRESSURE) { this.sendTo(ws, data); return; }
+        try { ws.terminate(); } catch { /* already gone */ }
+    }
+
     /** sendTo() for a socket Live knows only by its handle (connId) — replies to Live-run commands. */
     sendToConn(connId, data) {
         if (!connId) return false;
@@ -3904,8 +3929,8 @@ class ChatServer {
             if (!room || client.roomId !== room.id) continue;
             const a = await rooms.access(room, client.user || null);
             n++;
-            if (!a.read) { client.roomId = null; client.roomSlug = null; this.sendTo(ws, { type: 'room_left', reason: 'removed' }); continue; }
-            this.sendTo(ws, { type: 'room_access', room: room.slug, kind: a.kind, role: a.role, can: { post: a.post, moderate: a.moderate, manage: a.manage, join: a.join, talk: a.talk }, counted });
+            if (!a.read) { client.roomId = null; client.roomSlug = null; this.sendOrCut(ws, { type: 'room_left', reason: 'removed' }); continue; }
+            this.sendOrCut(ws, { type: 'room_access', room: room.slug, kind: a.kind, role: a.role, can: { post: a.post, moderate: a.moderate, manage: a.manage, join: a.join, talk: a.talk }, counted });
         }
         await this._afterPresence(room.id, room.slug);
         return n;
@@ -3922,7 +3947,7 @@ class ChatServer {
         for (const [ws, client] of this.clients) {
             if (client.roomId == null || Number(client.roomId) !== Number(roomId)) continue;
             client.roomId = null; client.roomSlug = null; n++;
-            this.sendTo(ws, { type: 'room_left', reason });
+            this.sendOrCut(ws, { type: 'room_left', reason });
         }
         if (n) this._afterPresence(roomId).catch(() => {});
         return n;
@@ -3934,7 +3959,7 @@ class ChatServer {
         for (const [ws, client] of this.clients) {
             if (client.roomId === roomId && client.user && client.user.id === userId) {
                 client.roomId = null; client.roomSlug = null; n++;
-                this.sendTo(ws, { type: 'room_left', reason: 'removed' });
+                this.sendOrCut(ws, { type: 'room_left', reason: 'removed' });
             }
         }
         if (n) this._afterPresence(roomId).catch(() => {});
