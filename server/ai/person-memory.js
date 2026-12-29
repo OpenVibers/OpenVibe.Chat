@@ -187,7 +187,7 @@ async function processDay(c) {
     if (began.off) return;
     const messages = await db.all(`SELECT id, message, timestamp, stream_id, subject_id, reply_to_id FROM chat_messages
         WHERE user_id = ? AND COALESCE(channel_user_id, 0) = ? AND left(timestamp, 10) = ? AND id > ?
-        AND is_deleted = 0 AND is_filtered = 0 AND message_type = 'chat'
+        AND is_deleted = 0 AND is_filtered = 0 AND message_type = 'chat' AND auto_delete_at IS NULL
         ORDER BY id ASC LIMIT ?`, [c.user_id, c.channel_user_id, c.period_start, Math.max(Number(c.last_message_id || 0), began.after), MAX_MESSAGES]);
     const allowed = await consent.filterRows(messages);
     const prior = await db.get('SELECT * FROM person_chat_memory WHERE user_id = ? AND channel_user_id = ? AND level = ? AND period_start = ?', [c.user_id, c.channel_user_id, 'day', c.period_start]);
@@ -239,7 +239,7 @@ async function tick() {
         LEFT JOIN person_chat_memory_settings s ON s.user_id = m.user_id
         WHERE m.user_id IS NOT NULL AND m.id > COALESCE(p.last_message_id, 0)
         AND m.id > COALESCE(s.resume_after_id, 0)
-        AND m.is_deleted = 0 AND m.is_filtered = 0 AND m.message_type = 'chat'
+        AND m.is_deleted = 0 AND m.is_filtered = 0 AND m.message_type = 'chat' AND m.auto_delete_at IS NULL
         AND COALESCE(s.opted_out, 0) = 0
         GROUP BY m.user_id, COALESCE(m.channel_user_id, 0), left(m.timestamp, 10), p.last_message_id, s.resume_after_id
         HAVING COUNT(*) >= ? OR left(m.timestamp, 10) < ?

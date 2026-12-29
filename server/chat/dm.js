@@ -24,6 +24,7 @@ const linkPreviews = require('./link-previews');
 const previewSettings = require('./dm-preview-settings');
 const messageAttachments = require('../rooms/attachments');
 const mediaAttachments = require('../media/attachments');
+const attachmentDeletes = require('../media/attachment-deletes');
 const dmFiles = messageAttachments.tableHelpers('dm_message_attachments');
 
 // ── Schema & Migrations ──────────────────────────────────────
@@ -639,12 +640,23 @@ async function getBlockedUsers(blockerId) {
 }
 
 /**
- * Delete a message (only the sender can delete their own message).
+ * Delete a message (only the sender can delete their own message). The files it carried go with it: they are written as
+ * owed to Media in the delete's own transaction (server/media/attachment-deletes.js), so a delete that fails takes
+ * nothing and one that commits leaves nothing unasked; then Media is asked for each (its uploader named), and one Media
+ * did not confirm gone is asked again later until it is. Of two deletes of one message, only the one that removed it
+ * owes the files.
  */
 async function deleteMessage(messageId, userId) {
     const msg = await db.get(`SELECT * FROM dm_messages WHERE id = ?`, [messageId]);
     if (!msg || msg.sender_id !== userId) return false;
-    await db.run(`DELETE FROM dm_messages WHERE id = ?`, [messageId]);
+    const files = await db.tx(async () => {
+        const rows = await dmFiles.rowsOf(messageId);
+        const gone = await db.run(`DELETE FROM dm_messages WHERE id = ?`, [messageId]);
+        if (!gone.changes) return [];
+        await attachmentDeletes.owe(rows);
+        return rows;
+    });
+    await attachmentDeletes.settle(files);
     return true;
 }
 

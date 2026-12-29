@@ -1533,7 +1533,7 @@ const _CHAT_AI_NOT_FORGOTTEN = `cm.ai_forgotten_at IS NULL
 const _CHAT_AI_WHERE = `cm.is_deleted = 0 AND cm.message_type != 'system'
     AND cm.archive_removed_at IS NULL AND ${_CHAT_AI_NOT_FORGOTTEN}
     AND COALESCE(cm.source_platform,'') != 'ai'
-    AND (cm.auto_delete_at IS NULL OR datetime(cm.auto_delete_at) > ov_now())`;
+    AND cm.auto_delete_at IS NULL`;   // a line set to delete itself never goes to AI, as the archive leaves it out
 
 async function getChatAiSummary(scope, subjectId, window) {
     return await get('SELECT * FROM chat_ai_summaries WHERE scope = ? AND subject_id = ? AND "window" = ?',

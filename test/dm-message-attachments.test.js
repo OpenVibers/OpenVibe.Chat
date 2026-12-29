@@ -28,7 +28,8 @@ t('boot', async () => {
     for (const u of [ann, bob]) await h.ctx.upsertUser(h.live.users.get(u.id));
     const files = new Map();
     const keeps = [];
-    let refuseKeep = false;
+    const deletes = [];
+    let refuseKeep = false, refuseDelete = null;
     require('../server/media/attachments')._setFetch(async (url, opts) => {
         const u = new URL(url);
         const headers = opts.headers || {};
@@ -36,8 +37,14 @@ t('boot', async () => {
         const m = /^\/api\/v1\/attachments\/(att_[0-9A-HJKMNP-TV-Z]{26})(\/keep)?$/.exec(u.pathname);
         const answer = (status, body) => ({ ok: status < 400, status, json: async () => body });
         if (!m) return answer(404, {});
+        if (opts.method === 'DELETE' && !m[2]) deletes.push({ id: m[1], subject });   // every ask, also one for a file already gone
         const one = files.get(m[1]);
         if (!one || (subject && one.subject !== subject)) return answer(404, { code: 'media.attachment.not_found' });
+        if (opts.method === 'DELETE' && !m[2]) {
+            if (refuseDelete === m[1]) return answer(500, { detail: 'down' });
+            files.delete(m[1]);
+            return { ok: true, status: 204, json: async () => ({}) };
+        }
         if (opts.method === 'POST' && m[2] === '/keep') {
             if (refuseKeep) return answer(500, { detail: 'down' });
             const body = JSON.parse(opts.body || '{}');
@@ -46,7 +53,7 @@ t('boot', async () => {
         }
         return answer(200, { id: one.id, kind: one.kind, name: one.name, size: one.size, mime: one.mime, url: one.url, poster: one.poster || null, playback: one.playback || null });
     });
-    media = { files, keeps, add: (a) => { files.set(a.id, a); return a; }, refuse: (v) => { refuseKeep = v; } };
+    media = { files, keeps, deletes, add: (a) => { files.set(a.id, a); return a; }, refuse: (v) => { refuseKeep = v; }, refuseDelete: (id) => { refuseDelete = id; } };
     const r = await h.http('POST', '/api/dm/conversations', { token: ann.token, body: { user_ids: [bob.id] } });
     assert.ok(r.status < 300, r.text);
     conv = r.body.conversation.id;
@@ -102,6 +109,56 @@ t('the reads carry each message\'s files: the page, and after an id', async () =
     const after = (await h.http('GET', `/api/dm/conversations/${conv}/messages?after=${first - 1}`, { token: bob.token })).body.messages;
     assert.ok(after.some((m) => (m.attachments || []).some((a) => a.name === 'beach.jpg')));
     assert.ok(page.every((m) => (m.attachments || []).every((a) => a.url.startsWith('https://openvibe.media/a/'))), 'only Media\'s own addresses');
+});
+
+t('deleting a message deletes its files from Media, as their uploader, once', async () => {
+    const pic = media.add({ id: att(), subject: ann.subject_id, kind: 'image', name: 'gone.jpg', size: 1, mime: 'image/jpeg', url: 'https://openvibe.media/a/g/gone.jpg' });
+    const doc = media.add({ id: att(), subject: ann.subject_id, kind: 'file', name: 'gone.pdf', size: 1, mime: 'application/pdf', url: 'https://openvibe.media/a/g/gone.pdf' });
+    const sentNow = await send(ann, { message: 'soon gone', attachments: [pic.id, doc.id] });
+    assert.strictEqual(sentNow.status, 200, sentNow.text);
+    const id = Number(sentNow.body.message.id);
+    const del = (u) => h.http('DELETE', `/api/dm/conversations/${conv}/messages/${id}`, { token: u.token });
+    assert.strictEqual((await del(bob)).status, 403, 'only the sender deletes it');
+    assert.deepStrictEqual(media.deletes, [], 'a refused delete asks Media nothing');
+    // Media failing on one file is logged; the message still goes and the other file is still asked for.
+    media.refuseDelete(pic.id);
+    const r = await del(ann);
+    media.refuseDelete(null);
+    assert.strictEqual(r.status, 200, r.text);
+    assert.deepStrictEqual(media.deletes, [{ id: pic.id, subject: ann.subject_id }, { id: doc.id, subject: ann.subject_id }]);
+    assert.ok(media.files.has(pic.id) && !media.files.has(doc.id));
+    assert.strictEqual((await h.db.get('SELECT COUNT(*) AS n FROM dm_message_attachments WHERE message_id = ?', [id])).n, 0);
+    assert.strictEqual((await del(ann)).status, 403, 'it is gone');
+    assert.strictEqual(media.deletes.length, 2, 'Media is asked once per file');
+    const page = (await h.http('GET', `/api/dm/conversations/${conv}/messages?limit=50`, { token: bob.token })).body.messages;
+    assert.ok(!page.some((m) => Number(m.id) === id));
+    // The file Media failed on is still owed (never "done"), and is asked again until Media says it is gone.
+    const owed = async () => (await h.db.all('SELECT attachment_id, owner_subject FROM media_attachment_deletes ORDER BY attachment_id'));
+    assert.deepStrictEqual(await owed(), [{ attachment_id: pic.id, owner_subject: ann.subject_id }]);
+    const retry = require('../server/media/attachment-deletes').retry;
+    assert.strictEqual(await retry(), 0, 'not due yet');
+    await h.db.run("UPDATE media_attachment_deletes SET next_at = now() - interval '1 second'");
+    assert.strictEqual(await retry(), 1);
+    assert.ok(!media.files.has(pic.id), 'the file is gone from Media now');
+    assert.deepStrictEqual(await owed(), []);
+});
+
+t('two deletes of one message at once ask Media once', async () => {
+    const pic = media.add({ id: att(), subject: ann.subject_id, kind: 'image', name: 'twice.jpg', size: 1, mime: 'image/jpeg', url: 'https://openvibe.media/a/t/twice.jpg' });
+    const id = (await send(ann, { message: '', attachments: [pic.id] })).body.message.id;
+    const before = media.deletes.length;
+    const dm = require('../server/chat/dm');
+    const answers = await Promise.all([dm.deleteMessage(id, ann.id), dm.deleteMessage(id, ann.id)]);
+    assert.ok(answers.includes(true));
+    assert.deepStrictEqual(media.deletes.slice(before).map((d) => d.id), [pic.id]);
+});
+
+t('a message with no files deletes without asking Media', async () => {
+    const r = await send(ann, { message: 'just words' });
+    const before = media.deletes.length;
+    const del = await h.http('DELETE', `/api/dm/conversations/${conv}/messages/${r.body.message.id}`, { token: ann.token });
+    assert.strictEqual(del.status, 200, del.text);
+    assert.strictEqual(media.deletes.length, before);
 });
 
 t('openvibe.chat\'s DM page: its box takes files, and a message draws its picture', async () => {

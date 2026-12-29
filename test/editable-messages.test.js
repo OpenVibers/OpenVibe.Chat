@@ -91,4 +91,99 @@ t('stream chat store: author, history, edit event and window', async () => {
     await assert.rejects(() => require('../server/chat/message-edits').edit(id, ann, 'too late', { now: millis(timestamp) + 86_400_001 }), (e) => e.status === 403);
     ws.close();
 });
+t('a person banned or timed out where a line was said cannot edit it; elsewhere they still can', async () => {
+    const carl = h.addUser('carl', { subject: ids.newId('user') });
+    await h.ctx.upsertUser(h.live.users.get(carl.id));
+    const channel = h.addChannel(bob.id);
+    const stream = h.addStream(bob.id, channel);
+    const other = h.addStream(ann.id, h.addChannel(ann.id));
+    await h.ctx.sync();
+    const line = async (o) => Number((await h.db.run(`INSERT INTO chat_messages (stream_id, channel_user_id, user_id, subject_id, username, message, message_type, is_global, timestamp)
+        VALUES (?, ?, ?, ?, 'carl', ?, 'chat', ?, ?)`, [o.stream || null, o.channel || null, carl.id, carl.subject_id, o.text, o.global ? 1 : 0, h.sqliteNow()])).lastInsertRowid);
+    const inStream = await line({ stream, channel: bob.id, text: 'in the stream' });
+    const offline = await line({ channel: bob.id, text: 'while it was offline' });
+    const elsewhere = await line({ stream: other, channel: ann.id, text: 'in another stream' });
+    const global = await line({ global: true, text: 'in Global' });
+    const edit = (id, text) => chat('PATCH', `/messages/${id}`, carl, { message: text });
+    const words = async (id) => (await h.db.get('SELECT message FROM chat_messages WHERE id = ?', [id])).message;
+
+    h.live.addBan({ user_id: carl.id, stream_id: stream, expires_at: new Date(Date.now() + 600e3).toISOString() });   // a timeout
+    await h.ctx.invalidateBans();
+    assert.strictEqual((await edit(inStream, 'changed')).status, 403);
+    assert.strictEqual((await edit(offline, 'changed')).status, 403, 'an offline channel line takes the channel\'s latest stream');
+    assert.deepStrictEqual([await words(inStream), await words(offline)], ['in the stream', 'while it was offline']);
+    const ok = await edit(elsewhere, 'still mine');
+    assert.strictEqual(ok.status, 200, ok.text);
+    assert.strictEqual((await edit(global, 'global edit')).status, 200);
+
+    h.live.clearBans();
+    h.live.addBan({ user_id: carl.id });   // banned from chat site-wide
+    await h.ctx.invalidateBans();
+    for (const id of [inStream, elsewhere, global]) assert.strictEqual((await edit(id, 'banned edit')).status, 403);
+    assert.strictEqual(await words(global), 'global edit');
+
+    h.live.clearBans();
+    await h.ctx.invalidateBans();
+    assert.strictEqual((await edit(inStream, 'after the ban')).status, 200, 'the ban over, the line can be edited again');
+});
+t('a timeout in the channel\'s current stream stops edits of its lines from an earlier stream, also from a banned address, also one that landed while the edit waited', async () => {
+    const dan = h.addUser('dan', { subject: ids.newId('user') });
+    await h.ctx.upsertUser(h.live.users.get(dan.id));
+    const channel = h.addChannel(ann.id);
+    const earlier = h.addStream(ann.id, channel, { is_live: 0 });
+    const line = async (o) => Number((await h.db.run(`INSERT INTO chat_messages (stream_id, channel_user_id, user_id, subject_id, username, message, message_type, is_global, timestamp)
+        VALUES (?, ?, ?, ?, 'dan', ?, 'chat', ?, ?)`, [o.stream || null, o.channel || null, dan.id, dan.subject_id, o.text, o.global ? 1 : 0, h.sqliteNow()])).lastInsertRowid);
+    const old = await line({ stream: earlier, channel: ann.id, text: 'said in the earlier stream' });
+    const now = h.addStream(ann.id, channel);
+    await h.ctx.sync();
+    const edit = (id, text, headers = {}) => h.http('PATCH', `/api/chat/messages/${id}`, { token: dan.token, body: { message: text }, headers });
+    const words = async (id) => (await h.db.get('SELECT message FROM chat_messages WHERE id = ?', [id])).message;
+    // Timed out in the stream the channel's room is in now: its earlier line still shows there, and is not edited.
+    h.live.addBan({ user_id: dan.id, stream_id: now, expires_at: new Date(Date.now() + 600e3).toISOString() });
+    await h.ctx.invalidateBans();
+    assert.strictEqual((await edit(old, 'edited while timed out')).status, 403);
+    assert.strictEqual(await words(old), 'said in the earlier stream');
+    h.live.clearBans(); await h.ctx.invalidateBans();
+    // An address banned in the stream: a send from it is refused, and so is an edit.
+    h.live.addBan({ ip_address: '198.51.100.77', stream_id: now });
+    await h.ctx.invalidateBans();
+    assert.strictEqual((await edit(old, 'edited from the banned address', { 'x-forwarded-for': '198.51.100.77' })).status, 403);
+    const fine = await edit(old, 'edited from another address', { 'x-forwarded-for': '198.51.100.78' });
+    assert.strictEqual(fine.status, 200, fine.text);
+    h.live.clearBans(); await h.ctx.invalidateBans();
+    // A ban that lands while the edit waits on its link card stops it before the write.
+    const global = await line({ global: true, text: 'in Global' });
+    const linkCards = require('../server/chat/link-cards');
+    const forSend = linkCards.forSend;
+    linkCards.forSend = async (m) => { h.live.addBan({ user_id: dan.id }); await h.ctx.invalidateBans(); return forSend(m); };
+    let late;
+    try { late = await edit(global, 'edited as the ban landed'); } finally { linkCards.forSend = forSend; }
+    assert.strictEqual(late.status, 403, late.text);
+    assert.strictEqual(await words(global), 'in Global');
+    h.live.clearBans(); await h.ctx.invalidateBans();
+});
+t('a room message: banned from chat site-wide, or timed out in the server, its author cannot edit it', async () => {
+    const eve = h.addUser('eve', { subject: ids.newId('user') });
+    await h.ctx.upsertUser(h.live.users.get(eve.id));
+    assert.strictEqual((await room('POST', '/', ann, { name: 'Ban Room' })).status, 201);
+    await room('POST', '/ban-room/join', eve);
+    const said = await room('POST', '/ban-room/messages', eve, { message: 'room words' });
+    assert.strictEqual(said.status, 201, said.text);
+    h.live.addBan({ user_id: eve.id });
+    await h.ctx.invalidateBans();
+    assert.strictEqual((await room('POST', '/ban-room/messages', eve, { message: 'more' })).status, 403, 'a send is refused');
+    assert.strictEqual((await room('PATCH', `/ban-room/messages/${said.body.message.id}`, eve, { message: 'edited while banned' })).status, 403);
+    h.live.clearBans(); await h.ctx.invalidateBans();
+    assert.strictEqual((await room('PATCH', `/ban-room/messages/${said.body.message.id}`, eve, { message: 'after the ban' })).status, 200);
+
+    const server = (await h.http('POST', '/api/chat/servers', { token: ann.token, body: { name: 'Edit Raiders' } })).body.server;
+    const general = (await h.http('GET', `/api/chat/servers/${server.slug}`, { token: ann.token })).body.channels[0].room;
+    assert.strictEqual((await h.http('POST', `/api/chat/servers/${server.slug}/join`, { token: eve.token })).status, 200);
+    const inChannel = await room('POST', `/${general}/messages`, eve, { message: 'channel words' });
+    assert.strictEqual(inChannel.status, 201, inChannel.text);
+    await h.db.run("INSERT INTO chat_server_timeouts (server_id, user_id, expires_at, actor_user_id) VALUES (?, ?, now() + interval '10 minutes', ?)", [server.id, eve.id, ann.id]);
+    assert.strictEqual((await room('POST', `/${general}/messages`, eve, { message: 'more' })).status, 403, 'a send is refused');
+    assert.strictEqual((await room('PATCH', `/${general}/messages/${inChannel.body.message.id}`, eve, { message: 'edited while timed out' })).status, 403);
+    assert.strictEqual((await h.db.get('SELECT message FROM room_messages WHERE id = ?', [inChannel.body.message.id])).message, 'channel words');
+});
 t.run(async () => { if (h) await h.close(); });

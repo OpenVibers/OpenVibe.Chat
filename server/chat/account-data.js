@@ -176,6 +176,8 @@ const ERASE_FIRST = [
     ['room_opens', 'DELETE FROM room_audience_opens WHERE person = ANY(@persons)'],
     ['global_read', 'DELETE FROM global_reads WHERE user_id = ANY(@ids)'],
     ['room_attachments', 'DELETE FROM room_attachments WHERE attached_by_subject = ANY(@s)'],
+    // Files of deleted messages still owed to Media: Media erases the person's files itself.
+    [null, 'DELETE FROM media_attachment_deletes WHERE owner_subject = ANY(@s)'],
     ['command_poll_votes', 'DELETE FROM chat_command_poll_votes WHERE user_id = ANY(@ids)'],
     ['command_reminders', 'DELETE FROM chat_command_reminders WHERE user_id = ANY(@ids)'],
     ['server_timeouts', 'DELETE FROM chat_server_timeouts WHERE user_id = ANY(@ids) OR actor_user_id = ANY(@ids)'],

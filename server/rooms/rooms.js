@@ -715,16 +715,12 @@ async function markRead(room, user, lastId) {
 }
 
 /**
- * The files a message carried, removed: Media is asked to delete them (the person who uploaded them is
- * named, so Media knows whose file this is) and the rows go with the message.
+ * The files a message carried, removed after its delete committed: Media is asked for each (the person who uploaded it
+ * is named, so Media knows whose file this is), one Media did not confirm gone is asked again later
+ * (server/media/attachment-deletes.js, written in the delete's transaction), and the rows go with the message.
  */
-async function dropAttachments(messageId) {
-    let rows = [];
-    try { rows = await messageAttachments.rowsOf(messageId); } catch { rows = []; }
-    for (const row of rows) {
-        try { await mediaAttachments.deleteAttachment(row.attachment_id, row.owner_subject); }
-        catch (err) { console.warn('[Chat] could not remove the attachment ' + row.attachment_id + ': ' + err.message); }
-    }
+async function dropAttachments(messageId, owed) {
+    await require('../media/attachment-deletes').settle(owed);
     try { await messageAttachments.dropRows(messageId); } catch { /* the rows go with the message anyway */ }
 }
 
@@ -734,12 +730,16 @@ async function deleteMessage(room, user, messageId) {
     const own = user && m.user_id === user.id;
     const a = await access(room, user);
     if (!own && !a.moderate) fail(403, 'rooms.not_yours', 'Only the author or a room moderator can delete this');
-    await db.tx(async () => {
+    const owed = await db.tx(async () => {
+        // The files it carried are owed to Media with the delete: a read that fails stops the delete, never "no files".
+        const files = await messageAttachments.rowsOf(m.id);
+        await require('../media/attachment-deletes').owe(files);
         await db.run('UPDATE room_messages SET is_deleted = 1, deleted_by = ? WHERE id = ?', [user.id, m.id]);
         if (room.visibility === 'public') await announceDeleted(room, [m.id]);
+        return files;
     });
     // The files the message carried go with it: Media keeps nothing for a message that is gone.
-    await dropAttachments(m.id);
+    await dropAttachments(m.id, owed);
     if (!own) await db.logModerationAction({ scope_type: 'room', scope_id: room.slug, actor_user_id: user.id, target_user_id: m.user_id, action_type: 'delete_message', details: { message_id: m.id } });
     return m.id;
 }

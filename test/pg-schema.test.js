@@ -64,6 +64,7 @@ const TABLES = [
     'views_ownership_outbox',                 // 0164: view refs whose owner Media must be told again until it accepts
     'views_ownership_clock',                  // 0164: the version each ownership send carries (Media keeps the newest)
     'youtube_videos', 'youtube_api_units',    // 0161: a YouTube video's card numbers (30 days at most) and the day's units
+    'media_attachment_deletes',               // 0165: deleted messages' files Media has not confirmed gone yet
 ];
 const INDEXES = [
     'idx_chat_ts_deleted', 'idx_chat_page_live', 'idx_chat_channel_user_ts', 'idx_chat_stream_ts', 'idx_emotes_channel_code', 'idx_chat_tl_dedup',
@@ -202,6 +203,38 @@ t('a database migrated through 0158 takes the view ownership outbox afterwards',
             for (const name of ['views_ownership_outbox', 'views_ownership_clock']) {
                 assert.ok((await owner.prepare(`SELECT to_regclass('${name}') AS t`).get()).t, `${name} exists`);
             }
+        } finally { if (owner !== tst.db) await owner.close(); }
+    } finally {
+        await tst.close();
+        fs.rmSync(before, { recursive: true, force: true });
+    }
+});
+
+// The deleted messages' files queue was first written as 0157, below main's 0158 (the Global archive order index), then
+// as 0159, which main gave to speech pauses before main reached 0164 (the view ownership outbox): the runner refuses a file
+// numbered below an applied one, so a database that already ran main's migrations would stop Chat's boot. The
+// earlier database holds only the files numbered below the queue's migration: a migration anyone numbers after it is new
+// to it too, and does not make this fail.
+t('a database migrated without the deleted files queue takes its migration afterwards', async () => {
+    const num = (f) => Number(f.slice(0, f.indexOf('_')));
+    const files = fs.readdirSync(MIGRATIONS).filter((f) => f.endsWith('.sql')).sort();
+    const queue = files.filter((f) => /_media_attachment_deletes\.sql$/.test(f));
+    assert.strictEqual(queue.length, 1, 'one media_attachment_deletes migration');
+    const earlier = files.filter((f) => num(f) < num(queue[0]));
+    const last = Math.max(...earlier.map(num));
+    assert.ok(last >= 164, `main's migrations through 0164 come before the queue's (the last one below ${queue[0]} is ${last})`);
+    const before = fs.mkdtempSync(path.join(require('os').tmpdir(), 'ov-chat-n1-deletes-'));
+    for (const f of earlier) fs.copyFileSync(path.join(MIGRATIONS, f), path.join(before, f));
+    const tst = await createTestDb({ migrations: before, service: 'chat' });
+    try {
+        const owner = tst.directUrl ? createDb({ url: tst.directUrl, service: 'chat-test-migrate', max: 1, log: quiet }) : tst.db;
+        try {
+            await owner.migrate({ dir: before, windowDays: 0, log: quiet });
+            const r = await owner.migrate({ dir: MIGRATIONS, windowDays: 0, log: quiet });
+            const ids = r.applied.map((x) => x.id);
+            assert.ok(ids.includes(queue[0].slice(0, queue[0].indexOf('_'))), `the queue's migration applies: ${ids.join(', ')}`);
+            assert.ok(ids.every((id) => Number(id) > last), `only migrations after ${last} are new: ${ids.join(', ')}`);
+            assert.ok((await owner.prepare("SELECT to_regclass('media_attachment_deletes') AS t").get()).t, 'media_attachment_deletes exists');
         } finally { if (owner !== tst.db) await owner.close(); }
     } finally {
         await tst.close();
