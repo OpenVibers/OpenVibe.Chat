@@ -5,7 +5,7 @@
  *     a server withdrawn meanwhile is never bound again after its own clear (bind, clear, bind left the old owner
  *     bound in Media);
  *   - a change that ends or moves a binding (a server or room withdrawn, a server or channel archived, Services'
- *     archive of a room, an account erased) writes the refs in its own transaction (migration 0159) and sends them
+ *     archive of a room, an account erased) writes the refs in its own transaction (migration 0164) and sends them
  *     again, owner read from the database, until Media accepts them: a Media 503 no longer drops the revocation, and the
  *     next startup, which finds no public ref to backfill, still sends it;
  *   - a queued change leaves the outbox only on Media's acknowledgment of its own send: a clear Chat once saw accepted

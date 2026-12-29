@@ -23,7 +23,7 @@ const crypto = require('crypto');
 const db = require('../db/database');
 const config = require('../config');
 const ctx = require('../live-context');
-const { extractWsToken, embedWsToken, authenticateWs, apiTokenAllowsSocket } = require('../auth/auth');
+const { extractWsToken, embedWsToken, authenticateWs, apiTokenAllowsSocket, apiTokenSocketCheck, isApiTokenUser } = require('../auth/auth');
 const session = require('../auth/network-session');
 const { clientIpOf } = require('../net/client-ip');
 const permissions = require('../auth/permissions');
@@ -53,7 +53,6 @@ const MAX_EARLY_MESSAGES = 200;       // pre-admission buffer cap; past it the s
 // The hbt_ API token a socket signed in with (client → token), so its scopes are asked again before each join and send.
 // Kept off the client object: nothing that lists or logs a client can carry it.
 const API_TOKENS = new WeakMap();
-const isApiTokenUser = (u) => !!u && (u.auth_source === 'api_token' || u._authSource === 'api_token');
 // What each socket message needs of an API token (auth.js apiTokenAllowsSocket). Joins are checked after their token.
 const TOKEN_SENDS = new Set(['chat', 'self-delete-history', 'room_message', 'sync', 'lease.request', 'lease.grant', 'lease.release', 'lease.take', 'lease.take_back', 'lease.revoke']);
 const TOKEN_REFUSALS = {
@@ -189,6 +188,7 @@ class ChatServer {
         this.globalRuns = globalStandard.createRunGuard();
         // Lines held back, so what follows one (its preview, its translation) goes where it went: id → { why, user_id, anon_id, hide }.
         this.heldLines = new Map();
+        this.heldSpeech = new Map();   // message id -> what reading it aloud needs, for a line that is let through later (speakShownLine)
         /** @type {Map<WebSocket, { user: object|null, anonId: string, streamId: number|null, ip: string }>} */
         this.clients = new Map();
         /** @type {Map<string, number>} ip → open sockets */
@@ -597,17 +597,15 @@ class ChatServer {
      */
     async _tokenRefuses(ws, client, action, msg) {
         if (!isApiTokenUser(client.user)) return false;
-        const token = API_TOKENS.get(client);
-        const fresh = token ? await authenticateWs(token).catch(() => null) : null;
-        const same = isApiTokenUser(fresh) && Number(fresh.id) === Number(client.user.id);
-        if (same) client.user = { ...client.user, scopes: fresh.scopes };
-        if (same && apiTokenAllowsSocket(fresh.scopes, action)) return false;
+        const check = await apiTokenSocketCheck(client.user, API_TOKENS.get(client), action);
+        if (check.scopes !== undefined) client.user = { ...client.user, scopes: check.scopes };
+        if (check.ok) return false;
         const ref = sendRef(msg);
-        this.sendTo(ws, { type: 'error', code: same ? 'token.scope' : 'token.invalid', message: same ? TOKEN_REFUSALS[action] : TOKEN_REFUSALS.gone, for: msg && msg.type, ref });
+        this.sendTo(ws, { type: 'error', code: check.code, message: check.code === 'token.scope' ? TOKEN_REFUSALS[action] : TOKEN_REFUSALS.gone, for: msg && msg.type, ref });
         // A token that may not read any more (revoked, another account, cut to `control`) must not keep the stream, the
         // room or the account's DMs this socket already receives: it is closed. Only when Live answered so: while Live
         // cannot be reached the send is refused, and the socket stays as it was.
-        if (!(same && apiTokenAllowsSocket(fresh.scopes, 'read')) && (same || ctx.authAnswered(token))) {
+        if (check.close) {
             client.tokenRefused = true;
             try { ws.close(TOKEN_REFUSED_CLOSE, 'API token scope'); } catch { /* already gone */ }
         }
@@ -1560,7 +1558,7 @@ class ChatServer {
             // carries embeds: [] and a later frame carries the filled list. Channel/global viewers get the same frame.
             if (result.lastInsertRowid) {
                 const id = Number(result.lastInsertRowid);
-                linkPreviews.schedule({ scope: 'chat', messageId: id, text, onReady: (embeds) => {
+                linkPreviews.schedule({ scope: 'chat', messageId: id, text, place: client.channelUserId ? `c${client.channelUserId}` : client.streamId ? `s${client.streamId}` : 'global', onReady: (embeds) => {
                     const frame = { type: 'chat_embeds', id, embeds };
                     if (client.streamId || client.channelUserId) this.broadcastToChannelRoom(client.channelUserId, client.streamId, frame).catch(() => {});
                     else this.broadcastGlobal(frame).catch(() => {});
@@ -2960,9 +2958,16 @@ class ChatServer {
     // Queues the utterance (./audio-queue.js); it is synthesized and sent when its turn comes.
     // Returns the queue's answer ({ queued, id } or { queued: false, reason }; reason 'error' when queueing
     // failed) or undefined when the message is not read at all.
-    async synthesizeAndBroadcastTTS(streamId, username, text, voiceFX, sourcePlatform = null, identityKey = null, channelUserId = null, ttsKey = null, personUserId = null, overrideKey = null) {
-        // A line automod holds is not read aloud either.
-        if (globalStandard.heldFor({ message: text, username }) && await heldLines.automodOn(channelUserId || (await ctx.getStreamById(streamId).catch(() => null))?.user_id)) return;
+    async synthesizeAndBroadcastTTS(streamId, username, text, voiceFX, sourcePlatform = null, identityKey = null, channelUserId = null, ttsKey = null, personUserId = null, overrideKey = null, { shown = false } = {}) {
+        // A line automod holds is not read aloud either; `shown`: somebody let it through (speakShownLine).
+        if (!shown && globalStandard.heldFor({ message: text, username }) && await heldLines.automodOn(channelUserId || (await ctx.getStreamById(streamId).catch(() => null))?.user_id)) {
+            const id = /^m(\d+)$/.exec(String(ttsKey || ''))?.[1];
+            if (id) {
+                this.heldSpeech.set(Number(id), { username, text, voiceFX, sourcePlatform, identityKey, personUserId, overrideKey });
+                if (this.heldSpeech.size > 500) this.heldSpeech.delete(this.heldSpeech.keys().next().value);
+            }
+            return;
+        }
         // Queue accounting key: per-stream when live, per-channel when offline.
         const queueKey = streamId || (channelUserId ? `ch:${channelUserId}` : null);
         // Duplicate suppression by MESSAGE IDENTITY, not content: the same chat
@@ -3032,7 +3037,9 @@ class ChatServer {
         if (p.voiceFX?.itemId && ttsEngine.VOICE_CATALOG[p.voiceFX.itemId]) {
             voiceId = p.voiceFX.itemId;
         } else if (p.voiceFX?.itemId) {
+            // A worn voice Chat does not know (renamed, or new in Live) is never silent: Gary reads, and the log says so once.
             ttsEngine.warnUnknownVoice(p.voiceFX.itemId);
+            voiceId = 'gary';
         }
 
         // Honor the channel's configured TTS length (streamers can raise it up to 1200);
@@ -3684,6 +3691,32 @@ class ChatServer {
             const to = global ? this._heldTo(client, held) : await this._heldToInRoom(client, held);
             if (to !== 'writer') ws.send(to === 'admin' ? plain : msg);
         }
+    }
+
+    /**
+     * A line somebody let through is read aloud then, once, as it would have been when it was said: in its writer's voice, in
+     * the room's queue. Where the channel is live now (it may have a new stream number by then), else in the offline room while
+     * its owner is there, as any line; not when it was said more than an hour ago. `row`: the stored line.
+     */
+    async speakShownLine(row) {
+        const id = Number(row.id), kept = this.heldSpeech.get(id);
+        this.heldSpeech.delete(id);
+        if (!row.channel_user_id || !(Date.now() - Date.parse(row.timestamp) < 3_600_000)) return;
+        if (!kept && !['chat', 'tts'].includes(row.message_type || 'chat')) return;
+        const live = await require('./channel-history').channelStream(row.channel_user_id).catch(() => null);
+        const streamId = live ? Number(live.id) : null;
+        if (!streamId && !this._channelOwnerInRoom(row.channel_user_id)) return;
+        let say = kept;
+        if (!say) {
+            // Said before this process started: put together again from the row. A guest's room name is not in it, so a guest is read by name.
+            const user = row.user_id ? await ctx.getUserById(row.user_id).catch(() => null) : null;
+            let voiceFX = null;
+            try { if (user) voiceFX = cosmetics.getCosmeticProfile(user.id)?.voiceFX || null; } catch { /* read in the voice picked for the name */ }
+            say = { username: row.username, text: row.message, voiceFX, sourcePlatform: row.source_platform || null, personUserId: user ? user.id : null, overrideKey: null,
+                identityKey: user ? `user:${user.username}` : row.source_platform ? `${row.source_platform}:${row.username}` : null };
+        }
+        return await this.synthesizeAndBroadcastTTS(streamId, say.username, say.text, say.voiceFX, say.sourcePlatform, say.identityKey, streamId ? null : row.channel_user_id,
+            `m${id}`, say.personUserId, say.overrideKey, { shown: true });
     }
 
     async broadcastGlobal(data, opts = {}) {

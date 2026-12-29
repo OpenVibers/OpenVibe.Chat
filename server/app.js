@@ -288,6 +288,10 @@ function createApp({ chatServer, relay, events = null, callServer = null, settin
             // 12-16 (the owner: "all the same emotes shared across all sites"): the cached 7TV, BTTV and FFZ sets too, for
             // every site's emoji panel and its people's words (Shared ov-emotes.js).
             || req.path === '/api/emotes/7tv' || req.path === '/api/emotes/bttv' || req.path === '/api/emotes/ffz');
+    // The voice list and the voices' samples are public reads every OpenVibe site may make without cookies (a voice is
+    // heard before it is picked, wherever it is picked).
+    const publicVoiceRead = (req) => (req.method === 'GET' || req.method === 'HEAD' || req.method === 'OPTIONS')
+        && (req.path === '/api/tts/voices' || /^\/api\/tts\/voices\/[^/]+\/sample$/.test(req.path));
     // Extension pages get no CORS grant (no echoed Origin, no credentials) and are not refused for the
     // origin alone. Only a Bearer may act there; auth/auth.js refuses the cookie separately.
     const extensionCors = (req, res, next) => {
@@ -305,6 +309,7 @@ function createApp({ chatServer, relay, events = null, callServer = null, settin
         if (isExtensionOrigin(req.headers.origin)) return extensionCors(req, res, next);
         if (openPath(req.path)) return openCors(req, res, next);
         if (req.headers.origin && !isAllowedOrigin(req.headers.origin) && publicEmoteRead(req)) return openCors(req, res, next);
+        if (req.headers.origin && !isAllowedOrigin(req.headers.origin) && FIRST_PARTY.has(req.headers.origin) && publicVoiceRead(req)) return openCors(req, res, next);
         // An OpenVibe site outside the credentialed list gets the non-credentialed grant on the DM paths: the origin is
         // echoed with no Allow-Credentials, so the Bearer is the whole key, a browser refuses a credentialed read or
         // preflight, and a foreign web origin is still refused.

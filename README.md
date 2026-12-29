@@ -73,6 +73,14 @@ before changing behaviour.** Browser JavaScript does not change; nginx routes th
   `played`/`failed`). Browsers get the same `tts-audio` / `soundboard-audio` frames as before, now
   with `request_id` and paced by the clip's length, plus two new frames old clients ignore:
   `audio-skip { request_id }` and `audio-clear { request_ids }`.
+- **Hear a voice before picking it** (`voice-samples.js`). `GET /api/tts/voices/:id/sample` is the voice
+  saying one line in its own name (its own language for the French, German, Russian and Japanese voices),
+  made once and kept: a server voice is rendered here under `DATA_DIR/voice-samples` (default systemd's
+  StateDirectory); a cloud voice is asked of AI once on Chat's own account, at most one try a day per
+  voice, then kept in Media. 404 with a short cache until it exists, a week once it does; the file name
+  carries the voice definition's hash. `GET /api/tts/voices` says `free` (every voice our server speaks
+  but the six an achievement earns), `sample`, `kind` and `sound`; voice_vegas and voice_twofat are not
+  listed. A renamed or unknown worn voice is read by Gary, logged once per id.
 - **One adapter to Live — `server/live-context.js`.** Accounts and roles, streams, slots and channels,
   channel moderation settings and moderators, bans and IP rules, follows, cosmetics and tags, site
   settings and anon numbers are read through it; coins, AI viewers, arena, media queue, hardware,
@@ -1093,7 +1101,7 @@ left OpenVibe.Sites, and this repository's vhost serves it.
 Part of the [OpenVibe network](https://openvibe.network). Built in the open by [OpenVibers](https://github.com/OpenVibers).
 
 <!-- versions:start -->
-- openvibe-contracts: v0.518.0
+- openvibe-contracts: v0.519.0
 - openvibe-sdk: v0.263.0
-- openvibe-shared: v4.562.0
+- openvibe-shared: v4.567.0
 <!-- versions:end -->

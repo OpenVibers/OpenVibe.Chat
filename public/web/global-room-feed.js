@@ -111,7 +111,8 @@
       }
       var rows = Array.from(list.querySelectorAll(':scope > .oc-msg'));
       if (!rows.length) { card.remove(); return; }
-      var items = rows.filter(function (row) { return !row.classList.contains('oc-hidden-line'); });
+      var off = document.documentElement.classList.contains('oc-admin-rows-off');   // an admin's view choice (chat-shell.js)
+      var items = rows.filter(function (row) { return !row.classList.contains('oc-hidden-line') && !(off && row.classList.contains('oc-held')); });
       var label = card.dataset.roomLabel + '’s room';
       var tag = list.querySelector('.oc-global-room-link');
       var subject = card.dataset.roomSubject;
@@ -292,9 +293,10 @@
         var btn = e.target.closest('button[data-room-filter]');
         if (!btn || !filter.contains(btn)) return;
         feed.dataset.roomFilter = btn.dataset.roomFilter;
-        filter.querySelectorAll('button').forEach(function (x) { x.setAttribute('aria-pressed', String(x === btn)); });
+        filter.querySelectorAll('button[data-room-filter]').forEach(function (x) { x.setAttribute('aria-pressed', String(x === btn)); });
       });
     }
+    document.addEventListener('oc-admin-rows', refresh);
     fold();
     return { render: render, tail: tail, older: older, refresh: refresh, cardOf: cardOf, visualAnchor: visualAnchor, reveal: reveal, isFolded: isFolded };
   };

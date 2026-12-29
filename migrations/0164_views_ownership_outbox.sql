@@ -4,8 +4,8 @@
 -- server/web/server-views.js sends the ref's current owner to Media at once and again, from a timer and at startup,
 -- until Media accepts it; only then is the row deleted. A ref names a public item (a server slug, a room id,
 -- "<slug>/<channel>"), never a person.
--- Numbered after 0158 (main) and the numbers open changes hold (0155-0157): the runner refuses a file numbered below
--- an applied one, so as 0156 a database that already ran 0158 never booted.
+-- Numbered after 0163 (main): the runner refuses a file numbered below an applied one and two files with one number,
+-- so as 0159 (main's speech pauses) the service never booted.
 CREATE TABLE views_ownership_outbox (
     id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     kind text COLLATE "C" NOT NULL,

@@ -144,6 +144,51 @@ t('an admin lets a line through: everybody has it from then on; only an admin ca
     for (const ws of [stranger, a]) ws.close();
 });
 
+t('a line somebody lets through is read aloud then: once, in its writer\'s voice, and only while the channel is there to hear it', async () => {
+    const chatServer = require('../server/chat/chat-server'), queue = require('../server/chat/audio-queue'), engine = require('../server/chat/tts-engine');
+    const [enqueue, settings, said] = [queue.enqueue, engine.getTTSSettings, []];
+    queue.enqueue = async (x) => { said.push(x); return { queued: true, id: said.length }; };
+    engine.getTTSSettings = () => ({ ...settings(), enabled: true });
+    try {
+        const dora = h.addUser('dora', { subject: ids.newId('user') });
+        await h.ctx.upsertUser(h.live.users.get(dora.id));
+        const stream = h.addStream(streamer.id, channel);
+        await h.ctx.sync();
+        const ws = await join('198.51.100.40', dora, { streamId: stream });
+        const say = async (message) => { await new Promise((r) => setTimeout(r, 1100)); ws.sendJson({ type: 'chat', message }); return (await ws.next((m) => m.type === 'chat' && m.message === message)).id; };
+        const aloud = (id) => said.filter((x) => x.dedupeKey === `tts:m${id}`);
+        const settle = () => new Promise((r) => setTimeout(r, 60));
+        await say('an ordinary line');
+        const first = await say(`well ${word} then`);
+        await settle();
+        assert.strictEqual(said.length, 1, 'the ordinary line is read, the held one is not');
+        assert.strictEqual((await act(admin, first, 'show')).status, 200);
+        await settle();
+        assert.strictEqual(aloud(first).length, 1, 'read when it is let through');
+        const [x] = aloud(first);
+        assert.deepStrictEqual([x.kind, x.streamId, x.identityKey, x.payload.text, x.payload.username], ['tts', stream, 'user:dora', `well ${word} then`, said[0].payload.username], 'as it would have been: its room, its voice, its words');
+        assert.strictEqual((await act(admin, first, 'show')).status, 404);
+        await settle();
+        assert.strictEqual(aloud(first).length, 1, 'once');
+
+        // Chat started again in between: the line is put together from what is stored.
+        const second = await say(`and ${word} again`);
+        chatServer.heldSpeech.clear();
+        assert.strictEqual((await act(streamer, second, 'show')).status, 200);
+        await settle();
+        assert.deepStrictEqual(aloud(second).map((y) => [y.identityKey, y.payload.text]), [['user:dora', `and ${word} again`]], 'the streamer lets it through: read as well');
+
+        // Deleted, or let through hours later: nothing is read.
+        const third = await say(`no ${word}`), fourth = await say(`old ${word}`);
+        assert.strictEqual((await act(admin, third, 'delete')).status, 200);
+        await h.db.run("UPDATE chat_messages SET timestamp = ? WHERE id = ?", [new Date(Date.now() - 2 * 3600000).toISOString(), fourth]);
+        assert.strictEqual((await act(admin, fourth, 'show')).status, 200);
+        await settle();
+        assert.deepStrictEqual([aloud(third).length, aloud(fourth).length], [0, 0]);
+        ws.close();
+    } finally { queue.enqueue = enqueue; engine.getTTSSettings = settings; }
+});
+
 t('who keeps trying is held for an hour, whatever they say; deleting a held line works for its writer', async () => {
     const [stranger, e, a] = [await join(IP.stranger), await join('198.51.100.31', eve), await join('198.51.100.32', admin)];
     for (const n of [2, 3]) { e.sendJson({ type: 'chat', message: `${word} ${n}` }); await e.next((x) => x.type === 'chat' && x.message === `${word} ${n}`); await h.tick(1100); }
