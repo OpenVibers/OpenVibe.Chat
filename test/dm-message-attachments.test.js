@@ -96,6 +96,9 @@ t('a file Media will not keep takes the message with it', async () => {
     const r = await send(ann, { message: 'will it stay', attachments: [pic.id] });
     media.refuse(false);
     assert.deepStrictEqual([r.status, r.body.code], [502, 'dm.attachment_keep_failed']);
+    assert.deepStrictEqual(media.deletes.filter((d) => d.id === pic.id), [{ id: pic.id, subject: ann.subject_id }], 'the file it could not keep is owed and asked for');
+    assert.ok(!media.files.has(pic.id));
+    media.deletes.length = 0;   // the next step counts its own asks from none
     const after = (await h.http('GET', `/api/dm/conversations/${conv}/messages?limit=50`, { token: ann.token })).body.messages;
     assert.strictEqual(after.length, before, 'no message is left without its file');
 });

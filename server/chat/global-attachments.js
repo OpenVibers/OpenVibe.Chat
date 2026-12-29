@@ -66,7 +66,10 @@ async function persist(id, attachments, subject) {
     try { rows = await files.createRows(id, attachments); }
     catch (err) { if (err.code === '23505') throw issue(409, 'That file is already attached to a Global message.'); throw err; }
     const kept = await Promise.allSettled(attachments.map((a) => media.keepAttachment(a.id, subject, 'global:' + id)));
-    if (kept.some((r) => r.status !== 'fulfilled' || !r.value)) throw issue(502, 'One of the files could not be kept with your message.');
+    if (kept.some((r) => r.status !== 'fulfilled' || !r.value)) {
+        // The line is taken back with its transaction; its files are owed to Media once that is done (saveChatMessage).
+        throw Object.assign(issue(502, 'One of the files could not be kept with your message.'), { oweFiles: attachments.map((a) => ({ attachment_id: a.id, owner_subject: subject })) });
+    }
     return rows.map(helper.publicReference).filter(Boolean);
 }
 
