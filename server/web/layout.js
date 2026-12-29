@@ -415,6 +415,14 @@ function legalPages() {
     const themeTag = THEME_JS ? `<script>${THEME_JS}</script>` : '';
     const withBoot = (body) => {
         const season = seasonSheet();
+        // Shared 4.576+ legal pages carry their own first paint (shell.firstPaint: the season sheet, the display styles,
+        // theme-first.js), after the inline theme script. Chat's boot is theme-first.js's code plus its link and ov_theme
+        // rules, and it must follow the sheet: it takes theme-first.js's place, and no second sheet is added.
+        const first = `<script src="${ovServe.url('theme-first.js')}"></script>`;
+        if (season && body.includes('theme-season.css') && body.includes(first)) {
+            return (themeTag ? body.replace(themeTag, '') : body).replace(first, () => LOOK_BOOT)
+                .replace(at, `<script src="${ovServe.url('theme-loader.js')}" defer></script>`);
+        }
         const boot = (season ? season + '\n' : '') + LOOK_BOOT;
         const doc = themeTag && body.includes(themeTag) ? body.replace(themeTag, () => boot) : body.replace(at, () => boot + at);
         return season ? doc.replace(at, `<script src="${ovServe.url('theme-loader.js')}" defer></script>`) : doc;
