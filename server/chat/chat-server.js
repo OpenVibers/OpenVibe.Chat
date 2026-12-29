@@ -3027,7 +3027,9 @@ class ChatServer {
         if (p.voiceFX?.itemId && ttsEngine.VOICE_CATALOG[p.voiceFX.itemId]) {
             voiceId = p.voiceFX.itemId;
         } else if (p.voiceFX?.itemId) {
+            // A worn voice Chat does not know (renamed, or new in Live) is never silent: Gary reads, and the log says so once.
             ttsEngine.warnUnknownVoice(p.voiceFX.itemId);
+            voiceId = 'gary';
         }
 
         // Honor the channel's configured TTS length (streamers can raise it up to 1200);
