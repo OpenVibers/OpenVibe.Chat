@@ -744,13 +744,15 @@ router.post('/held/:id', requireAuth, limits('chat.held', { minute: 60, hour: 60
     if (!Number.isSafeInteger(id) || id < 1) return res.status(404).json({ error: 'No such line' });
     if (what !== 'show' && what !== 'delete') return res.status(400).json({ error: 'do is show or delete' });
     try {
-        const row = await db.get('SELECT id, held, is_deleted, deleted_at, is_global, stream_id, channel_user_id, user_id, anon_id, username, message FROM chat_messages WHERE id = ?', [id]);
+        const row = await db.get('SELECT id, held, is_deleted, deleted_at, is_global, stream_id, channel_user_id, user_id, anon_id, username, message, message_type, source_platform, timestamp FROM chat_messages WHERE id = ?', [id]);
         if (!row || !await heldLines.mayDecide(req.user, row)) return res.status(row ? 403 : 404).json({ error: row ? 'Only who moderates this room can do that' : 'No such line' });
         const chatServer = require('./chat-server');
         if (what === 'show') {
             const out = await heldLines.release(row, req.user);
             if (!out) return res.status(404).json({ error: 'This line is not held' });
             if (out.row) { await loadDecor([out.row]); await chatServer.showHeldLine(publicRows(enrichMessagesWithCosmetics([out.row]))[0], { ...out, row: undefined }); }
+            // Its own room had not read it aloud: now it does (a line only Global held was read when it was said).
+            if (out.wasGone) chatServer.speakShownLine(row).catch((err) => console.warn('[TTS] shown line:', err.message));
             return res.json({ id, shown: true });
         }
         if (!(await db.deleteChatMessage(id, req.user.id)).changes) return res.status(404).json({ error: 'No such line' });
