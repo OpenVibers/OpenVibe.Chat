@@ -905,7 +905,8 @@
     if (cfg.view === 'global') {
       rebuildHiddenRows();
       // A line folded away (a hidden author, a room only AI viewers talk in) is not news.
-      if (li.classList.contains('oc-hidden-line') || (roomFeed && roomFeed.isFolded(li))) { if (stick) toBottom(); }
+      if (li.classList.contains('oc-hidden-line') || (li.classList.contains('oc-held') && document.documentElement.classList.contains('oc-admin-rows-off'))
+        || (roomFeed && roomFeed.isFolded(li))) { if (stick) toBottom(); }
       else if (stick) { clearNewPill(); toBottom(); }
       else showNewPill(newCount + 1);
     } else if (stick) toBottom();
@@ -1263,6 +1264,7 @@
     if (!li || !li.classList) return li;
     var bar = li.querySelector('.oc-held-bar'); if (bar) bar.remove();
     li.classList.toggle('oc-held', !!why);
+    if (li.isConnected && document.documentElement.classList.contains('oc-admin-rows-off')) document.dispatchEvent(new Event('oc-admin-rows'));
     if (!why) return li;
     bar = el('div', 'oc-held-bar'); bar.appendChild(el('span', '', 'Hidden from everyone else: ' + (HELD_WHY[why] || HELD_WHY.word)));
     [['show', 'Show to everyone'], ['delete', 'Delete']].forEach(function (x) {
