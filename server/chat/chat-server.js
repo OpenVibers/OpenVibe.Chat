@@ -96,7 +96,7 @@ const LINE_FRAMES = new Set(['chat', 'tts', 'tts-audio', 'gotti', 'decor-updated
 const DEFAULT_SLUR_NUDGE = 'This streamer enabled Anti-Slur Nudge for this chat. Free speech is still alive, but this lane is closed today. Try a different word and keep it funny.';
 // Global chat is OpenVibe's own room, read on every site: a racist line is held back there, whoever says it and wherever it
 // comes from (global-standard.js, held-lines.js). Stream and channel chats keep each streamer's own choice (the Anti-Slur
-// Nudge settings).
+// Nudge settings), also where Global shows them.
 const GLOBAL_WALL_REFUSED = 'That message was not sent: global chat does not allow walls of symbols or one thing repeated. Say it in words.';
 // The sender's own short mark for one send (1 to 40 letters, digits, _ or -), or undefined.
 function sendRef(msg) {
@@ -188,6 +188,8 @@ class ChatServer {
         this.globalRuns = globalStandard.createRunGuard();
         // Lines held back, so what follows one (its preview, its translation) goes where it went: id → { why, user_id, anon_id, hide }.
         this.heldLines = new Map();
+        // Lines of rooms that hold nothing, so what follows one is not held in Global either: ids, newest last.
+        this.freeLines = new Set();
         this.heldSpeech = new Map();   // message id -> what reading it aloud needs, for a line that is let through later (speakShownLine)
         /** @type {Map<WebSocket, { user: object|null, anonId: string, streamId: number|null, ip: string }>} */
         this.clients = new Map();
@@ -208,7 +210,7 @@ class ChatServer {
         this._now = () => (process.env.NODE_ENV === 'test' && typeof this._testNow === 'function' ? this._testNow() : Date.now());
         this._testActive = 0;
         this._testWaiters = [];
-        // Guests (no account) by the day: 20 messages, 3 links, 5,000 for all guests (guest-caps.js; plan §V.1).
+        // A brake on anons' lines a day, off unless the service's settings name a number (guest-caps.js).
         this.guestCaps = require('./guest-caps').createGuestCaps();
         /** @type {Map<string, {t: number, k: string}[]>} `${ip}:${streamId}` → recent lines (repeat guard, _repeats) */
         this.recentLines = new Map();
@@ -1415,7 +1417,7 @@ class ChatServer {
         // ── Channel moderation settings ──────────────────────
         if (await this._chatRulesBlock(ws, client, text, modStreamId, refuse)) return;
 
-        // A guest's message counts toward the day's caps once every other rule let it through (guest-caps.js).
+        // The brake, when one is set (guest-caps.js), counts what every other rule let through.
         if (!client.user) {
             const refused = this.guestCaps.take(client.ip, text);
             if (refused) { refuse({ type: 'system', message: refused }); return; }
@@ -1523,12 +1525,13 @@ class ChatServer {
 
         // What the global room makes of it: shown there, held (held-lines.js), or left out (a wall).
         const inGlobal = !client.streamId && !client.channelUserId;
-        const line = { id: null, message: text, user_id: client.user?.id, anon_id: client.anonId, username, display_name: coreUsername, mirrored: !inGlobal };
+        const roomOwner = client.channelUserId || (client.streamId ? (await ctx.getStreamById(client.streamId).catch(() => null))?.user_id : null) || null;
+        const free = !inGlobal && await heldLines.roomIsFree(roomOwner, text);
+        const line = { id: null, message: text, user_id: client.user?.id, anon_id: client.anonId, username, display_name: coreUsername, mirrored: !inGlobal, free };
         const shown = this.globalRuns.check(line);
         const held = shown.why ? { why: shown.why, user_id: client.user?.id || null, anon_id: client.user ? null : client.anonId } : null;
-        // Its own room holds it too, unless its streamer turned automod off or it is their own or their moderator's line.
-        const roomOwner = client.channelUserId || (client.streamId && held ? (await ctx.getStreamById(client.streamId).catch(() => null))?.user_id : null) || null;
-        const hide = !!held && (inGlobal || await heldLines.roomHolds(roomOwner, client.user));
+        // Its own room holds it too, unless it is the streamer's own line or a moderator's of theirs.
+        const hide = !!held && (inGlobal || await heldLines.roomHolds(roomOwner, client.user, text));
 
         // Save to database. The save also records the first chat in the resolved channel
         // (channel_user_id, or the stream owner), so a channel-only line counts too.
@@ -1559,9 +1562,9 @@ class ChatServer {
                 mentions: chatMsg.mentions,
                 card,
                 channelSendId: channelSend?.id,
-                held: held && { why: held.why, hide },
+                held: held ? { why: held.why, hide } : shown.marked ? { why: 'ok', hide: false } : null,
             });
-            if (result.lastInsertRowid) { chatMsg.id = Number(result.lastInsertRowid); line.id = chatMsg.id; if (held) this._rememberHeld([chatMsg.id], { ...held, hide }); }
+            if (result.lastInsertRowid) { chatMsg.id = Number(result.lastInsertRowid); line.id = chatMsg.id; if (held) this._rememberHeld([chatMsg.id], { ...held, hide }); else if (free) this._rememberFree(chatMsg.id); }
             if (channelSend && result.lastInsertRowid) {
                 channelSend.finished = true;
                 this._channelSendResult(ws, channelSend.id, { status: 'sent', id: String(result.lastInsertRowid) });
@@ -2973,7 +2976,7 @@ class ChatServer {
     // failed) or undefined when the message is not read at all.
     async synthesizeAndBroadcastTTS(streamId, username, text, voiceFX, sourcePlatform = null, identityKey = null, channelUserId = null, ttsKey = null, personUserId = null, overrideKey = null, { shown = false } = {}) {
         // A line automod holds is not read aloud either; `shown`: somebody let it through (speakShownLine).
-        if (!shown && globalStandard.heldFor({ message: text, username }) && await heldLines.automodOn(channelUserId || (await ctx.getStreamById(streamId).catch(() => null))?.user_id)) {
+        if (!shown && globalStandard.heldFor({ message: text, username }) && !await heldLines.roomIsFree(channelUserId || (await ctx.getStreamById(streamId).catch(() => null))?.user_id, text)) {
             const id = /^m(\d+)$/.exec(String(ttsKey || ''))?.[1];
             if (id) {
                 this.heldSpeech.set(Number(id), { username, text, voiceFX, sourcePlatform, identityKey, personUserId, overrideKey });
@@ -3593,13 +3596,28 @@ class ChatServer {
         try { const u = await ctx.getUserById(channelUserId); username = u?.username; shownName = u?.display_name || null; ownerSubject = u?.subject_id || null; } catch { /* ignore */ }
         if (!username) return;
         // The chip shows the display spelling, but its link and group identity come from the channel owner.
-        await this._sendGlobal(data, { ...data, channel_user_id: channelUserId, stream_channel: username, stream_channel_name: shownName || username, stream_channel_subject: ownerSubject, source_channel: username }, { ...opts, rooms: true });
+        await this._sendGlobal(data, { ...data, channel_user_id: channelUserId, stream_channel: username, stream_channel_name: shownName || username, stream_channel_subject: ownerSubject, source_channel: username }, { ...opts, rooms: true, free: await this._freeFrame(data, channelUserId, opts) });
     }
 
     /** Remember who said a held line, newest kept. */
     _rememberHeld(ids, held) {
-        for (const id of ids) { this.heldLines.delete(Number(id)); this.heldLines.set(Number(id), held); }
+        for (const id of ids) { this.freeLines.delete(Number(id)); this.heldLines.delete(Number(id)); this.heldLines.set(Number(id), held); }
         while (this.heldLines.size > 2000) this.heldLines.delete(this.heldLines.keys().next().value);
+    }
+
+    _rememberFree(id) {
+        this.freeLines.delete(Number(id)); this.freeLines.add(Number(id));
+        while (this.freeLines.size > 2000) this.freeLines.delete(this.freeLines.values().next().value);
+    }
+    /** Is this frame from a streamer's room that holds nothing (held-lines.js roomIsFree)? */
+    async _freeFrame(data, channelUserId, { held = null } = {}) {
+        if (held || !data || typeof data !== 'object' || data.type === 'delete-messages' || this.heldLines.has(Number(data.id) || 0)) return false;
+        if (!await heldLines.roomIsFree(channelUserId, this._wordsOf(data))) return false;
+        if (data.id) this._rememberFree(data.id);
+        return true;
+    }
+    _wordsOf(data) {
+        return [data.message && typeof data.message === 'object' ? data.message.message : data.message, data.text, data.caption].filter((x) => typeof x === 'string').join(' \n ');
     }
 
     /**
@@ -3607,12 +3625,12 @@ class ChatServer {
      * into Global ends in _sendGlobal, so what no path judged on its way (a relayed line, /me, a sound's caption, a
      * translation) is judged here by its words.
      */
-    _heldFrame(data, { held = null, from = null } = {}) {
+    _heldFrame(data, { held = null, from = null, free = false } = {}) {
         if (held) return held;
-        if (!data || typeof data !== 'object' || data.type === 'delete-messages') return null;
+        if (free || !data || typeof data !== 'object' || data.type === 'delete-messages' || this.freeLines.has(Number(data.id) || 0)) return null;
         const known = this.heldLines.get(Number(data.id) || 0);
         if (known) return known;
-        const words = [data.message && typeof data.message === 'object' ? data.message.message : data.message, data.text, data.caption].filter((x) => typeof x === 'string').join(' \n ');
+        const words = this._wordsOf(data);
         const why = words ? globalStandard.heldFor({ message: words, username: data.username, display_name: data.display_name }) : null;
         if (!why) return null;
         const user = data.user_id || (from && from.user && from.user.id) || null;
@@ -3634,7 +3652,7 @@ class ChatServer {
                 if (data.type === 'system' && !(opts.from || data.user_id || data.anon_id)) return null;   // the room's own words
                 const user = out.user_id ? await ctx.getUserById(out.user_id).catch(() => null) : null;
                 if (type !== 'system' && !heldLines.WRITTEN.has(type)) return null;
-                if (!await heldLines.roomHolds(room, user)) return null;
+                if (!await heldLines.roomHolds(room, user, this._wordsOf(data))) return null;
             }
         }
         return { ...out, room };
@@ -3669,7 +3687,7 @@ class ChatServer {
     async _sendGlobal(data, frame, opts = {}) {
         const held = this._heldFrame(data, opts);
         // A reply said in a room that shows the line it answers does not carry that line's words here.
-        const quote = frame.reply_to && globalStandard.heldFor({ message: frame.reply_to.message, username: frame.reply_to.username });
+        const quote = !opts.free && frame.reply_to && globalStandard.heldFor({ message: frame.reply_to.message, username: frame.reply_to.username });
         const msg = publicFrameJson(quote ? { ...frame, reply_to: undefined } : frame);
         const red = held ? JSON.stringify({ ...JSON.parse(msg), held: { why: held.why } }) : null;
         const blockers = await this._blockersOf(data);
@@ -4033,7 +4051,7 @@ class ChatServer {
             source_slug: info.slug,
             source_managed_id: info.managedId,
             source_is_live: 1, // this path only fires for a live send
-        }, { ...opts, rooms: true });
+        }, { ...opts, rooms: true, free: await this._freeFrame(data, info.ownerId || data.channel_user_id, opts) });
     }
 
     /**

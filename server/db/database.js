@@ -255,7 +255,7 @@ async function saveChatMessage({ stream_id, channel_user_id, user_id, anon_id, u
         const res = await run(
             `INSERT INTO chat_messages (stream_id, channel_user_id, user_id, anon_id, username, message, message_type, is_global, is_filtered, reply_to_id, source_platform, auto_delete_at, metadata, subject_id, card, mentions, held, is_deleted)
              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb, ?, ?)`,
-            [stream_id, chanUid, user_id || null, anon_id || null, username, message, message_type || 'chat', is_global ? 1 : 0, filteredFlag, reply_to_id || null, source_platform || null, expiresAt, metaStr, subject, cardStr, mentions?.length ? JSON.stringify(mentions) : null, hide || (back && back.why === 'sender') ? back.why : null, hide ? 1 : 0]
+            [stream_id, chanUid, user_id || null, anon_id || null, username, message, message_type || 'chat', is_global ? 1 : 0, filteredFlag, reply_to_id || null, source_platform || null, expiresAt, metaStr, subject, cardStr, mentions?.length ? JSON.stringify(mentions) : null, hide || (back && ['sender', 'ok'].includes(back.why)) ? back.why : null, hide ? 1 : 0]
         );
         if (channelSendId) {
             // A losing simultaneous retry rolls its message back with the receipt; the original

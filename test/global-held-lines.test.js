@@ -2,8 +2,9 @@
 /**
  * What the global room holds back (server/chat/held-lines.js; the owner, 2026-12-26): a racist line looks sent and kept to
  * its writer, is in red for admins, who can let it through, and is not there for anybody else: not live, not in the
- * history, not in search, not announced to other services. Said in Global itself or in a streamer's room (automod, on unless
- * the streamer turns it off; there the streamer and their moderators see it in red), by a guest or a member, spelled any way.
+ * history, not in search, not announced to other services. Said in Global itself, or in the room of a streamer who turned
+ * Anti-Slur Nudge on (2026-12-29; there the streamer and their moderators see it in red), by a guest or a member, spelled any
+ * way. A room without it holds nothing, and Global shows its lines as they are.
  */
 const assert = require('assert');
 const { ids } = require('openvibe-contracts');
@@ -13,6 +14,9 @@ const { hateful } = require('../server/chat/moderation-utils');
 const t = suite('global held lines');
 const word = ['k', 'y', 'k', 'e'].join('');          // built-in patterns, put together at run time
 const stem = ['n', 'i', 'g', 'g'].join('');
+// Held as well, and not on the built-in list that refuses a typed line in a room with the nudge on.
+const mean = ['w', 'e', 't', 'b', 'a', 'c', 'k'].join('');
+const NUDGE = { slur_filter_enabled: 1 };
 const spelled = `-=- ${[...stem, 'e', 'r'].join(' ')} -=- ${[...stem, 'e', 'r'].join(' ')} -=-`;
 let h, admin, owner, mod, bob, eve, streamer, chmod, channel;
 const IP = { stranger: '198.51.100.1', guest: '198.51.100.2' };
@@ -41,6 +45,7 @@ t('boot', async () => {
     channel = h.addChannel(streamer.id, { moderators: [chmod.id] });
     await h.ctx.sync();
     await h.db.run('INSERT INTO channel_moderators (channel_id, user_id, added_by) VALUES (?, ?, ?)', [channel, chmod.id, streamer.id]);
+    await h.setChannelSettings(channel, NUDGE);
 });
 
 t('the word check knows the ways round it, and leaves ordinary words alone', async () => {
@@ -83,18 +88,18 @@ t('after a reload: there for its writer, red for an admin, gone for the rest; al
     assert.ok(!(found.messages || []).length, 'nor in search');
 });
 
-t('in a streamer\'s room the same: its writer sees it, the streamer, their moderator and staff see it in red, no viewer does, nor Global', async () => {
+t('in the room of a streamer with the nudge on the same: its writer sees it, the streamer, their moderator and staff see it in red, no viewer does, nor Global', async () => {
     const at = { channelUserId: streamer.id };
     const [w, viewer, host, helper, stranger, bobGlobal, a] = [await join('198.51.100.11', bob, at), await join('198.51.100.12', null, at), await join('198.51.100.15', streamer, at), await join('198.51.100.16', chmod, at),
         await join(IP.stranger), await join('198.51.100.13', bob), await join('198.51.100.14', admin)];
-    const text = `the ${word}s again`;
+    const text = `the ${mean}s again`;
     w.sendJson({ type: 'chat', message: text });
     const own = await w.next((x) => x.type === 'chat' && x.message === text);
     assert.ok(own.id && !('held' in own));
     for (const ws of [host, helper, a]) assert.deepStrictEqual((await ws.next((x) => x.type === 'chat' && x.message === text)).held, { why: 'word' });
     assert.ok(!('held' in await bobGlobal.next((x) => x.type === 'chat' && x.message === text)));
     await h.settle(viewer); await h.settle(stranger);
-    for (const ws of [viewer, stranger]) assert.ok(!ws.all.some((x) => JSON.stringify(x).includes(word)));
+    for (const ws of [viewer, stranger]) assert.ok(!ws.all.some((x) => JSON.stringify(x).includes(mean)));
     const room = async (user, ip) => (await (await fetch(`${h.base}/api/chat/channel/${streamer.id}/history`, { headers: { 'cf-connecting-ip': ip || '198.51.100.9', ...(user ? { authorization: `Bearer ${user.token}` } : {}) } })).json()).messages;
     assert.ok(!has(await room(null), text) && !has(await room(eve), text) && has(await room(bob), text) && !has(await room(bob), text).held, 'after a reload');
     assert.deepStrictEqual([has(await room(streamer), text).held, has(await room(chmod), text).held], [{ why: 'word' }, { why: 'word' }]);
@@ -105,30 +110,65 @@ t('in a streamer\'s room the same: its writer sees it, the streamer, their moder
     await viewer.next((x) => x.type === 'chat' && x.message === text);
     assert.ok(has(await room(null), text) && !has(await history(eve), text));
     await h.settle(stranger);
-    assert.ok(!stranger.all.some((x) => JSON.stringify(x).includes(word)));
+    assert.ok(!stranger.all.some((x) => JSON.stringify(x).includes(mean)));
     for (const ws of [w, viewer, host, helper, stranger, bobGlobal, a]) ws.close();
 });
 
-t('what the streamer says in their own room stands there; with automod off the room holds nothing; Global holds both', async () => {
+t('what the streamer says in their own room stands there, and Global holds it as long as their nudge is on', async () => {
     const at = { channelUserId: streamer.id };
     const [host, viewer, stranger] = [await join('198.51.100.17', streamer, at), await join('198.51.100.18', null, at), await join(IP.stranger)];
-    host.sendJson({ type: 'chat', message: `he called me a ${word}` });
-    await viewer.next((x) => x.type === 'chat' && x.message === `he called me a ${word}`);
-    await h.setChannelSettings(channel, { automod_off: 1 });
-    const v2 = await join('198.51.100.19', eve, at);
-    v2.sendJson({ type: 'chat', message: `one more ${word}` });
-    await viewer.next((x) => x.type === 'chat' && x.message === `one more ${word}`);
+    host.sendJson({ type: 'chat', message: `he called me a ${mean}` });
+    await viewer.next((x) => x.type === 'chat' && x.message === `he called me a ${mean}`);
     await h.settle(stranger);
-    assert.ok(!stranger.all.some((x) => JSON.stringify(x).includes(word)));
-    // A reply to it keeps its quote in the room and loses it in Global.
-    const parent = (await h.db.get('SELECT id FROM chat_messages WHERE message = ?', [`one more ${word}`])).id;
-    await h.tick(1100);
-    v2.sendJson({ type: 'chat', message: 'an answer to that', reply_to_id: parent });
-    assert.ok((await viewer.next((x) => x.type === 'chat' && x.message === 'an answer to that')).reply_to);
-    assert.ok(!(await stranger.next((x) => x.type === 'chat' && x.message === 'an answer to that')).reply_to);
-    assert.ok(!has(await history(null, IP.stranger), 'an answer to that').reply_to);
+    assert.ok(!stranger.all.some((x) => JSON.stringify(x).includes(mean)));
+    for (const ws of [host, viewer, stranger]) ws.close();
+});
+
+t('a room whose streamer did not turn it on holds nothing, and Global shows its lines as they are, live and after a reload', async () => {
     await h.setChannelSettings(channel, null);
-    for (const ws of [host, viewer, stranger, v2]) ws.close();
+    const at = { channelUserId: streamer.id }, row = (id) => h.db.get('SELECT held, is_deleted FROM chat_messages WHERE id = ?', [id]);
+    const [viewer, stranger, a, writer] = [await join('198.51.100.18', null, at), await join(IP.stranger), await join('198.51.100.14', admin), await join('198.51.100.19', eve, at)];
+    const say = async (message, more = {}) => { await h.tick(1100); writer.sendJson({ type: 'chat', message, ...more }); return (await viewer.next((x) => x.type === 'chat' && x.message === message)).id; };
+    const text = `one more ${word}`, id = await say(text);
+    assert.ok(!('held' in await stranger.next((x) => x.type === 'chat' && x.message === text)));
+    assert.ok(!('held' in await a.next((x) => x.type === 'chat' && x.message === text)), 'nothing red for an admin either');
+    assert.deepStrictEqual([(await row(id)).held, Number((await row(id)).is_deleted)], ['ok', 0]);
+    assert.ok(has(await history(null, IP.stranger), text) && !has(await history(admin), text).held);
+    const told = (await h.db.all("SELECT envelope FROM service_outbox WHERE envelope->>'event_type' = 'chat.message.created'")).filter((r) => r.envelope.payload.message_id === id);
+    assert.strictEqual(told.length, 1, 'a line like any other');
+    // Three of them, and one letter a line: nobody is counted, nothing goes away.
+    await say(`${word} two`); await say(`${word} three`); await say('so what do you all think of the room');
+    for (const letter of [...stem].map((x, i) => x + '!'.repeat(i % 3))) await say(letter);
+    await h.settle(stranger);
+    const now = await history(null, IP.stranger);
+    assert.ok(has(now, 'so what do you all think of the room') && has(now, `${word} three`) && now.filter((m) => [...m.message].length <= 3).length >= stem.length);
+    assert.ok(!stranger.all.some((x) => x.type === 'delete-messages'));
+    // An answer keeps its quote, in Global too.
+    await say('an answer to that', { reply_to_id: id });
+    assert.ok((await stranger.next((x) => x.type === 'chat' && x.message === 'an answer to that')).reply_to);
+    const quoted = has(await history(null, IP.stranger), 'an answer to that').reply_to;
+    assert.ok(quoted && !('held' in quoted));
+    // Edited into such words: the edit stands in both.
+    const plain = await say('something to edit');
+    assert.strictEqual((await h.http('PATCH', `/api/chat/messages/${plain}`, { token: eve.token, body: { message: `edited to ${word}` } })).status, 200);
+    await stranger.next((x) => x.type === 'chat_edited' && x.id === plain);
+    assert.ok(has(await history(null, IP.stranger), `edited to ${word}`));
+    // A relayed line, saved by a caller that judged nothing.
+    const relayed = await h.db.saveChatMessage({ channel_user_id: streamer.id, username: 'someone', message: `relayed ${word}`, source_platform: 'rs' });
+    assert.strictEqual((await row(Number(relayed.lastInsertRowid))).held, 'ok');
+    // What no streamer can allow is held here as everywhere.
+    const never = `free ${['ch', 'ild'].join('')} ${['po', 'rn'].join('')}`;
+    await h.tick(1100); writer.sendJson({ type: 'chat', message: never });
+    const sent = await writer.next((x) => x.type === 'chat' && x.message === never);
+    await h.settle(viewer); await h.settle(stranger);
+    for (const ws of [viewer, stranger]) assert.ok(!ws.all.some((x) => x.message === never));
+    assert.deepStrictEqual([(await row(sent.id)).held, Number((await row(sent.id)).is_deleted)], ['word', 1]);
+    // A category the streamer switched off is theirs to allow, with the nudge on.
+    const { roomIsFree } = require('../server/chat/held-lines');
+    await h.setChannelSettings(channel, { ...NUDGE, slur_filter_disabled_categories: '["antisemitic"]' });
+    assert.deepStrictEqual([await roomIsFree(streamer.id, word), await roomIsFree(streamer.id, mean)], [true, false]);
+    await h.setChannelSettings(channel, NUDGE);
+    for (const ws of [viewer, stranger, a, writer]) ws.close();
 });
 
 t('an admin lets a line through: everybody has it from then on; only an admin can', async () => {
@@ -159,27 +199,27 @@ t('a line somebody lets through is read aloud then: once, in its writer\'s voice
         const aloud = (id) => said.filter((x) => x.dedupeKey === `tts:m${id}`);
         const settle = () => new Promise((r) => setTimeout(r, 60));
         await say('an ordinary line');
-        const first = await say(`well ${word} then`);
+        const first = await say(`well ${mean} then`);
         await settle();
         assert.strictEqual(said.length, 1, 'the ordinary line is read, the held one is not');
         assert.strictEqual((await act(admin, first, 'show')).status, 200);
         await settle();
         assert.strictEqual(aloud(first).length, 1, 'read when it is let through');
         const [x] = aloud(first);
-        assert.deepStrictEqual([x.kind, x.streamId, x.identityKey, x.payload.text, x.payload.username], ['tts', stream, 'user:dora', `well ${word} then`, said[0].payload.username], 'as it would have been: its room, its voice, its words');
+        assert.deepStrictEqual([x.kind, x.streamId, x.identityKey, x.payload.text, x.payload.username], ['tts', stream, 'user:dora', `well ${mean} then`, said[0].payload.username], 'as it would have been: its room, its voice, its words');
         assert.strictEqual((await act(admin, first, 'show')).status, 404);
         await settle();
         assert.strictEqual(aloud(first).length, 1, 'once');
 
         // Chat started again in between: the line is put together from what is stored.
-        const second = await say(`and ${word} again`);
+        const second = await say(`and ${mean} again`);
         chatServer.heldSpeech.clear();
         assert.strictEqual((await act(streamer, second, 'show')).status, 200);
         await settle();
-        assert.deepStrictEqual(aloud(second).map((y) => [y.identityKey, y.payload.text]), [['user:dora', `and ${word} again`]], 'the streamer lets it through: read as well');
+        assert.deepStrictEqual(aloud(second).map((y) => [y.identityKey, y.payload.text]), [['user:dora', `and ${mean} again`]], 'the streamer lets it through: read as well');
 
         // Deleted, or let through hours later: nothing is read.
-        const third = await say(`no ${word}`), fourth = await say(`old ${word}`);
+        const third = await say(`no ${mean}`), fourth = await say(`old ${mean}`);
         assert.strictEqual((await act(admin, third, 'delete')).status, 200);
         await h.db.run("UPDATE chat_messages SET timestamp = ? WHERE id = ?", [new Date(Date.now() - 2 * 3600000).toISOString(), fourth]);
         assert.strictEqual((await act(admin, fourth, 'show')).status, 200);

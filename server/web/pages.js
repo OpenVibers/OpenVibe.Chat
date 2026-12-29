@@ -517,8 +517,8 @@ ${about ? `<p>${esc(about)}</p>
         } catch { /* the names stay plain */ }
         const composer = actor.kind === 'user'
             ? (actor.user.is_banned ? notice('error', 'Your account is banned from chat.') : shell.composer({ action: '/send', label: 'Message to everyone', placeholder: 'Message everyone on OpenVibe', max: 500, media: Boolean(isSubject(actor.user.subject_id) && require('../chat/global-attachments').enabled()) }))
-            // A guest writes too (the owner, 2026-12-26: "anons should be able to chat tho"), over the socket and within a guest's
-            // day (chat/guest-caps.js); the page fills in the name the chat gave them. A guest's line goes only over the socket
+            // A guest writes too (the owner, 2026-12-26: "anons should be able to chat tho"), over the socket;
+            // the page fills in the name the chat gave them. A guest's line goes only over the socket
             // (/send is for members), so the box is drawn closed: chat.js opens it once the socket says it is an anon, and
             // without JavaScript the page says how to write instead of a Send that ends at sign-in.
             : shell.composer({ action: '/send', label: 'Message to everyone', placeholder: 'Message everyone on OpenVibe', max: 500, guest: true, disabled: true,

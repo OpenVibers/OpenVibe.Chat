@@ -55,6 +55,9 @@ function heldFor(m) {
     return (m.username && hateful(m.username)) || (m.display_name && hateful(m.display_name)) ? 'name' : null;
 }
 
+/** Would Global hold this line, or a run of short ones it is part of? Said in a room that holds nothing, its row then says 'ok'. */
+const wantsMark = (m) => !!heldFor(m) || isShort(m.message);
+
 /** One line on its own: `mirrored` is a line from a stream or channel room. */
 function lineOk(text, { mirrored = false } = {}) {
     if (hateful(String(text || ''))) return false;
@@ -115,7 +118,8 @@ const STRIKES = 3, STRIKES_MS = 10 * 60 * 1000, PROBATION_MS = 60 * 60 * 1000;
  * The live side: check(line) as each line is said → { ok, why, retract }. ok = it may be shown in the global room now;
  * why = the reason it is held back (heldFor; null for a wall, which nobody sees); retract = the ids of the sender's
  * earlier lines that this one turns into a slur (shown already: taken off there).
- * line = { id, message, user_id?, anon_id?, username?, mirrored }. The guard keeps the line itself, so an id it gets once
+ * line = { id, message, user_id?, anon_id?, username?, mirrored, free? }; `free`: said in a room whose streamer holds nothing
+ * (held-lines.js roomIsFree), so nothing is held and nobody is counted: `ok` as walls go, `marked` = its row says so ('ok'). The guard keeps the line itself, so an id it gets once
  * it is saved still counts.
  */
 function createRunGuard({ now = Date.now } = {}) {
@@ -130,6 +134,7 @@ function createRunGuard({ now = Date.now } = {}) {
     }
     return {
         check(line) {
+            if (line.free) return { ok: !isWall(line.message) && (!line.mirrored || hasWords(line.message)), why: null, retract: [], marked: wantsMark(line) };
             const key = senderOf(line), at = now();
             let why = heldFor(line), retract = [];
             if (!isShort(line.message)) runs.delete(key);
@@ -149,4 +154,4 @@ function createRunGuard({ now = Date.now } = {}) {
     };
 }
 
-module.exports = { lineOk, heldFor, sift, filterFeed, createRunGuard, isWall, isShort, senderOf, SHORT, RUN_MS, STRIKES };
+module.exports = { lineOk, heldFor, wantsMark, sift, filterFeed, createRunGuard, isWall, isShort, senderOf, SHORT, RUN_MS, STRIKES };
