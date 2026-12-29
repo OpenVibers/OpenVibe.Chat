@@ -87,8 +87,8 @@ html:not([data-ov-motion="off"]) .oc-translation { animation: oc-tr-in .3s cubic
 .oc-relay-name:hover { color: var(--oc-text); text-decoration: underline; }
 .oc-relay-name:focus-visible { outline: 2px solid var(--oc-accent); outline-offset: 2px; }
 /* Where a Global line was said (12-16): a chip, a screen glyph and the channel, so it reads as a place, not a mention. */
-.oc-where { display: inline-flex; align-items: center; gap: 6px; max-width: min(100%, 300px); margin-left: 4px; padding: 2px 10px 2px 2px;
-  border-radius: 999px; vertical-align: .06em; font-size: .74em; font-weight: 600; line-height: 1.45; white-space: nowrap; color: var(--oc-muted);
+.oc-where { display: inline-flex; align-items: center; gap: 6px; max-width: min(100%, 300px); margin-left: 4px; padding: 7px 10px 7px 2px; min-height: 36px; box-sizing: border-box;
+  border-radius: 999px; vertical-align: .06em; font-size: max(.75rem,.74em); font-weight: 600; line-height: 1.45; white-space: nowrap; color: var(--oc-muted);
   text-decoration: none; background: color-mix(in srgb, var(--oc-accent) 9%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--oc-accent) 22%, transparent);
   transition: color .15s, background .15s, box-shadow .15s, transform .15s; }
 .oc-where-ic { flex: none; display: grid; place-items: center; width: 18px; height: 18px; border-radius: 50%; color: var(--oc-accent);
@@ -100,9 +100,11 @@ html:not([data-ov-motion="off"]) .oc-translation { animation: oc-tr-in .3s cubic
 /* Live now: a red pulse in place of the screen, and a red edge. */
 .oc-where.is-live { background: color-mix(in srgb, #ef4444 9%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, #ef4444 32%, transparent); }
 .oc-where.is-live .oc-where-ic { background: color-mix(in srgb, #ef4444 18%, transparent); }
-.oc-where-dot { width: 7px; height: 7px; border-radius: 50%; background: #ef4444; animation: oc-where-live 1.8s ease-in-out infinite; }
-@keyframes oc-where-live { 50% { box-shadow: 0 0 0 calc(4px * var(--ov-move, 1)) color-mix(in srgb, #ef4444 28%, transparent); } }
-html[data-ov-motion=off] .oc-where-dot { animation: none; }
+/* The pulse is a ring that fades in and out: a box-shadow that grows is painted again 60 times a second for as long as the page is open. */
+.oc-where-dot { position: relative; width: 7px; height: 7px; border-radius: 50%; background: #ef4444; }
+.oc-where-dot::after { content: ''; position: absolute; inset: 0; border-radius: 50%; opacity: 0; box-shadow: 0 0 0 calc(4px * var(--ov-move, 1)) color-mix(in srgb, #ef4444 28%, transparent); animation: oc-where-live 1.8s ease-in-out infinite; }
+@keyframes oc-where-live { 50% { opacity: 1; } }
+html[data-ov-motion=off] .oc-where-dot::after { animation: none; }
 .oc-where:hover, .oc-where:focus-visible { color: var(--oc-text); background: color-mix(in srgb, var(--oc-accent) 17%, transparent);
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--oc-accent) 45%, transparent); transform: translateY(calc(-1px * var(--ov-move, 1))); }
 html[data-ov-motion=off] .oc-where:hover { transform: none; }
@@ -125,6 +127,7 @@ html[data-ov-motion=off] .oc-where:hover { transform: none; }
 .oc-compose textarea { flex: 1; min-height: 44px; resize: vertical; }
 input, select, textarea { font: inherit; color: var(--oc-text); background: var(--oc-panel); border: 1px solid var(--oc-line); border-radius: 10px; padding: 8px 10px; max-width: 100%; }
 button, .oc-button { display: inline-block; background: var(--accent-strong, var(--oc-accent)); color: var(--on-accent-strong, var(--oc-on-accent)); border: 0; border-radius: 10px; padding: 9px 16px; font: inherit; font-weight: 700; cursor: pointer; text-decoration: none; }
+.oc-button { min-height: 44px; box-sizing: border-box; }
 button[disabled] { opacity: .6; cursor: default; }
 .oc-signin { margin: 12px 0; }
 .oc-guest { margin: 0 6px 8px; font-size: .84rem; line-height: 1.4; color: var(--oc-muted); }
@@ -530,6 +533,13 @@ html[data-ov-motion="off"] .oc-tile, html[data-ov-motion="off"] .oc-call-sheet {
 .oc-room-title { display: flex; align-items: center; gap: 8px; margin: 1.4rem 0 .2rem; }
 .oc-room-title > h2 { margin: 0; font-size: 1.3rem; flex: 1 1 auto; min-width: 0; }
 .oc-room-title > .oc-insight { flex: none; }
+@media (width < 600px) {
+  .oc-global-title-tail { display: none; }
+}
+@media (width < 900px) {
+  /* Keep the native opener until the quiet line (dayStrip, data-oc-ticker) can open the overview. */
+  .oc-insight--ticker-bound > summary, .oc-more.oc-insight--ticker-bound:not([open]) { display: none; }
+}
 .oc-home-sec { margin-top: 56px; }
 .oc-home-sec h2 { margin: 0 0 .5rem; font-size: 1.3rem; }
 /* The front page's own headings take the network's heading face and sizes (openvibe-shared/showcase.css), like the
@@ -663,11 +673,11 @@ html[data-ov-motion="off"] .oc-tile, html[data-ov-motion="off"] .oc-call-sheet {
 /* Line icons (server/web/icons.js), icon buttons and pills: one look for every control that is an icon or an icon
    and a word. */
 .oc-i { width: 1.15em; height: 1.15em; flex: none; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; vertical-align: -.2em; }
-.oc-icon-btn { display: inline-grid; place-items: center; width: 40px; height: 40px; padding: 0; border-radius: 12px; border: 1px solid transparent; background: transparent; color: var(--oc-muted); cursor: pointer; text-decoration: none; }
+.oc-icon-btn { display: inline-grid; place-items: center; width: 44px; height: 44px; padding: 0; border-radius: 12px; border: 1px solid transparent; background: transparent; color: var(--oc-muted); cursor: pointer; text-decoration: none; }
 .oc-icon-btn:hover { color: var(--oc-text); background: var(--oc-panel-2); border-color: var(--oc-line); }
 .oc-icon-btn[hidden] { display: none; }
-/* A fixed glyph cell keeps border and label widths from changing the drawing. */
-.oc-icon-btn > .oc-i { display: block; width: 24px; height: 24px; margin: 0; vertical-align: 0; }
+/* A fixed glyph cell keeps border and label widths from changing the drawing: 60 % of the 44 px button. */
+.oc-icon-btn > .oc-i { display: block; width: 26.4px; height: 26.4px; margin: 0; vertical-align: 0; }
 .oc-icon-btn.is-done { color: var(--oc-ok); }
 .oc-pill { display: inline-flex; align-items: center; gap: 7px; min-height: 40px; padding: 8px 14px; border-radius: 999px; border: 1px solid var(--oc-line); background: var(--oc-panel); color: var(--oc-text); font: inherit; font-size: .92rem; font-weight: 600; text-decoration: none; cursor: pointer; }
 .oc-pill:hover { border-color: var(--oc-accent); }
@@ -844,7 +854,7 @@ html[data-ov-motion="off"] .oc-tile, html[data-ov-motion="off"] .oc-call-sheet {
 .oc-find:focus-within { border-color: var(--oc-accent); }
 .oc-find > .oc-i { color: var(--oc-muted); }
 .oc-find input { flex: 1; min-width: 0; border: 0; background: transparent; padding: 8px 0; outline: none; }
-.oc-find .oc-send { width: 38px; height: 38px; }
+.oc-find .oc-send { width: 44px; height: 44px; }
 .oc-card { margin: 0 0 10px; padding: 0; border: 1px solid var(--oc-line); border-radius: 14px; background: var(--oc-panel); }
 .oc-card > summary { display: flex; align-items: center; gap: 10px; padding: 12px 14px; cursor: pointer; list-style: none; font-weight: 650; }
 .oc-card > summary::-webkit-details-marker { display: none; }
@@ -1123,7 +1133,7 @@ div.oc-set-row { cursor: default; }
    is a sheet from the bottom over a dimmed page, the whole width, scrolling inside; a wide screen keeps the panel under
    its button. */
 @media (max-width: 700px) {
-  .oc-chan-tools .oc-insight[open]::before { content: ''; position: fixed; inset: 0; z-index: 19; background: rgba(4, 8, 16, .55); animation: oc-fade .2s ease-out; }
+  .oc-chan-tools .oc-insight:not(.oc-insight--spark)[open]::before, .oc-insight--ticker-bound[open]::before { content: ''; position: fixed; inset: 0; z-index: 19; background: rgba(4, 8, 16, .55); animation: oc-fade .2s ease-out; }
   .oc-chan-tools .oc-insight-pop, .oc-insight-pop { position: fixed; left: 0; right: 0; top: auto; bottom: 0; z-index: 20; width: auto; min-width: 0; max-height: min(78vh, 640px);
     padding: 14px max(14px, env(safe-area-inset-right, 0px)) calc(16px + env(safe-area-inset-bottom, 0px)) max(14px, env(safe-area-inset-left, 0px));
     border-radius: 22px 22px 0 0; border-bottom: 0; box-shadow: 0 -18px 40px rgba(0, 0, 0, .45);
@@ -1132,7 +1142,7 @@ div.oc-set-row { cursor: default; }
 }
 @keyframes oc-sheet-up { from { transform: translateY(calc(100% * var(--ov-move, 1))); } }
 @keyframes oc-fade { from { opacity: 0; } }
-html[data-ov-motion=off] .oc-insight-pop, html[data-ov-motion=off] .oc-chan-tools .oc-insight[open]::before { animation: none; }
+html[data-ov-motion=off] .oc-insight-pop, html[data-ov-motion=off] .oc-insight[open]::before { animation: none; }
 /* Starting a room (2026-11-15): a sheet behind the + on a phone, a centred panel on a wide screen; open by itself when
    there is no room yet. The kinds are cards, the call's choice shows only for a call, Private is a switch. */
 .oc-create { display: none; }
@@ -1216,7 +1226,7 @@ html[data-ov-motion="off"] .oc-msg.oc-was-new { transition: none; }
 
 /* The overview as a scrolling line under a room's head (12-12): muted, one line, fades at its ends; pauses under the pointer;
    still (and cut with …) where motion is off. A tap opens the overview. */
-.oc-ticker { all: unset; box-sizing: border-box; display: flex; align-items: center; gap: 8px; width: 100%; min-height: 32px; padding: 4px 12px; cursor: pointer;
+.oc-ticker { all: unset; box-sizing: border-box; display: flex; align-items: center; gap: 8px; width: 100%; min-height: 44px; padding: 4px 12px; cursor: pointer;
   border-bottom: 1px solid var(--oc-line, rgba(148,163,184,.16)); color: var(--oc-muted, #94a3b8); font-size: .82rem; }
 .oc-ticker > svg { flex: none; width: 18px; height: 18px; color: var(--oc-accent, #2dd4bf); }
 .oc-ticker-win { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; -webkit-mask-image: linear-gradient(90deg, transparent, #000 16px, #000 calc(100% - 24px), transparent); mask-image: linear-gradient(90deg, transparent, #000 16px, #000 calc(100% - 24px), transparent); }
@@ -1238,7 +1248,7 @@ html.oc-embed-blend, html.oc-embed-blend body { background: transparent !importa
 html.oc-embed-blend .oc-embedded .oc-room--fill .oc-feed { background: color-mix(in srgb, var(--oc-panel) 52%, transparent); border-color: color-mix(in srgb, var(--oc-line) 55%, transparent); border-radius: 16px; }
 
 /* Who is here, on Global (12-16): the header's button (faces and a count) and its list, who is live first. */
-.oc-here-btn { position: relative; display: inline-flex; align-items: center; gap: 8px; min-height: 36px; padding: 3px 12px 3px 4px; border-radius: 999px; border: 1px solid var(--oc-line);
+.oc-here-btn { position: relative; display: inline-flex; align-items: center; gap: 8px; min-height: 44px; padding: 3px 12px 3px 4px; border-radius: 999px; border: 1px solid var(--oc-line);
   background: color-mix(in srgb, var(--oc-panel) 70%, transparent); color: var(--oc-text); font: inherit; font-size: .82rem; font-weight: 700; cursor: pointer; white-space: nowrap;
   transition: border-color .15s, background .15s; }
 .oc-here-btn:hover, .oc-here-btn[aria-expanded="true"] { border-color: color-mix(in srgb, var(--oc-accent) 55%, var(--oc-line)); background: color-mix(in srgb, var(--oc-accent) 10%, var(--oc-panel)); }
@@ -1488,10 +1498,11 @@ html[data-ov-motion="off"] .oc-toast { animation: none; }
 /* The name line already says Updates or The Rundown: the card does not say it again (a live or saved card keeps its kicker:
    it says what happened). */
 .oc-feed.is-grouped > .oc-ev-row--deploy .oc-ev-kick, .oc-feed.is-grouped > .oc-ev-row--rundown .oc-ev-kick { display: none; }
-/* Live now: the mark breathes (Calm moves it less; Off keeps it still). */
-.oc-feed.is-grouped > .oc-ev-row--live > .oc-ev-mark { animation: oc-ev-live 2.4s ease-in-out infinite; }
-@keyframes oc-ev-live { 50% { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--evm) 32%, transparent), 0 0 0 calc(5px * var(--ov-move, 1)) color-mix(in srgb, var(--evm) 18%, transparent); } }
-html[data-ov-motion=off] .oc-feed.is-grouped > .oc-ev-row--live > .oc-ev-mark { animation: none; }
+/* Live now: the mark breathes (Calm moves it less; Off keeps it still): a ring around it fades in and out, nothing is painted again. */
+.oc-feed.is-grouped > .oc-ev-row--live > .oc-ev-mark::after { content: ''; position: absolute; inset: 0; border-radius: inherit; pointer-events: none; opacity: 0;
+    box-shadow: 0 0 0 calc(5px * var(--ov-move, 1)) color-mix(in srgb, var(--evm) 18%, transparent); animation: oc-ev-live 2.4s ease-in-out infinite; }
+@keyframes oc-ev-live { 50% { opacity: 1; } }
+html[data-ov-motion=off] .oc-feed.is-grouped > .oc-ev-row--live > .oc-ev-mark::after { animation: none; }
 /* 12-18 (the owner: "waste of space", "improve layout"): an announcement is one compact row, its kind's tile where a
    picture sits and the card beside it: a small picture, the kicker with the time, the title, and Watch as a chip on the
    right at every width (it used to wrap to a line of its own on a phone). No "OpenVibe.Live 08:50" line above it. */
@@ -1703,3 +1714,7 @@ summary:is(.oc-global-room-toggle, .oc-global-ai-fold-toggle) { list-style-posit
 html[data-ov-motion=calm] .oc-timeline-dialog[open] { animation-duration: .1s; }
 html[data-ov-motion=off] .oc-timeline-dialog[open] { animation: none; }
 @media (prefers-reduced-motion: reduce) { .oc-timeline-dialog[open] { animation: none; } }
+
+/* The trail a public page below the home shows (12-27): where it sits, on the page and in its structured data. */
+.oc-crumbs { font-size: .9rem; margin: 0 0 1rem; color: var(--oc-muted, inherit); }
+.oc-crumbs a { color: inherit; }

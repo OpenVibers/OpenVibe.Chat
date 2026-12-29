@@ -18,9 +18,10 @@ assert.match(line, /--oc-tick-dur:\d+s/, 'a reading pace by its length');
 assert.strictEqual(insightTicker({ state: 'off' }), '', 'no overview, no line');
 const pages = fs.readFileSync(path.join(__dirname, '../server/web/pages.js'), 'utf8');
 // 12-16: the who-is-here button sits between the title and the insight (test/global-here.test.js).
-assert.match(pages, /<div class="oc-room-title oc-global-public-toolbar"><h2 id="oc-h">Global chat [\s\S]*?\$\{insightHtml\}\$\{filters\}<\/div>\$\{dayLineHtml\}/, 'one quiet line under the room title and filters');
+assert.match(pages, /<div class="oc-room-title oc-global-public-toolbar"><h2 id="oc-h">\$\{globalTitle\(\)\} [\s\S]*?\$\{insightHtml\}\$\{filters\}<\/div>\$\{dayLineHtml\}/, 'one quiet line under the room title and filters');
 const toolbar = globalToolbar({ me: { display_name: 'Alex', subject_id: 'fixture-user' }, insight: { state: 'off' } });
 assert.match(toolbar, /id="oc-find"[\s\S]*?id="oc-here"[\s\S]*?aria-label="AI overview of this room"[\s\S]*?aria-label="Chat settings"/, 'one primary toolbar keeps search, presence, overview, and settings together');
+assert.match(toolbar, /Global<span class="oc-global-title-tail"> chat<\/span>/, 'Global and its wider-screen suffix are separately renderable');
 assert.equal((toolbar.match(/aria-label="AI overview of this room"/g) || []).length, 1);
 assert.ok(toolbar.includes(IC.spark), 'Global uses the sparkle');
 assert.ok(!toolbar.includes(IC.pulse), 'no second overview icon');

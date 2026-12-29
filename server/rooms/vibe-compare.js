@@ -44,7 +44,9 @@ function receiptOf(r) {
     if (r.status !== 'failed' || !r.refusal) return {};
     let refusal = r.refusal;
     if (typeof refusal === 'string') { try { refusal = JSON.parse(refusal); } catch { return {}; } }
-    return refusal && typeof refusal === 'object' ? { receipt: how.refused({ steps: [], sources: [] }, refusal).steps } : {};
+    if (!refusal || typeof refusal !== 'object') return {};
+    return { receipt: how.refused({ steps: [], sources: [] }, refusal).steps,
+        ...(ai.validReceiptId(refusal.receipt_id) ? { receipt_id: refusal.receipt_id } : {}) };
 }
 
 async function answers(room, messageIds) {

@@ -225,7 +225,7 @@ t('a chat with Vibe and its canvases go with its owner, even when staff joined i
     assert.strictEqual((await d.prepare('SELECT COUNT(*) AS n FROM room_members WHERE room_id = (SELECT id FROM rooms WHERE slug = ?)').get(club.slug)).n, 1, 'its other member stays in it');
 });
 
-t('erased before this release: a chat with Vibe kept without its owner goes, with her canvases (migration 0156)', async () => {
+t('erased before this release: a chat with Vibe kept without its owner goes, with her canvases (migration 0163)', async () => {
     const d = require('../server/db/database').getDb();
     const vibe = require('../server/rooms/vibe');
     const canvases = require('../server/rooms/vibe-canvas');
@@ -252,7 +252,7 @@ t('erased before this release: a chat with Vibe kept without its owner goes, wit
     await d.prepare('DELETE FROM room_messages WHERE user_id = ?').run(gail.id);
     await d.prepare('UPDATE rooms SET owner_subject = NULL WHERE owner_id = ?').run(gail.id);
     await d.prepare("UPDATE ctx_users SET username = 'deleted-' || id, display_name = NULL WHERE id = ?").run(gail.id);
-    const file = require('node:fs').readFileSync(require('node:path').join(__dirname, '../migrations/0156_erased_vibe_chats.sql'), 'utf8');
+    const file = require('node:fs').readFileSync(require('node:path').join(__dirname, '../migrations/0163_erased_vibe_chats.sql'), 'utf8');
     const statements = file.split(/;\s*\n/).map((x) => x.trim()).filter((x) => x.replace(/--.*$/gm, '').trim());
     for (let pass = 0; pass < 2; pass++) for (const stmt of statements) await d.prepare(stmt).run();   // twice: a rerun finds nothing
     assert.strictEqual(await d.prepare('SELECT id FROM rooms WHERE id = ?').get(room.id), undefined, 'her chat with Vibe goes');

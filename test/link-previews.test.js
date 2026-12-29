@@ -114,6 +114,15 @@ t('YouTube is read from its oEmbed endpoint and the response is video', async ()
     assert.deepStrictEqual(calls, ['https://www.youtube.com/oembed?format=json&url=https%3A%2F%2Fwww.youtube.com%2Fwatch%3Fv%3Dabc12345678']);
 });
 
+t('a video card names its own picture, the wide one, for the job to bring into Media', async () => {
+    const of = (thumbnail_url) => previews.previewFromOembed('https://www.youtube.com/watch?v=abc12345678', { title: 'A video', author_name: 'Someone', provider_name: 'YouTube', thumbnail_url });
+    const card = of('https://i.ytimg.com/vi/abc12345678/hqdefault.jpg');
+    assert.strictEqual(card.image, null, 'never hot-linked');
+    assert.strictEqual(card.source_image, 'https://i.ytimg.com/vi/abc12345678/mqdefault.jpg');
+    assert.strictEqual(of('https://openvibe.media/pic.jpg').image, 'https://openvibe.media/pic.jpg');
+    assert.ok(!('source_image' in of(undefined)) && !('source_image' in of('http://i.ytimg.com/vi/abc12345678/hqdefault.jpg')), 'https only');
+});
+
 t('markup in a page title stays text, and an outside picture is left out', async () => {
     previews._setRequest(async () => type(page('<meta property="og:title" content="&lt;b&gt;not bold&lt;/b&gt;"><meta name="twitter:image" content="https://hotlink.example/x.jpg">')));
     const sent = await h.http('POST', `/api/chat/rooms/${room.slug}/messages`, { token: alice.token, body: { message: 'https://93.184.216.34/markup' } });

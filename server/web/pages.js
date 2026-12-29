@@ -46,7 +46,7 @@ const frame = require('openvibe-shared/frame');
 const cache = require('openvibe-shared/cache-policy');
 const { renderPage, legalPages, contentSecurityPolicy, inlineScriptHashes, assetVersion, esc, SITE_NAME } = require('./layout');
 const { insightBlock, insightTicker, dayStrip } = require('./insight-block');
-const { globalToolbar, globalNavigation } = require('./global-toolbar');
+const { globalTitle, globalToolbar, globalNavigation } = require('./global-toolbar');
 const { createSessionRoutes } = require('./session');
 const { createDiscoveryRoutes, homeJsonLd } = require('./discovery');
 const home = require('./home');
@@ -55,6 +55,8 @@ const { pickBlock, foldBlock } = require('./short');
 const sharedSeo = require('openvibe-shared/seo');
 const session = require('../auth/network-session');
 const historyStore = require('../chat/history-store');
+const aiTraining = require('../archive/ai-training');
+const { noTraining } = require('openvibe-shared/agent-layer');
 const dm = require('../chat/dm');
 const dmCallConfirm = require('./dm-call-confirm');
 const prefs = require('../prefs/chat-preferences');
@@ -425,7 +427,13 @@ function createWebRoutes({ config }) {
         const embed = require('./app-embed-pages');
         const origins = embed.frameAncestorsFor(req, config);
         const embedded = !!origins;
-        const html = renderPage({ config, actor, prefs: await prefsOf(actor), counts: await countsOf(actor), nonce: null, ringScript: actor.kind === 'user' && !!(config.calls && config.calls.enabled), ...o, ...(embedded ? { embedded: true, embedOrigins: origins } : {}) });
+        // o.lines: the chat lines the page shows (the front page's Global, a room, a server channel). A person on it who said
+        // no to AI training makes the page and its Markdown copy say no, as on the chat log (archive/ai-training.js); the
+        // lines all stay and the page stays indexed.
+        const { lines, ...drawn } = o;
+        const train = lines ? await aiTraining.linesTrain(lines) : undefined;
+        const html = renderPage({ config, actor, prefs: await prefsOf(actor), counts: await countsOf(actor), nonce: null, ringScript: actor.kind === 'user' && !!(config.calls && config.calls.enabled), ...drawn, ...(train === undefined ? {} : { train }), ...(embedded ? { embedded: true, embedOrigins: origins } : {}) });
+        if (train === false) noTraining(res);
         if (!sharedSeo.isCrawler(req.get('user-agent') || '')) res.set('Speculation-Rules', '"/speculation-rules.json"');
         // One address, several answers: the HTML here and its Markdown twin by Accept (the agent layer), and the page
         // drawn for whoever the cookies (ov_token, ov_embed) or an Authorization header name. A cache keys on all three,
@@ -521,7 +529,7 @@ ${about ? `<p>${esc(about)}</p>
         // The room's AI insight (server/chat/room-insight.js): a local read of the stored summary, so the page
         // never waits on OpenVibe.AI. Public like the room: signed out too.
         const insight = await require('../chat/room-insight').global().catch(() => null);
-        const insightHtml = insight ? insightBlock(insight) : '';
+        const insightHtml = insight ? insightBlock(insight, { spark: true }) : '';
         // Today's AI timeline strip (insight-block dayStrip): the stored global
         // events since UTC midnight, one local read; quiet days render nothing.
         // publicGlobal: only moments whose source is still a public Global line, read
@@ -596,7 +604,7 @@ ${composer}`,
             });
         })() : '';
         await page(req, res, 200, {
-            actor, fullTitle: 'OpenVibe.Chat: global chat, servers, rooms and calls', path: '/', active: 'global', robots: 'index, follow', script: true, scripts: ['global-timeline.js', 'emote-picker.js'],
+            actor, fullTitle: 'OpenVibe.Chat: global chat, servers, rooms and calls', path: '/', active: 'global', robots: 'index, follow', script: true, scripts: ['global-timeline.js', 'emote-picker.js'], lines: shown,
             description: 'Free chat rooms and group chat on OpenVibe.Chat: chat with everyone on the network, start a server with text and voice channels, message friends and call them. Free and open source.',
             // The same JSON-LD for every reader (discovery.test.js): the questions are the site's, shown to visitors.
             jsonLd: [...homeJsonLd(config), sharedSeo.jsonLd.faq(home.FAQ)],
@@ -612,7 +620,7 @@ ${composer}`,
 ${parts.stats}</header>
 ${parts.vibe}
 <section class="oc-room" aria-labelledby="oc-h">
-<div class="oc-room-title oc-global-public-toolbar"><h2 id="oc-h">Global chat <span class="oc-live" id="oc-live" hidden>● live</span></h2><button type="button" class="oc-icon-btn oc-find-btn" id="oc-find" aria-haspopup="dialog" aria-expanded="false" aria-label="Search Global" title="Search Global" hidden><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg></button><button type="button" class="oc-here-btn" id="oc-here" aria-haspopup="dialog" aria-expanded="false" aria-controls="oc-here-pop" hidden><span class="oc-here-faces" aria-hidden="true"></span><span class="oc-here-n"></span></button>${insightHtml}${filters}</div>${dayLineHtml}
+<div class="oc-room-title oc-global-public-toolbar"><h2 id="oc-h">${globalTitle()} <span class="oc-live" id="oc-live" hidden>● live</span></h2><button type="button" class="oc-icon-btn oc-find-btn" id="oc-find" aria-haspopup="dialog" aria-expanded="false" aria-label="Search Global" title="Search Global" hidden><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg></button><button type="button" class="oc-here-btn" id="oc-here" aria-haspopup="dialog" aria-expanded="false" aria-controls="oc-here-pop" hidden><span class="oc-here-faces" aria-hidden="true"></span><span class="oc-here-n"></span></button>${insightHtml}${filters}</div>${dayLineHtml}
 ${error}
 ${feedList}
 ${composer}
@@ -666,11 +674,12 @@ ${foldBlock({ id: 'more', head: '<h2 id="oc-h-more">More on OpenVibe</h2>', html
     const dmApi = require('../chat/dm-routes');
     const { ICONS: IC } = require('./icons');
     /**
-     * The Global room's AI insight, plain markup behind the head's AI button (plan 2026-11-10, part 1).
+     * A room's AI insight (/r/:slug), plain markup behind the head's AI button (plan 2026-11-10, part 1).
      * Server-rendered, so it reads without JavaScript; no JavaScript is needed to open it either (<details>).
-     * The look is Fable's: this is only text, topics and the recent timeline in kit classes.
+     * The look is Fable's: this is only text, topics and the recent timeline in kit classes. Global uses
+     * insight-block.js's overview (the banner's panel); this has its own name so it never shadows that import.
      */
-    const insightBlock = (insight) => {
+    const roomInsightBlock = (insight) => {
         const o = insight.overview || {};
         const topics = (o.topics || []).slice(0, 8);
         const events = (insight.timeline || []).slice(0, 6);
@@ -1683,7 +1692,7 @@ ${people}
         const aiHere = ais.length ? `<p class="oc-ai-here">${ICONS.spark}<span>${ais.map((a) => `<strong>${esc(a.name)}</strong> <span class="oc-muted oc-ai-model">(${esc(aiMembers.modelOf(a))})</span>`).join(', ')} ${ais.length > 1 ? 'are' : 'is'} here: write ${ais.map((a) => `<code>@${esc(a.handle)}</code>`).join(' or ')} to ask</span></p>` : '';
         const memberCount = (await rooms.publicRoom(room)).members;
         const insight = await require('../chat/room-insight').room(room, { enabled: rooms.insightOn(room) }).catch(() => null);
-        const insightHtml = insight ? insightBlock(insight) : '';
+        const insightHtml = insight ? roomInsightBlock(insight) : '';
         // A public room's own line when it has one long enough to read as a description; otherwise its name, size
         // and what the page is for. Escaped by the layout's head builder like every other description.
         const topic = typeof room.topic === 'string' ? room.topic.trim() : '';
@@ -1693,7 +1702,7 @@ ${people}
         const listed = await rooms.list(me);
         const dmUnread = me ? await require('../chat/dm').getTotalUnread(me.id) : 0;
         await page(req, res, 200, {
-            actor, title: room.name, path: `/r/${room.slug}`, active: 'rooms', robots: room.visibility === 'public' ? 'index, follow' : 'noindex, nofollow', script: true,
+            actor, title: room.name, path: `/r/${room.slug}`, active: 'rooms', robots: room.visibility === 'public' ? 'index, follow' : 'noindex, nofollow', script: true, lines: msgs,
             privatePage: room.visibility !== 'public' || Number(room.assistant) === 1, callScript: callReady, feedView: !!feed,
             footer: 'none', shell: true, upload: pictures.enabled(), player: true, scripts: [...(ais.length ? ['vibe-md.js'] : []), ...(pictures.enabled() ? ['picture-upload.js'] : [])],
             description,
@@ -2189,9 +2198,10 @@ ${notice('ok', 'Copy the secret now: it is not shown again. Anyone with the addr
             if (!owner || !owner.id) return res.status(404).type('text').send('No such channel');
             const actor = await viewerOf(req).catch(() => null);
             const me = actor && actor.kind === 'user' ? actor.user : null;
-            const { visibleChannelRows, channelStream } = require('../chat/channel-history');
+            const { visibleChannelRows, channelStream, seesEverySlot } = require('../chat/channel-history');
+            const reader = { every: await seesEverySlot(me, owner.id).catch(() => false) };
             const [rows, liveRow] = await Promise.all([
-                historyStore.page(`channel:${owner.id}`, { limit: 50, fresh: true })
+                historyStore.page(`channel:${owner.id}`, { limit: 50, fresh: true, reader })
                     .then(({ messages }) => visibleChannelRows(me, messages)).catch(() => []),
                 channelStream(owner.id).catch(() => null),
             ]);

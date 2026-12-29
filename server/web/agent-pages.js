@@ -28,12 +28,12 @@ function parseQuery(query) {
 }
 
 /** An anonymous GET request for one path, as the router's handlers expect it. */
-function anonymousRequest(path, query = '') {
+function anonymousRequest(path, query = '', host = 'openvibe.chat') {
     const req = {
         method: 'GET', inProcessTwin: true, url: path + query, originalUrl: path + query, path, params: {},
         query: parseQuery(query),
-        headers: { accept: 'text/html', host: 'openvibe.chat' }, cookies: {},
-        protocol: 'https', secure: true, ip: '127.0.0.1', ips: [], subdomains: [], hostname: 'openvibe.chat',
+        headers: { accept: 'text/html', host }, cookies: {},
+        protocol: 'https', secure: true, ip: '127.0.0.1', ips: [], subdomains: [], hostname: host,
         get(name) { return this.headers[String(name || '').toLowerCase()] || ''; },
         accepts(types) {
             if (!Array.isArray(types)) return 'text/html';
@@ -85,18 +85,20 @@ function captureResponse() {
     return res;
 }
 
-function createAgentPages({ router, logs = null }) {
-    // render(path, { query }): the layer gives the address's own query (without format=markdown). A log page reads it (a
-    // person's ?platform=, a day's ?cursor=): without it the copy of /logs/u/x?platform=kick was every platform's x, under
-    // a canonical address that named Kick. The site's other pages are drawn from their path alone, as before.
-    async function renderPublicPage(path, { query = null } = {}) {
+function createAgentPages({ router, logs = null, party = null }) {
+    // render(path, { query, host }): the layer gives the address's own query (without format=markdown). A log page reads it
+    // (a person's ?platform=, a day's ?cursor=): without it the copy of /logs/u/x?platform=kick was every platform's x,
+    // under a canonical address that named Kick. The site's other pages are drawn from their path alone, as before. `host`
+    // is the name the reader asked for: openvibe.party's own home page is drawn by the party router (its one public page).
+    async function renderPublicPage(path, { query = null, host = '' } = {}) {
         const p = String(path || '/').replace(/\/+$/, '') || '/';
-        const pages = PUBLIC_PATH_RE.test(p) ? router : logs && LOG_PATH_RE.test(p) ? logs : null;
+        const onParty = !!party && (host === party.host || host === `www.${party.host}`);
+        const pages = onParty ? (p === '/' ? party.router : null) : PUBLIC_PATH_RE.test(p) ? router : logs && LOG_PATH_RE.test(p) ? logs : null;
         if (!pages && logs && LOG_AREA_RE.test(p)) throw noTwin();
         if (!pages) return null;
         const qs = pages === logs && query ? new URLSearchParams(query).toString() : '';
         // A person whose name ends in ".md" has the page /logs/u/<name>.md/ (archive/look.js personPath).
-        const req = anonymousRequest(pages === logs && p.endsWith('.md') ? `${p}/` : p, qs ? `?${qs}` : '');
+        const req = anonymousRequest(pages === logs && p.endsWith('.md') ? `${p}/` : p, qs ? `?${qs}` : '', onParty ? party.host : 'openvibe.chat');
         const res = captureResponse();
         let failed = null, answered = false;
         await new Promise((resolve) => {

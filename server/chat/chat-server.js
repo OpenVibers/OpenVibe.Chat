@@ -99,6 +99,16 @@ const DEFAULT_SLUR_NUDGE = 'This streamer enabled Anti-Slur Nudge for this chat.
 // comes from (global-standard.js, held-lines.js). Stream and channel chats keep each streamer's own choice (the Anti-Slur
 // Nudge settings).
 const GLOBAL_WALL_REFUSED = 'That message was not sent: global chat does not allow walls of symbols or one thing repeated. Say it in words.';
+// The sender's own short mark for one send (1 to 40 letters, digits, _ or -), or undefined.
+function sendRef(msg) {
+    return msg && typeof msg.ref === 'string' && /^[A-Za-z0-9_-]{1,40}$/.test(msg.ref) ? msg.ref : undefined;
+}
+// A refusal of a `chat` send (nothing was stored or shown) names the sender's ref, when the send carried one: Global's box
+// on openvibe.chat then puts those words back. A send without one (Live's chat, bots) gets the same frame as before.
+function refusalOf(msg, frame) {
+    const ref = sendRef(msg);
+    return ref ? { ...frame, ref } : frame;
+}
 // Built-in slur categories and normalization are defined in moderation-utils.js
 // (single source of truth — browser-side chat.js mirrors the same patterns).
 const {
@@ -592,7 +602,7 @@ class ChatServer {
         const same = isApiTokenUser(fresh) && Number(fresh.id) === Number(client.user.id);
         if (same) client.user = { ...client.user, scopes: fresh.scopes };
         if (same && apiTokenAllowsSocket(fresh.scopes, action)) return false;
-        const ref = msg && typeof msg.ref === 'string' && /^[A-Za-z0-9_-]{1,40}$/.test(msg.ref) ? msg.ref : undefined;
+        const ref = sendRef(msg);
         this.sendTo(ws, { type: 'error', code: same ? 'token.scope' : 'token.invalid', message: same ? TOKEN_REFUSALS[action] : TOKEN_REFUSALS.gone, for: msg && msg.type, ref });
         // A token that may not read any more (revoked, another account, cut to `control`) must not keep the stream, the
         // room or the account's DMs this socket already receives: it is closed. Only when Live answered so: while Live
@@ -673,7 +683,7 @@ class ChatServer {
             if (channelSend) {
                 channelSend.finished = true;
                 this._channelSendResult(ws, channelSend.id, { status: 'refused', message });
-            } else this.sendTo(ws, { type: 'system', message });
+            } else this.sendTo(ws, refusalOf(msg, { type: 'system', message }));
         };
 
         // Rate limiting (only for chat messages, not join/leave)
@@ -1262,6 +1272,8 @@ class ChatServer {
                 this._channelSendResult(ws, channelSend.id, { status: 'refused', message: frame.message });
             } else this.sendTo(ws, frame);
         };
+        // A rule said no to this line: nothing is stored or shown, and the sender's ref comes back with the reason.
+        const refuse = (frame) => privateReply(refusalOf(msg, frame));
         let text = (typeof msg.message === 'string' ? msg.message : '').trim();
         // Absolute upper bound (DoS guard) = the highest value any channel/admin can configure
         // (admins can set a channel up to 6000). The REAL per-channel limit is enforced below at
@@ -1282,11 +1294,11 @@ class ChatServer {
         // most recent stream, so a ban does not stop at the end of a broadcast.
         const modStreamId = client.streamId || await this._moderationStreamFor(client);
         if (client.user && ctx.isUserBanned(client.user.id, modStreamId)) {
-            privateReply({ type: 'system', message: 'You are banned from this chat.' });
+            refuse({ type: 'system', message: 'You are banned from this chat.' });
             return;
         }
         if (!this._isBanExemptAdmin(client) && ctx.isIpBanned(client.ip, modStreamId)) {
-            privateReply({ type: 'system', message: 'You are banned from this chat.' });
+            refuse({ type: 'system', message: 'You are banned from this chat.' });
             return;
         }
 
@@ -1388,12 +1400,12 @@ class ChatServer {
         }
 
         // ── Channel moderation settings ──────────────────────
-        if (await this._chatRulesBlock(ws, client, text, modStreamId, privateReply)) return;
+        if (await this._chatRulesBlock(ws, client, text, modStreamId, refuse)) return;
 
         // A guest's message counts toward the day's caps once every other rule let it through (guest-caps.js).
         if (!client.user) {
             const refused = this.guestCaps.take(client.ip, text);
-            if (refused) { privateReply({ type: 'system', message: refused }); return; }
+            if (refused) { refuse({ type: 'system', message: refused }); return; }
         }
 
         const username = client.user ? client.user.display_name : guestLabels.nameOf(client);
@@ -1546,7 +1558,7 @@ class ChatServer {
             // carries embeds: [] and a later frame carries the filled list. Channel/global viewers get the same frame.
             if (result.lastInsertRowid) {
                 const id = Number(result.lastInsertRowid);
-                linkPreviews.schedule({ scope: 'chat', messageId: id, text, onReady: (embeds) => {
+                linkPreviews.schedule({ scope: 'chat', messageId: id, text, place: client.channelUserId ? `c${client.channelUserId}` : client.streamId ? `s${client.streamId}` : 'global', onReady: (embeds) => {
                     const frame = { type: 'chat_embeds', id, embeds };
                     if (client.streamId || client.channelUserId) this.broadcastToChannelRoom(client.channelUserId, client.streamId, frame).catch(() => {});
                     else this.broadcastGlobal(frame).catch(() => {});
@@ -1565,7 +1577,7 @@ class ChatServer {
             // Not saved means not sent: a line everyone saw but history, moderation and replays never
             // have would be a ghost. Tell the sender and stop here.
             console.warn('[Chat] message not saved, not broadcast:', err && err.message);
-            privateReply({ type: 'error', message: 'Your message could not be sent. Please try again.' });
+            refuse({ type: 'error', message: 'Your message could not be sent. Please try again.' });
             return;
         }
 
