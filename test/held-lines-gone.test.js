@@ -38,6 +38,7 @@ t('boot', async () => {
     eve = h.addUser('eveheld', { subject: ids.newId('user') });
     for (const u of [streamer, admin, bob, eve]) await h.ctx.upsertUser(h.live.users.get(u.id));
     channel = h.addChannel(streamer.id);
+    await h.setChannelSettings(channel, { slur_filter_enabled: 1 });   // a room holds lines only when its streamer asked for it
     await h.ctx.sync();
 });
 
@@ -149,7 +150,7 @@ t('a line the previous release deleted stays deleted, though it knew nothing of 
     assert.strictEqual((await h.http('DELETE', `/api/chat/messages/${id}`, { token: bob.token })).status, 404);
 });
 
-t('a stream whose streamer cannot be looked up holds as automod does: a failed read counts as on', async () => {
+t('a stream whose streamer cannot be looked up: its room shows the line, Global does not, and nothing lets it stay for good', async () => {
     const stream = h.addStream(streamer.id, channel, { title: 'unknown owner' });
     const real = h.ctx.getStreamById;
     h.ctx.getStreamById = async (sid) => (Number(sid) === stream ? null : real(sid));   // not in the projection, Live not answering
@@ -166,9 +167,9 @@ t('a stream whose streamer cannot be looked up holds as automod does: a failed r
         w.sendJson({ type: 'chat', message: text });
         const own = await w.next((x) => x.type === 'chat' && x.message === text);
         assert.ok(own.id > 0 && !('held' in own), 'its writer sees it said');
-        await h.settle(viewer);
-        assert.ok(!viewer.all.some((x) => JSON.stringify(x).includes(text)), 'no viewer gets it');
-        assert.strictEqual(Number((await row(own.id)).is_deleted), 1, 'kept as a held line');
+        await viewer.next((x) => x.type === 'chat' && x.message === text);
+        assert.deepStrictEqual([Number((await row(own.id)).is_deleted), (await row(own.id)).held], [0, null], 'a room holds lines only when its streamer is known to want it');
+        assert.ok(!has(await history(null), own.id), 'Global judges its words as ever');
     } finally {
         h.ctx.getStreamById = real;
         for (const ws of [w, viewer]) if (ws) ws.close();

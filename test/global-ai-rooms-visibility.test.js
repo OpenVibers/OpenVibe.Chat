@@ -82,6 +82,7 @@ const sqlTime = (ms) => new Date(ms).toISOString().slice(0, 19).replace('T', ' '
             ['long', 'W'], ['endless', 'X'], ['busy2', '1'], ['labelA', '2'], ['labelB', '3'], ['labelC', '4']]) {
             const user = h.addUser('room' + key, { subject: subject(c), role: 'streamer' });
             const channel = h.addChannel(user.id);
+            await h.setChannelSettings(channel, { slur_filter_enabled: 1 });   // only then does Global leave out what is spelled there
             rooms[key] = { id: user.id, channel, subject: subject(c) };
         }
         const unlistedStream = h.addStream(rooms.unlisted.id, rooms.unlisted.channel, { title: 'Quiet stream' });

@@ -151,6 +151,8 @@ t('the global feed does not mirror a slur spelled a letter a line, a wall or a l
     // openvibe.chat's front page. The lines stay in their own room (the streamer's rules); the global room has OpenVibe's.
     const letters = ['k', 'y', 'k', 'e'];   // a built-in pattern, spelled out at run time as above
     const reader = await joined({ ip: '198.51.100.43', token: streamer.token }, {});
+    const theirs = (await h.ctx.getChannelByUserId(other.id)).id;
+    await h.setChannelSettings(theirs, { slur_filter_enabled: 1 });   // the word rules are the streamer's own (global-held-lines.test.js); walls go for every room
     const own = await joined({ ip: '198.51.100.44', token: bob.token }, { channelUserId: other.id });
     const said = async (ws, line) => { ws.sendJson({ type: 'chat', message: line }); await h.tick(1100); };
     const wall = '\u2591\u2592\u2593'.repeat(60);

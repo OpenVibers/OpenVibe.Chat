@@ -315,7 +315,7 @@ async function hydrateReplies(messages, { excludeFiltered = false } = {}) {
     if (!replyIds.length) return messages;
     const placeholders = replyIds.map(() => '?').join(',');
     const parents = await db.all(
-        `SELECT id, username, user_id, message, source_platform, stream_id, channel_user_id
+        `SELECT id, username, user_id, message, source_platform, stream_id, channel_user_id, held
          FROM chat_messages
          WHERE id IN (${placeholders})
            AND is_deleted = 0
@@ -334,6 +334,7 @@ async function hydrateReplies(messages, { excludeFiltered = false } = {}) {
                 ...(p.source_platform === 'ai' ? { source_platform: 'ai' } : {}),
                 message: p.message.length > 100 ? p.message.slice(0, 100) + '…' : p.message,
             };
+            Object.defineProperty(m.reply_to, 'held', { value: p.held });   // for held-lines.js withoutHeldQuotes only: no answer carries it
         }
         return m;
     });
@@ -347,7 +348,7 @@ router.patch('/messages/:id', requireAuth, limits('chat.message.edit', { minute:
     const id = Number(req.params.id);
     if (!Number.isSafeInteger(id) || id < 1) return res.status(404).json({ error: 'No such message' });
     try {
-        const { global_shown: shown, global_held: why, room_held: roomHeld, global_retract: retract, ...message } = await messageEdits.edit(id, req.user, req.body && req.body.message);
+        const { global_shown: shown, global_held: why, room_held: roomHeld, global_retract: retract, global_free: free, ...message } = await messageEdits.edit(id, req.user, req.body && req.body.message);
         const frame = { type: 'chat_edited', id, message };
         const chatServer = require('./chat-server');
         const room = message.channel_user_id || message.stream_id ? { channelUserId: message.channel_user_id, streamId: message.stream_id } : null;
@@ -361,7 +362,7 @@ router.patch('/messages/:id', requireAuth, limits('chat.message.edit', { minute:
         if (why && roomHeld && room) await chatServer.broadcastToChannelRoom(message.channel_user_id, message.stream_id, frame, { held });
         if (why) await chatServer.broadcastGlobal(frame, { held });
         else if (!shown) await chatServer.broadcastGlobal({ type: 'delete-messages', ids: [id] });
-        else await chatServer.broadcastGlobal(frame);
+        else await chatServer.broadcastGlobal(frame, { free });
         return res.json({ message });
     } catch (err) { return res.status(err.status || 500).json({ error: err.status ? err.message : 'Failed to edit message' }); }
 });

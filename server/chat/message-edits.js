@@ -20,14 +20,14 @@ const RUN_COLUMNS = 'id, held, user_id, anon_id, username, message, message_type
  * lines around this one: shown = Global may show the edited line; retract = the author's other lines Global showed until
  * now and no longer does (a slur spelled across short lines that this edit completes, as the run guard retracts them).
  */
-async function globalEffect(id, userId, message) {
+async function globalEffect(id, userId, message, free) {
     const before = await db.all(`SELECT ${RUN_COLUMNS} FROM chat_messages WHERE user_id = ? AND id < ? AND is_deleted = 0 AND message_type = 'chat' ORDER BY id DESC LIMIT ${RUN_REACH}`, [userId, id]);
     const after = await db.all(`SELECT ${RUN_COLUMNS} FROM chat_messages WHERE user_id = ? AND id >= ? AND is_deleted = 0 AND message_type = 'chat' ORDER BY id ASC LIMIT ${RUN_REACH + 1}`, [userId, id]);
     if (!after.length || Number(after[0].id) !== id) return null;   // deleted while the edit waited
     const rows = [...before.reverse(), ...after];
     const kept = (list) => new Set(globalStandard.filterFeed(list).map((r) => Number(r.id)));
     const was = kept(rows);
-    const edited = rows.map((r) => (Number(r.id) === id ? { ...r, message, held: HELD_NOW(r.held) ? r.held : r.held === 'room-sender' ? 'sender' : null } : r));   // an admin let the old words through, not these
+    const edited = rows.map((r) => (Number(r.id) === id ? { ...r, message, held: free ? 'ok' : HELD_NOW(r.held) ? r.held : r.held === 'room-sender' ? 'sender' : null } : r));   // an admin let the old words through, not these
     const now = kept(edited), why = globalStandard.sift(edited).held.get(edited.find((r) => Number(r.id) === id)) || null;
     return { shown: now.has(id), why, retract: [...was].filter((x) => x !== id && !now.has(x)) };
 }
@@ -53,7 +53,11 @@ async function edit(id, user, text, { now = Date.now() } = {}) {
     if (!mirrored && !permissions.can(user, 'staff.moderation.bypass') && globalStandard.isWall(message)) throw error(422, 'That edit was not saved: global chat does not allow walls of symbols or one thing repeated. Say it in words.');
     let globalShown = false, globalRetract = [], why = wasHeld ? row.held : null, roomWhy = why;
     // Its own room holds it too: Global itself always, a streamer's room as held-lines.js says.
-    const hides = !mirrored || await require('./held-lines').roomHolds(row.channel_user_id || (row.stream_id ? (await require('../live-context').getStreamById(row.stream_id).catch(() => null))?.user_id : null), user);
+    const heldLines = require('./held-lines');
+    const roomOwner = mirrored ? row.channel_user_id || (row.stream_id ? (await require('../live-context').getStreamById(row.stream_id).catch(() => null))?.user_id : null) : null;
+    const hides = !mirrored || await heldLines.roomHolds(roomOwner, user, message);
+    // In a room that holds nothing the new words stand, there and in Global, as a new line's do.
+    const free = mirrored && !wasHeld && await heldLines.roomIsFree(roomOwner, message);
     const { card, pending } = await linkCards.forSend(message);
     const editedAt = new Date(now).toISOString();
     const mentions = require('./references').keep(row.mentions, message);
@@ -61,17 +65,17 @@ async function edit(id, user, text, { now = Date.now() } = {}) {
         // Checked again inside the write, under the author's lock: the lines around this one are as they are now.
         await db.get('SELECT pg_advisory_xact_lock(?, hashtext(?)) AS locked', [EDIT_LOCK, String(row.user_id)]);
         if (!wasHeld) {
-            const effect = await globalEffect(Number(id), Number(row.user_id), message);
+            const effect = await globalEffect(Number(id), Number(row.user_id), message, free);
             if (!effect) throw error(404, 'No such message');
             ({ shown: globalShown, retract: globalRetract, why } = effect);
         }
         if (hides && globalRetract.length) await db.holdLines(globalRetract, 'word');
         // A line its room shows though Global holds its writer (`sender` kept trying: its room let it through, or did not hold
         // it when it was said) stays shown there: the room judges only the new words, and Global still holds it.
-        roomWhy = !wasHeld && (row.held === 'room-sender' || row.held === 'sender') ? globalStandard.heldFor({ message, username: row.username }) : why;
+        roomWhy = !free && !wasHeld && (row.held === 'room-sender' || row.held === 'sender') ? globalStandard.heldFor({ message, username: row.username }) : why;
         // The translation of the old words goes with them (read under the row's lock: chat-server _maybeTranslate keeps one the same way).
         const meta = await db.get('SELECT metadata FROM chat_messages WHERE id = ? FOR UPDATE', [id]);
-        const changed = await db.run(`UPDATE chat_messages SET edit_history = edit_history || jsonb_build_array(jsonb_build_object('message', message, 'mentions', mentions, 'edited_at', COALESCE(edited_at, timestamp))), message = ?, card = ?, edited_at = ?, mentions = ?::jsonb, is_filtered = ?, metadata = ?, held = CASE WHEN held IN ('ok', 'room') THEN NULL ELSE held END WHERE id = ? AND ${wasHeld ? db.heldSql() : 'is_deleted = 0'}`, [message, linkCards.toJson(card), editedAt, mentions.length ? JSON.stringify(mentions) : null, isFiltered, db.withoutTranslation(meta ? meta.metadata : null), id]);
+        const changed = await db.run(`UPDATE chat_messages SET edit_history = edit_history || jsonb_build_array(jsonb_build_object('message', message, 'mentions', mentions, 'edited_at', COALESCE(edited_at, timestamp))), message = ?, card = ?, edited_at = ?, mentions = ?::jsonb, is_filtered = ?, metadata = ?, held = CASE WHEN ? THEN 'ok' WHEN held IN ('ok', 'room') OR ? THEN NULL ELSE held END WHERE id = ? AND ${wasHeld ? db.heldSql() : 'is_deleted = 0'}`, [message, linkCards.toJson(card), editedAt, mentions.length ? JSON.stringify(mentions) : null, isFiltered, db.withoutTranslation(meta ? meta.metadata : null), free && globalStandard.wantsMark({ message, username: row.username }), free, id]);
         if (!changed.changes) throw error(404, 'No such message');
         await linkPreviews.replaceForEdit('chat', id);
         // Held where it was said: nobody else hears of the new words, only that the line is gone.
@@ -83,8 +87,8 @@ async function edit(id, user, text, { now = Date.now() } = {}) {
         const server = require('./chat-server');
         const frame = { type: 'chat_embeds', id: Number(id), embeds };
         if (row.stream_id || row.channel_user_id) await server.broadcastToChannelRoom(row.channel_user_id, row.stream_id, frame);
-        if (globalShown || why) await server.broadcastGlobal(frame, why ? { held: { why, user_id: row.user_id, anon_id: null } } : {});
+        if (globalShown || why) await server.broadcastGlobal(frame, why ? { held: { why, user_id: row.user_id, anon_id: null } } : { free });
     } });
-    return { id: Number(id), message, mentions, ...(row.channel_user_id && isFiltered ? { filtered: true } : {}), edited_at: editedAt, card, stream_id: row.stream_id || null, channel_user_id: row.channel_user_id || null, is_global: !!row.is_global, timestamp: row.timestamp, user_id: row.user_id, global_shown: globalShown, global_held: why, room_held: hides && !!(roomWhy || globalRetract.length), global_retract: globalRetract };
+    return { global_free: free, id: Number(id), message, mentions, ...(row.channel_user_id && isFiltered ? { filtered: true } : {}), edited_at: editedAt, card, stream_id: row.stream_id || null, channel_user_id: row.channel_user_id || null, is_global: !!row.is_global, timestamp: row.timestamp, user_id: row.user_id, global_shown: globalShown, global_held: why, room_held: hides && !!(roomWhy || globalRetract.length), global_retract: globalRetract };
 }
 module.exports = { edit, WINDOW_MS };
