@@ -140,6 +140,45 @@ const VOICE_CATALOG = {
     voice_demon:    { name: 'Demon',      emoji: '😈', engine: 'browser', rarity: 'uncommon', tier: 3, browserVoice: { pitch: 0.3, rate: 0.6 } },
 };
 
+// Voices nobody gets for nothing: the ones an achievement earns, and the two that belong to one person each (never
+// listed to anybody else). Every other voice our own server speaks (espeak-ng, and the voice_* ones it renders with
+// espeak) costs nothing, so it is free for everybody; cloud voices stay things to have.
+const EARNED_VOICES = new Set(['chatterbox', 'warlord', 'degenking', 'fisherman', 'vs_mine_dwarf_lord', 'coinlord']);
+const PERSONAL_VOICES = new Set(['voice_vegas', 'voice_twofat']);
+const isServerVoice = (v) => !!v && (v.engine === 'espeak-ng' || v.engine === 'browser');
+/** server | google | gemini | amazon: who speaks the voice. */
+function voiceKind(id) {
+    const v = VOICE_CATALOG[id];
+    if (/^gm_/.test(id)) return 'gemini';
+    return isServerVoice(v) ? 'server' : v && v.engine === 'amazon-polly' ? 'amazon' : 'google';
+}
+const isFreeVoice = (id) => Object.prototype.hasOwnProperty.call(VOICE_CATALOG, id) && isServerVoice(VOICE_CATALOG[id]) && !EARNED_VOICES.has(id) && !PERSONAL_VOICES.has(id);
+
+/** A few words on how a voice sounds, from its definition ("Deep, slow, man, British"). */
+const ACCENTS = { 'en-gb': 'British', 'en-gb-x-rp': 'British', 'en-gb-scotland': 'Scottish', 'en-us': 'American', 'en-us-nyc': 'New York',
+    'en-au': 'Australian', 'en-in': 'Indian', fr: 'French', 'fr-fr': 'French', de: 'German', ru: 'Russian', ja: 'Japanese' };
+const CLOUD_TIERS = { Standard: 'plain', Wavenet: 'smooth', Neural2: 'natural', Studio: 'studio quality', Journey: 'warm and lively',
+    standard: 'plain', neural: 'natural', 'long-form': 'calm, for long reads', generative: 'lifelike' };
+function voiceSound(v) {
+    let words = [];
+    if (isServerVoice(v)) {
+        const bv = v.browserVoice;
+        const p = bv ? { voice: 'en', pitch: (bv.pitch == null ? 1 : bv.pitch) * 50, speed: (bv.rate == null ? 1 : bv.rate) * 175 } : (v.params || {});
+        const [lang, variant = ''] = String(p.voice || 'en').toLowerCase().split('+');
+        words = [p.pitch <= 20 ? 'very deep' : p.pitch <= 35 ? 'deep' : p.pitch >= 90 ? 'squeaky' : p.pitch >= 70 ? 'high' : '',
+            p.speed <= 70 ? 'very slow' : p.speed <= 110 ? 'slow' : p.speed >= 300 ? 'very fast' : p.speed >= 200 ? 'fast' : '',
+            p.gap >= 10 ? 'choppy' : '', variant === 'whisper' ? 'whispering' : variant === 'croak' ? 'croaky' : /^f/.test(variant) ? 'woman' : 'man',
+            ACCENTS[lang] || '', 'robot voice'];
+    } else {
+        const c = v.cloudVoice || v.googleStandIn || {};
+        const tier = v.pollyVoice ? v.pollyVoice.engine : (String(c.name || '').split('-')[2] || '');
+        const locale = String((v.pollyVoice && v.pollyVoice.locale) || c.locale || '').toLowerCase();
+        words = [CLOUD_TIERS[tier] || 'natural', c.gender === 'FEMALE' ? 'woman' : 'man', ACCENTS[locale] || ''];
+    }
+    const out = words.filter(Boolean).join(', ');
+    return out.charAt(0).toUpperCase() + out.slice(1);
+}
+
 // ── Rarity colors ─────────────────────────────────────────────
 const RARITY_COLORS = {
     common:    '#aaaaaa',
@@ -943,10 +982,11 @@ function cutAtWord(text, maxLen) {
 // the person, not to Chat. No provider host is called on this path (a failure falls back to
 // local espeak, never direct). Espeak and browser voices stay local — they cost nothing.
 const USER_SUBJECT_RE = /^usr_[0-9A-HJKMNP-TV-Z]{26}$/;
-async function synthesizeViaExchange(text, voiceDef, voiceId, personId = null) {
+async function synthesizeViaExchange(text, voiceDef, voiceId, personId = null, { sample = false } = {}) {
     // Paid synthesis binds to the chatter: without a verified subject the caller must not spend
     // through Exchange at all (it would bill Chat's service token, unbounded by the monthly meter).
-    if (!personId || !USER_SUBJECT_RE.test(String(personId))) throw new Error('exchange TTS needs the chatter subject');
+    // The one exception is a voice's sample (./voice-samples.js): Chat's own account, one try a day per voice, kept for good.
+    if (!sample && (!personId || !USER_SUBJECT_RE.test(String(personId)))) throw new Error('exchange TTS needs the chatter subject');
     const client = require('../ai/client');
     const token = await client.bearer();
     const { ai } = require('../config');
@@ -955,7 +995,7 @@ async function synthesizeViaExchange(text, voiceDef, voiceId, personId = null) {
         headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', Accept: 'audio/mpeg, audio/ogg, audio/wav' },
         // The voice id travels unchanged: Chat's voice ids map one to one onto Exchange voices.
         body: JSON.stringify({ model: 'tts-1', input: text, voice: voiceId, response_format: 'mp3',
-            on_behalf_of: { type: 'user', id: String(personId) } }),
+            ...(sample ? { max_cost_usd: 0.05 } : { on_behalf_of: { type: 'user', id: String(personId) } }) }),
         signal: AbortSignal.timeout(60000),
     });
     if (!res.ok) {
@@ -991,12 +1031,12 @@ async function synthesize(text, voiceId, username, maxLengthOverride, personId =
     if (!cleanText) return null;
 
     const vid = voiceId || settings.defaultVoice;
-    const voiceDef = VOICE_CATALOG[vid];
-    if (!voiceDef) {
-        // Fallback to default
-        const fallback = VOICE_CATALOG[settings.defaultVoice] || VOICE_CATALOG.gary;
-        return await _synthesizeWithDef(cleanText, fallback, settings.defaultVoice, personId);
+    // A renamed or unknown voice id is never silent: Gary reads it, and the journal says so once per id.
+    if (!Object.prototype.hasOwnProperty.call(VOICE_CATALOG, vid)) {
+        warnUnknownVoice(vid);
+        return await _synthesizeWithDef(cleanText, VOICE_CATALOG.gary, 'gary', personId);
     }
+    const voiceDef = VOICE_CATALOG[vid];
 
     return await _synthesizeWithDef(cleanText, voiceDef, vid, personId);
 }
@@ -1105,13 +1145,17 @@ function _warnBounded(kind, message) {
 }
 
 /**
- * An equipped voice Chat does not know (not in VOICE_CATALOG; Live's COSMETICS or Inventory have an id Chat lacks)
- * speaks as the default: say so in the journal, once per id in ten minutes, so the mismatch is found and fixed.
+ * An equipped voice Chat does not know (not in VOICE_CATALOG: renamed, or Live's COSMETICS or Inventory have an id
+ * Chat lacks) speaks as Gary: say so in the journal once per id (up to 500 ids), so the mismatch is found and fixed.
  */
+const _unknownWarned = new Set();
 function warnUnknownVoice(voiceId) {
     const id = String(voiceId || '').replace(/[^a-z0-9_.:-]/gi, '').slice(0, 64);
-    if (!id || Object.prototype.hasOwnProperty.call(VOICE_CATALOG, id)) return false;
-    return _warnBounded(`unknown:${id}`, `[TTS] Equipped voice ${id} is not in Chat's VOICE_CATALOG: it speaks as the default voice`);
+    if (!id || Object.prototype.hasOwnProperty.call(VOICE_CATALOG, id) || _unknownWarned.has(id)) return false;
+    if (_unknownWarned.size >= 500) return false;
+    _unknownWarned.add(id);
+    console.warn(`[TTS] Equipped voice ${id} is not in Chat's VOICE_CATALOG: Gary reads it`);
+    return true;
 }
 
 // When a cloud voice cannot speak (Exchange refuses, no verified chatter to bill, Google fails, Polly and its Google
@@ -1170,10 +1214,12 @@ function getQueueLimits() {
 }
 
 // ── Available voices for a given configuration ────────────────
+// Each says whether it is free for everybody, who speaks it and how it sounds; a voice that is one person's is not listed.
 function getAvailableVoices() {
     const settings = getTTSSettings();
     const voices = [];
     for (const [id, v] of Object.entries(VOICE_CATALOG)) {
+        if (PERSONAL_VOICES.has(id)) continue;
         let available = true;
         if (v.engine === 'google-cloud' && !settings.googleApiKey && !settings.googleServiceAccount) {
             available = false;
@@ -1184,9 +1230,17 @@ function getAvailableVoices() {
         if (v.engine === 'espeak-ng' && !detectEspeak()) {
             available = false;
         }
-        voices.push({ id, ...v, available });
+        voices.push({ id, ...v, available, free: isFreeVoice(id), kind: voiceKind(id), sound: voiceSound(v) });
     }
     return voices;
+}
+
+/** A voice's sample line (./voice-samples.js): a server voice rendered here, a cloud voice through Exchange on Chat's own account. */
+async function speakSample(text, voiceId) {
+    const def = Object.prototype.hasOwnProperty.call(VOICE_CATALOG, voiceId) ? VOICE_CATALOG[voiceId] : null;
+    if (!def) return null;
+    if (isServerVoice(def)) return await _synthesizeWithDef(text, def, voiceId);
+    return { ...(await synthesizeViaExchange(text, def, voiceId, null, { sample: true })), voiceId };
 }
 
 // Synthesize one short line for the owner-settings test (server/settings.js): explicit credentials, no cache.
@@ -1211,6 +1265,13 @@ module.exports = {
     VOICE_CATALOG,
     LOCAL_STAND_INS,
     warnUnknownVoice,
+    EARNED_VOICES,
+    PERSONAL_VOICES,
+    isServerVoice,
+    isFreeVoice,
+    voiceKind,
+    voiceSound,
+    speakSample,
     RARITY_COLORS,
     synthesize,
     synthesizeUserVoice,

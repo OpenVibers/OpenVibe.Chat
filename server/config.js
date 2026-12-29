@@ -356,4 +356,6 @@ module.exports = {
     },
     // Where Chat keeps its own caches (101soundboards clips, TTS preview clips).
     cacheDir: process.env.CHAT_CACHE_DIR || path.join('data', 'cache'),
+    // What Chat keeps for good on its own disk (the voices' samples): DATA_DIR, else systemd's StateDirectory.
+    dataDir: process.env.DATA_DIR || process.env.STATE_DIRECTORY || 'data',
 };
