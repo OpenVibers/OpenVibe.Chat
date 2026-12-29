@@ -12,14 +12,15 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const express = require('express');
 const h = require('openvibe-shared/browser-harness');
-const shared = require('openvibe-shared/files');
+const serve = require('openvibe-shared/serve');
 const { renderPage, contentSecurityPolicy } = require('../server/web/layout');
 if (process.env.OV_SKIP_BROWSER === '1' || !h.findChrome()) { console.log('party-first-paint-chrome: skipped (no Chrome)'); process.exit(0); }
 
 const SITE = { name: 'OpenVibe.Party', service: 'party', links: [{ key: 'start', label: 'Start a party', href: '/' }] };
 const app = express();
 app.use('/web', express.static(path.join(__dirname, '../public/web')));
-app.get('/shared/:file', (req, res) => shared.isBrowserFile(req.params.file) ? res.sendFile(shared.path(req.params.file)) : res.sendStatus(404));
+// As party-pages.js mounts it: Shared's handler, which also answers the generated theme-season.css.
+app.use('/shared', serve.handler());
 app.get('/', (req, res) => {
     const nonce = crypto.randomBytes(16).toString('base64');
     res.set('Content-Security-Policy', contentSecurityPolicy(nonce, 'wss://openvibe.party', true)).type('html')
