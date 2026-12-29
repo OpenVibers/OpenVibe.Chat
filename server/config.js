@@ -246,6 +246,11 @@ module.exports = {
         baseUrl: strip(process.env.OV_MEDIA_INTERNAL_URL || 'http://127.0.0.1:4100'),
         publicOrigin: strip(process.env.OV_MEDIA_PUBLIC_URL || 'https://openvibe.media'),
         scope: 'media.object.upload media.object.delete',
+        // A public server's pages also open chat:server:<slug> (the whole-server audience). Off by default: only a
+        // Media that keeps chat:server opens in their own audience rollup (OpenVibe.Media #763) may receive them;
+        // an older Media would add every such open to the site totals and milestones a second time, beside the
+        // page's room open. Turn on (CHAT_VIEWS_SERVER_OPENS=1) once that Media is live.
+        serverOpens: bool(process.env.CHAT_VIEWS_SERVER_OPENS, false),
     },
 
     // OpenVibe.AI — the chat-AI summaries (decision 5, plan T3 step 2). Chat runs Live's chat-ai job
