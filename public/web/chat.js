@@ -3048,6 +3048,21 @@
     }
     function onKey(e) { if (e.key === 'Escape') { e.preventDefault(); close(); } }
     function onOutside(e) { if (card && !card.contains(e.target) && !(from && from.contains(e.target))) close(); }
+    // Where a line was said: its stream's chip, or on Global its room card's "in Ann’s room". The card names its room
+    // once, on its first shown line (12-27), and every line in the card was said there, so a later line asks its card.
+    function placeOf(li) {
+      if (!li) return null;
+      var chip = li.querySelector('.oc-where');
+      if (chip) return chip;
+      var room = li.closest('.oc-global-room');
+      return room && room.querySelector('.oc-global-room-link');
+    }
+    function placeText(where) {
+      if (!where) return '';
+      if (!where.classList.contains('oc-where')) return where.textContent.trim();
+      var name = (where.querySelector('.oc-where-n') || where).textContent.trim();
+      return name ? 'in ' + name : '';
+    }
     function act(tag, cls, text) { var b = el(tag, 'oc-pcard-act ' + cls); b.appendChild(el('span', null, text)); return b; }
     function place(a) {
       if (window.matchMedia && window.matchMedia('(max-width: 640px)').matches) { card.classList.add('is-sheet'); return; }
@@ -3174,9 +3189,7 @@
       dismissShared();
       if (same) return;
       var row = a.closest('.oc-msg, .oc-bubble-row');
-      var place = row && row.querySelector('.oc-where');
-      var roomName = place && (place.querySelector('.oc-where-n') || place).textContent.trim();
-      var where = roomName ? 'in ' + roomName : '';
+      var where = placeText(placeOf(row));
       var ticket = openTicket;
       target = { name: a, row: row, subject: subject }; opening = true;
       sharedCard.init({ apiBase: 'https://openvibe.network', token: cfg.me ? sessionToken() : null });
@@ -3210,7 +3223,7 @@
       var x = el('button', 'oc-pcard-x'); x.type = 'button'; x.setAttribute('aria-label', 'Close'); x.addEventListener('click', close);
       head.append(av, id, x);
       card.appendChild(head);
-      var where = li && li.querySelector('.oc-where'); if (where) { var w = el('p', 'oc-pcard-where'); w.appendChild(where.cloneNode(true)); card.appendChild(w); }
+      var where = placeOf(li); if (where) { var w = el('p', 'oc-pcard-where'); w.appendChild(where.cloneNode(true)); card.appendChild(w); }
       var acts = el('div', 'oc-pcard-acts');
       var profile = act('a', 'oc-pcard-profile', 'Profile'); profile.href = LIVE + '/u/' + subject; profile.target = '_blank'; profile.rel = 'noopener';
       acts.appendChild(profile);
@@ -3259,10 +3272,10 @@
       var x = el('button', 'oc-pcard-x'); x.type = 'button'; x.setAttribute('aria-label', 'Close'); x.addEventListener('click', close);
       head.append(av, id, x);
       card.appendChild(head);
-      var where = li && li.querySelector('.oc-where');
+      var where = placeOf(li);
       if (where) {
         var w = el('p', 'oc-pcard-where');
-        w.appendChild(document.createTextNode('Said in '));
+        w.appendChild(document.createTextNode(where.classList.contains('oc-where') ? 'Said in ' : 'Said '));
         w.appendChild(where.cloneNode(true));
         card.appendChild(w);
       }

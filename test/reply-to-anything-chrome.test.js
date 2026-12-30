@@ -54,7 +54,9 @@ const js = (v) => JSON.stringify(v);
             [room.id, author.id, author.subject_id, message, c ? JSON.stringify(c) : null])).lastInsertRowid);
         const r = { message: await roomLine('A plain line in the room'), card: await roomLine('See https://openvibe.video/v/6', card('A room video card', 6)) };
 
-        browser = await b.launch({ tmpDir: tmp, args: ['--no-proxy-server', '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1'] });
+        // A computer without a mouse (CI's) says "no hover", and the row's buttons then wait for a long press, as they should: this Chrome has one.
+        const mouse = '--blink-settings=primaryHoverType=2,availableHoverTypes=2,primaryPointerType=4,availablePointerTypes=4';
+        browser = await b.launch({ tmpDir: tmp, args: [mouse, '--no-proxy-server', '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1'] });
         const report = [], sendSizes = new Set();   // the box's Send button under a finger, as each reply was sent
         // Both widths and both themes in two passes (the runner gives a file 60 s).
         for (const [width, theme] of [[390, 'dark'], [1280, 'light']]) {
@@ -101,9 +103,14 @@ const js = (v) => JSON.stringify(v);
                     assert.ok(await fast.waitFor(p, `(() => { const e = document.querySelector('#oc-replying'); return !!e && !e.hidden && e.textContent.includes(${js(bar)}); })()`, { timeout: 3000 }), `${cell} ${label}: the keyboard opens the reply`);
                     await key(p, 'Escape', 'Escape', 27);
                     await p.evaluate('document.activeElement && document.activeElement.blur()');
-                    const at = await box(p, row);
-                    await p.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: at.x, y: at.y });
-                    await settle(80);
+                    // A busy machine is slow to notice the pointer, or still moves the row under it: it goes there until the row answers.
+                    const until = Date.now() + 3000;
+                    do {
+                        const at = await box(p, row);
+                        await p.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: at.x + 1, y: at.y });
+                        await p.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: at.x, y: at.y });
+                        await settle(80);
+                    } while (Date.now() < until && !((await box(p, button)) || {}).shown);
                 } else if (!cardButton) {
                     // A long press shows the row's actions (chat.js, Shared's row actions).
                     const at = await box(p, row);
