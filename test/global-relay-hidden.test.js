@@ -91,6 +91,24 @@ t('the relay card, hide, collapse, expand and Undo', async () => {
     assert.match(card.where, /^Said in .*Alex/, 'the card says where the line was said');
     assert.deepStrictEqual(card.acts, ['Hide their lines'], 'one action, hiding their lines');
 
+    // Global names a room once, on the room card's first line; a later line in the same card was said there too.
+    const lines = await pg.evaluate(() => [...document.querySelectorAll('.oc-global-room .oc-msg')].map((li) => ({
+        relay: li.dataset.relayId || '', tag: !!li.querySelector('.oc-global-room-link'),
+    })));
+    const later = lines.find((l, i) => i > 0 && l.relay && !l.tag);
+    assert.ok(later, 'a relayed line that is not the first of its room card: ' + JSON.stringify(lines));
+    await pg.keyboard.press('Escape');
+    await pg.locator(`.oc-msg[data-relay-id="${later.relay}"] button.oc-relay-name`).click();
+    await pg.locator('.oc-pcard--relay').waitFor({ timeout: 3000 });
+    const laterWhere = await pg.evaluate(() => {
+        const w = document.querySelector('.oc-pcard--relay .oc-pcard-where');
+        return w ? w.textContent.replace(/\s+/g, ' ').trim() : '';
+    });
+    assert.match(laterWhere, /^Said in Alex’s room$/, 'a later line in the room card says where it was said too');
+    await pg.keyboard.press('Escape');
+    await btn.click();
+    await pg.locator('.oc-pcard--relay').waitFor({ timeout: 3000 });
+
     await pg.getByRole('button', { name: 'Hide their lines' }).click();
     await pg.locator('.oc-hidden-row').first().waitFor({ timeout: 3000 });
     let state = await pg.evaluate((key) => {
