@@ -212,14 +212,15 @@ function createChatArchive(db, { pageQuery = archivePageQuery, readNeighbours = 
             cm.is_global AS _is_global,
             cm.message AS text, cm.reply_to_id AS reply_to_id, cm.edited_at AS edited_at,
             NULL AS _relay_channel, NULL AS _relay_channel_name,
-            CASE WHEN cm.is_global = 1 THEN NULL ELSE (SELECT u2.username FROM ctx_users u2 WHERE u2.id = ${STREAM_OWNER}) END AS _channel`;
+            CASE WHEN cm.is_global = 1 THEN NULL ELSE (SELECT u2.username FROM ctx_users u2 WHERE u2.id = ${STREAM_OWNER}) END AS _channel,
+            cu.profile_color AS _ctx_color, CASE WHEN cm.is_global = 1 THEN NULL ELSE (SELECT u2.display_name FROM ctx_users u2 WHERE u2.id = ${STREAM_OWNER}) END AS _channel_display`;
     const ROOM_COLS = `SELECT 'r' || rm.id AS ref, rm.id AS numeric_id, 'room' AS source, rm.created_at AS ts,
             NULL::bigint AS stream_id, NULL::bigint AS channel_user_id, rm.room_id AS room_id, r.server_id AS server_id,
             rm.user_id AS _uid, rm.subject_id AS _subject, NULL AS _snap_name,
             cu.username AS _ctx_username, cu.display_name AS _ctx_display, cu.subject_id AS _ctx_subject,
             NULL AS _platform, false AS _is_anon, NULL AS _is_global,
             rm.message AS text, NULL::bigint AS reply_to_id, rm.edited_at AS edited_at,
-            NULL AS _relay_channel, NULL AS _relay_channel_name, NULL AS _channel`;
+            NULL AS _relay_channel, NULL AS _relay_channel_name, NULL AS _channel, cu.profile_color AS _ctx_color, NULL AS _channel_display`;
 
     const LOG_COLS = `SELECT 'l' || rl.id AS ref, rl.id AS numeric_id, 'log' AS source, rl.sent_at AS ts,
             rl.via_stream_id AS stream_id, NULL::bigint AS channel_user_id, NULL::bigint AS room_id, NULL::bigint AS server_id,
@@ -227,7 +228,7 @@ function createChatArchive(db, { pageQuery = archivePageQuery, readNeighbours = 
             NULL AS _ctx_username, NULL AS _ctx_display, NULL AS _ctx_subject,
             rl.platform AS _platform, false AS _is_anon, NULL AS _is_global,
             rl.message AS text, NULL::bigint AS reply_to_id, NULL AS edited_at,
-            rl.external_channel AS _relay_channel, rl.external_channel_name AS _relay_channel_name, NULL AS _channel`;
+            rl.external_channel AS _relay_channel, rl.external_channel_name AS _relay_channel_name, NULL AS _channel, NULL AS _ctx_color, NULL AS _channel_display`;
     const LOG_FROM = 'relay_log rl';
     // A relay log row whose name's log was not off when it was sent or logged.
     const LOG_ON = `NOT EXISTS (SELECT 1 FROM archive_name_offs nf WHERE nf.platform = rl.platform AND nf.name_key = COALESCE(rl.sender_key, rl.username_key)
@@ -262,7 +263,15 @@ function createChatArchive(db, { pageQuery = archivePageQuery, readNeighbours = 
         };
         // A stream's chat line: whose channel it was said in, for the pages' place headings (look.js placeOf). Not enumerable,
         // so the JSON API (chat.archive-message@1) answers exactly as before.
-        if (row._channel) Object.defineProperty(out, 'channel', { value: { username: String(row._channel), name: cover(String(row._channel)) } });
+        if (row._channel) {
+            Object.defineProperty(out, 'channel', { value: { username: String(row._channel), name: cover(String(row._channel)), shown: cover(String(row._channel_display || row._channel)) } });
+        }
+        // How the pages show an account's name, as the site's chat rows do: the display name in the person's own colour. Not
+        // enumerable either; the account name stays in author.name (the API, the link's title, the search).
+        if (author.kind === 'account') {
+            const color = /^#[0-9a-f]{3,8}$/i.test(String(row._ctx_color || '')) ? String(row._ctx_color) : null;
+            Object.defineProperty(out, 'shown', { value: { name: cover(row._ctx_display || author.name), color } });
+        }
         return out;
     }
 

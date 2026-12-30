@@ -28,6 +28,7 @@ const CSS = `.ov-logs{--l:color-mix(in srgb,currentColor 13%,transparent);--soft
 .ov-logs-at{color:var(--dim);font-size:.82rem;font-variant-numeric:tabular-nums;white-space:nowrap;padding-top:.16rem;text-align:right}
 .ov-logs-author{font-weight:650;margin-right:.25rem}
 .ov-logs-author a{color:inherit}
+.ov-logs-author .nc{color:color-mix(in oklab,var(--nc,currentColor) 50%,currentColor)}
 .ov-logs-text{overflow-wrap:anywhere;white-space:pre-wrap}
 .ov-logs-black{display:inline-block;height:1.05em;line-height:1.05em;border-radius:.2em;background:currentColor;opacity:.8;vertical-align:-.16em;user-select:none;overflow:hidden;white-space:nowrap}
 .ov-logs-list.ov-logs-words .ov-logs-line{grid-template-columns:minmax(0,1fr) auto;align-items:center}.ov-logs-words form{margin:0}.ov-logs-words small{display:block;color:var(--dim)}
@@ -77,7 +78,10 @@ const CSS = `.ov-logs{--l:color-mix(in srgb,currentColor 13%,transparent);--soft
 .ov-logs-from dt{color:var(--dim);font-size:.86rem}.ov-logs-from dd{margin:0;overflow-wrap:anywhere}
 .ov-logs-from p{margin:0 0 .5rem;line-height:1.5}
 .ov-logs-vh{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
-@media (max-width:480px){.ov-logs-line{grid-template-columns:minmax(0,1fr) 1.75rem;padding:.4rem .25rem}.ov-logs-body{grid-column:1;grid-row:1}.ov-logs-at{float:right;padding:.16rem 0 0 .6rem}.ov-logs-remove-link{grid-column:2;grid-row:1}}`;
+@media (max-width:480px){:not(.ov-logs-words)>.ov-logs-line{display:block;position:relative;padding:.22rem .25rem;line-height:1.45}
+.ov-logs-line>.ov-logs-at{float:right;padding:.12rem 0 0 .6rem;font-size:.75rem}
+.ov-logs-line>.ov-logs-remove-link{display:none;position:absolute;z-index:1;right:0;top:50%;width:2.75rem;height:2.75rem;margin:0;transform:translateY(-50%);border:1px solid var(--l);background:var(--bg-card,Canvas);opacity:1}
+.ov-logs-line:focus-within>.ov-logs-remove-link,.ov-logs-line.ov-logs-open>.ov-logs-remove-link{display:grid}}`;
 
 // The start page (/logs): on a phone the box, the chips and the newest lines first, the rooms under them; on a computer the
 // rooms on the left and the lines on the right, the whole width.
@@ -86,18 +90,22 @@ const START_CSS = `.ov-logs.ov-logs-wide{max-width:none;padding:.5rem 0 3rem}
 .ov-logs-top{grid-area:top;min-width:0}.ov-logs-now{grid-area:now;min-width:0}.ov-logs-places{grid-area:places;min-width:0}
 .ov-logs-start h1{font-size:1.45rem;margin:0}
 .ov-logs-start .ov-logs-sub{margin:0 0 .35rem;font-size:.9rem}
-.ov-logs a.ov-logs-quiet{display:inline-flex;align-items:center;min-height:2.75rem;color:var(--dim);text-decoration:underline;text-underline-offset:.18em}
-.ov-logs-one{display:flex;gap:.5rem;align-items:center;margin:0 0 .5rem}
+.ov-logs a.ov-logs-quiet{color:var(--dim);text-decoration:underline;text-underline-offset:.18em;white-space:nowrap}
+.ov-logs a.ov-logs-quiet,.ov-logs-start .ov-logs-in a{position:relative}
+.ov-logs a.ov-logs-quiet::after,.ov-logs-start .ov-logs-in a::after{content:"";position:absolute;left:0;right:0;top:50%;height:2.75rem;transform:translateY(-50%)}
+.ov-logs-one{display:flex;gap:.5rem;align-items:center;margin:0 0 .6rem}
 .ov-logs-one>input,.ov-logs-one .ovsb{flex:1;min-width:0}
 .ov-logs-one>input{min-height:2.75rem;box-sizing:border-box;padding:0 1rem;border:1px solid var(--l);border-radius:999px;background:var(--soft);color:inherit;font:inherit;font-size:1rem}
 .ov-logs-one .ov-logs-chip{flex:none}
-.ov-logs-where{display:flex;gap:.4rem;overflow-x:auto;scrollbar-width:none;margin:0 0 .4rem;padding-bottom:2px}
+.ov-logs-where{display:flex;gap:.4rem;overflow-x:auto;scrollbar-width:none;margin:0 0 .5rem}
 .ov-logs-where .ov-logs-chip{flex:none}
 .ov-logs-where [aria-current]{border-color:var(--accent,currentColor);background:color-mix(in srgb,var(--accent,currentColor) 16%,transparent);font-weight:650}
-.ov-logs-start .ov-logs-in{margin:.35rem 0 0}.ov-logs-start .ov-logs-in a{display:inline-flex;align-items:center;min-height:2.75rem}
+.ov-logs-start .ov-logs-in{margin:.6rem 0 .1rem}.ov-logs-start .ov-logs-list>.ov-logs-day:first-child{margin-top:0;line-height:1.2}
 .ov-logs-places h2{margin:1.6rem 0 .3rem}
 .ov-logs-places .ov-logs-rooms a,.ov-logs-places .ov-logs-rooms p{display:flex;align-items:center;justify-content:flex-start;gap:.55rem;min-height:2.75rem;margin:0;padding:.3rem .4rem;border-bottom:1px solid var(--l);color:inherit}
 .ov-logs-places .ov-logs-rooms b{flex:1;min-width:0;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ov-logs-places .ov-logs-rooms b+span{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+.ov-logs-places .ov-logs-rooms small{color:var(--dim);font-size:.84rem;white-space:nowrap}
 @media (min-width:64rem){.ov-logs-start{grid-template-columns:19rem minmax(0,1fr);grid-template-areas:"places top" "places now";align-items:start}
 .ov-logs-places{position:sticky;top:4.5rem;max-height:calc(100vh - 5.5rem);overflow:auto}.ov-logs-places h2{margin-top:.5rem}}`;
 
@@ -161,9 +169,13 @@ function authorHref(a, tz = null) {
 function authorLabel(a) {
     return (a && (a.kind === 'anon' && a.name === 'guest' ? 'anon' : a.name)) || 'anon';
 }
+// A line's name as the site's chat rows show it (public/web/chat.js): an account's display name in its own colour (--nc, half
+// the theme's text colour), with the account name in the link's title; other names as they are.
 function authorHtml(m, tz = null) {
-    const a = m.author || {}, href = authorHref(a, tz), name = bars(esc(authorLabel(a)));
-    return `${a.kind === 'relay' ? `${platformMark(a.platform)} ` : ''}${href ? `<a href="${esc(href)}">${name}</a>` : name}`;
+    const a = m.author || {}, href = authorHref(a, tz), shown = m.shown, name = bars(esc(shown ? shown.name : authorLabel(a)));
+    const handle = shown && shown.name !== a.name && !String(a.name || '').includes(BAR) ? ` title="@${esc(a.name)}"` : '';
+    const look = shown ? ` class="nc"${shown.color ? ` style="--nc:${esc(shown.color)}"` : ''}` : '';
+    return `${a.kind === 'relay' ? `${platformMark(a.platform)} ` : ''}${href ? `<a href="${esc(href)}"${look}${handle}>${name}</a>` : shown ? `<span${look}>${name}</span>` : name}`;
 }
 
 /** Covered words (server/archive/blackouts.js) as a bar, with a name for a screen reader. Takes escaped text. */
@@ -198,7 +210,7 @@ function placeOf(m, tz = null) {
     // A stream's chat by its streamer (archive.js shape: m.channel); a covered name has no address.
     const ch = m.scope === 'channel' && m.channel;
     if (ch) {
-        return { key: `channel|${ch.username.toLowerCase()}`, name: `${ch.name}'s stream chat`, platform: null,
+        return { key: `channel|${ch.username.toLowerCase()}`, name: `${ch.shown || ch.name}'s stream chat`, platform: null,
             href: ch.name === ch.username ? `/logs/@${encodeURIComponent(ch.username)}/${isoOf(m.timestamp).slice(0, 10)}${tzQuery(tz)}` : null };
     }
     return { key: `${m.source}|${m.roomId || ''}`, name: m.source === 'room' ? 'A public room' : 'A stream chat', href: null, platform: null };
@@ -291,6 +303,7 @@ var w=f({weekday:'long',month:'long',day:'numeric'},d);if(w!==day){day=w;var h=d
 var n=r.querySelector('[data-zone]');if(n){var p=new Intl.DateTimeFormat('en-US',{timeZone:z,timeZoneName:'longGeneric'}).formatToParts(new Date()).filter(function(x){return x.type==='timeZoneName'})[0];if(p)n.textContent='Times are '+p.value+'.'}
 }catch(e){}
 var d=document.getElementById('request-removal');function o(){if(d&&location.hash==='#request-removal'){d.open=true;d.scrollIntoView({block:'center'})}}o();addEventListener('hashchange',o);
+r.addEventListener('click',function(e){var t=e.target,li=t.closest&&t.closest('.ov-logs-line');if(!li||t.closest('a,button,input,label'))return;var o=r.querySelector('.ov-logs-open');if(o&&o!==li)o.classList.remove('ov-logs-open');li.classList.toggle('ov-logs-open')});
 var c=r.querySelector('[data-copy]');if(c&&navigator.clipboard){c.hidden=false;c.addEventListener('click',function(){var s=c.querySelector('span');navigator.clipboard.writeText(c.getAttribute('data-copy')).then(function(){s.textContent='Copied'},function(){s.textContent='Could not copy'});setTimeout(function(){s.textContent='Copy link'},1800)})}
 })()</script>`;
 

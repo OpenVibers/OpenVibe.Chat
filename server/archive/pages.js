@@ -75,6 +75,8 @@ setTimeout(ask,3000)})()</script>`;
 const { isAdmin } = require('../auth/permissions');
 
 const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
+// What the one box's placeholder walks through ("Search …"): each says it takes words and names alike.
+const SEARCH_EXAMPLES = ['words or a name', 'a line or a name', 'a word or a person'];
 const START_LINES = 40; // the newest lines the start page answers with, and each "Older lines" page after them
 const DAY_PAGE_ROWS = 200; // internal cursor-paged /logs day size; the public API caps pages at 100
 const SITEMAP_MAX_URLS = 49999; // XML sitemaps allow at most 50,000 URLs; keep one slot margin
@@ -261,6 +263,7 @@ function createLogRoutes({ config, terms = null }) {
     const whereOf = (v) => (WHERE.some(([w]) => w && w === v) ? v : '');
     const whereOpts = (v) => (v === 'openvibe' ? { native: true } : v ? { platform: v } : {});
     const countWords = (p) => (p.today ? `${p.today} today · ${p.week} this week` : `${p.week} this week`);
+    const shortCount = (p) => (p.today ? `${p.today} today` : `${p.week} this week`);
     router.get('/logs', wrap(async (req, res) => {
         const tz = tzOf(req), where = whereOf(String(one(req.query.platform) || '')), cursor = one(req.query.cursor) || undefined;
         const [page, places] = await Promise.all([
@@ -272,8 +275,10 @@ function createLogRoutes({ config, terms = null }) {
         const chips = WHERE.map(([v, label]) => `<a class="ov-logs-chip" href="${esc(at(v))}"${v === where ? ' aria-current="true"' : ''}>${esc(label)}</a>`).join('');
         const placeRow = (p) => {
             const mark = p.kind === 'relay' ? platformMark(p.platform) : icon(p.kind === 'global' ? 'globe' : p.kind === 'channel' ? 'video' : 'hash');
-            const label = `${mark} <b>${bars(esc(p.name || platformName(p.platform)))}</b> <span>${esc(countWords(p))}</span>`;
-            return `<li>${p.base ? `<a href="${esc(`${p.base}/${p.newest.slice(0, 10)}${tzQuery(tz)}`)}">${label}</a>` : `<p>${label}</p>`}</li>`;
+            // The row shows the lines today; the week is in its tooltip, and the whole count is what a screen reader hears.
+            const label = `${mark} <b>${bars(esc(p.name || platformName(p.platform)))}</b> <span>${esc(countWords(p))}</span><small aria-hidden="true">${esc(shortCount(p))}</small>`;
+            const tip = ` title="${esc(countWords(p))}"`;
+            return `<li>${p.base ? `<a href="${esc(`${p.base}/${p.newest.slice(0, 10)}${tzQuery(tz)}`)}"${tip}>${label}</a>` : `<p${tip}>${label}</p>`}</li>`;
         };
         return send(req, res, {
             // Another chip or an older page is the same page further on: it names /logs as its address and stays out of the index.
@@ -283,7 +288,7 @@ function createLogRoutes({ config, terms = null }) {
                 + `<p class="ov-logs-sub">Every public line from OpenVibe and the chats it relays, newest first. <a class="ov-logs-quiet" href="/settings">Take out your own lines</a></p>`
                 + `<form class="ov-logs-one" method="get" action="/logs/search${esc(where ? `?platform=${where}` : '')}" role="search">`
                 + (where ? `<input type="hidden" name="platform" value="${esc(where)}">` : '') + (tz ? `<input type="hidden" name="tz" value="${esc(tz)}">` : '')
-                + `<input type="search" name="q" aria-label="Search the logs" placeholder="Words or a name" data-ov-searchbox="/logs/suggest" data-ov-examples="words|a name" required>`
+                + `<input type="search" name="q" aria-label="Search the logs" placeholder="Search words or a name" data-ov-searchbox="/logs/suggest" data-ov-examples="${esc(SEARCH_EXAMPLES.join('|'))}" required>`
                 + `<button type="submit" class="ov-logs-chip">${icon('search')} Search</button></form>`
                 + `<nav class="ov-logs-where" aria-label="Where" data-ov-scroll="strip">${chips}</nav></header>`
                 + `<section class="ov-logs-now" aria-label="The newest lines">`
