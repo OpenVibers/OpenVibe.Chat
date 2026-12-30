@@ -5,10 +5,9 @@
  * same size; a compact avatar; no @handle under a name that already says it.
  */
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
-let chromium;
-try { ({ chromium } = require('/home/workstation/openvibe/work/OpenVibe.Games/node_modules/playwright')); } catch { /* optional browser harness */ }
-if (!chromium || !fs.existsSync('/usr/bin/google-chrome')) { console.log('dm head Chrome: skipped (Chrome unavailable)'); process.exit(0); }
+const b = require('openvibe-shared/browser-harness');
+const { needChrome, cookie } = require('./helpers/chrome-input');
+needChrome('dm head Chrome');
 const { ids } = require('openvibe-contracts');
 const { boot, suite } = require('./helpers');
 
@@ -22,25 +21,29 @@ t('boot', async () => {
     for (const u of [me, them]) { await h.ctx.upsertUser(h.live.users.get(u.id)); h.netModules.subjects.add(u.subject_id); }
     const c = await require('../server/chat/dm').getOrCreateDirect(me.id, them.id);
     conv = { id: c && typeof c === 'object' ? c.id : c };
-    browser = await chromium.launch({ executablePath: '/usr/bin/google-chrome' });
+    // This local header fixture does not need remote images, analytics or live connections: only this server resolves,
+    // so their availability does not decide whether the layout assertion can run.
+    browser = await b.launch({ args: ['--no-proxy-server', '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1'] });
 });
 
 t('the header is one compact, centred row', async () => {
-    const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, deviceScaleFactor: 2 });
-    // This local header fixture does not need remote images, analytics or live connections.
-    // Keep their availability from deciding whether the layout assertion can run.
-    await ctx.route('**/*', route => new URL(route.request().url()).origin === h.base ? route.continue() : route.abort());
-    await ctx.addCookies([{ name: 'ov_token', value: me.token, url: h.base }]);
-    const pg = await ctx.newPage();
-    await pg.goto(`${h.base}/messages/${conv.id}`, { waitUntil: 'load' });
-    const m = await pg.evaluate(() => {
+    const ctx = await browser.newContext();
+    const pg = await b.openPage(browser, ctx, { width: 390, height: 844 });
+    await pg.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
+    await cookie(pg, 'ov_token', me.token, h.base);
+    await pg.goto(`${h.base}/messages/${conv.id}`, { quietMs: 150, minMs: 0 });
+    await b.eventually(async () => assert.ok(await pg.evaluate(`document.readyState === 'complete' && !!document.querySelector('.oc-page-head .oc-conv-more > summary')`), 'the conversation page loaded'));
+    const m = await pg.evaluate(`(() => {
         const r = (s) => { const e = document.querySelector(s); if (!e) return null; const b = e.getBoundingClientRect(); return { top: b.top, h: b.height, w: b.width, mid: b.top + b.height / 2 }; };
         const sub = document.querySelector('.oc-page-head .oc-page-sub');
         return { head: r('.oc-page-head'), av: r('.oc-page-head .oc-av'), name: r('.oc-page-head h1'), call: r('.oc-page-head .oc-dm-call .oc-icon-btn'), more: r('.oc-page-head .oc-conv-more > summary'),
             back: r('.oc-page-head .oc-back'), sub: sub ? sub.textContent.trim() : '', subShown: !!(sub && sub.getBoundingClientRect().height) };
-    });
-    if (process.env.SHOT) await pg.screenshot({ path: process.env.SHOT, clip: { x: 0, y: 0, width: 390, height: 140 } });
-    await ctx.close();
+    })()`);
+    if (process.env.SHOT) {
+        const { data } = await pg.send('Page.captureScreenshot', { format: 'png', clip: { x: 0, y: 0, width: 390, height: 140, scale: 1 } });
+        require('node:fs').writeFileSync(process.env.SHOT, Buffer.from(data, 'base64'));
+    }
+    await pg.close(); await ctx.dispose();
     if (process.env.SHOT) console.log(JSON.stringify(m));
     assert.ok(m.head && m.head.h <= 56, `the header is at most 56 px tall (was ${m.head && Math.round(m.head.h)})`);
     for (const k of ['av', 'call', 'more', 'back']) assert.ok(m[k] && Math.abs(m[k].mid - m.head.mid) <= 2, `${k} sits on the header's centre line (${m[k] && Math.round(m[k].mid)} vs ${Math.round(m.head.mid)})`);
