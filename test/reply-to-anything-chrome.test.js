@@ -101,9 +101,14 @@ const js = (v) => JSON.stringify(v);
                     assert.ok(await fast.waitFor(p, `(() => { const e = document.querySelector('#oc-replying'); return !!e && !e.hidden && e.textContent.includes(${js(bar)}); })()`, { timeout: 3000 }), `${cell} ${label}: the keyboard opens the reply`);
                     await key(p, 'Escape', 'Escape', 27);
                     await p.evaluate('document.activeElement && document.activeElement.blur()');
-                    const at = await box(p, row);
-                    await p.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: at.x, y: at.y });
-                    await settle(80);
+                    // A busy machine is slow to notice the pointer, or still moves the row under it: it goes there until the row answers.
+                    const until = Date.now() + 3000;
+                    do {
+                        const at = await box(p, row);
+                        await p.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: at.x + 1, y: at.y });
+                        await p.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: at.x, y: at.y });
+                        await settle(80);
+                    } while (Date.now() < until && !((await box(p, button)) || {}).shown);
                 } else if (!cardButton) {
                     // A long press shows the row's actions (chat.js, Shared's row actions).
                     const at = await box(p, row);
