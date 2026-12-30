@@ -5,7 +5,9 @@
  * (server/chat/public-rows.js), so the first page, the history API and the browser draw the same lines:
  *   - the count and "and N more" count what is left;
  *   - a card whose every line is left out is the short card ("Updates shipped", See what shipped), no empty list;
- *   - stored cards are read by the same rule and their rows keep every commit.
+ *   - stored cards are read by the same rule and their rows keep every commit;
+ *   - the live push (`type:'update'`, all three passes) and the replay to a late joiner (deploy-notice.js broadcast,
+ *     replayTo from chat-server.js's join) carry the same public card, and the row's text counts the same lines.
  *   node test/global-cards-switched-off.test.js
  */
 const assert = require('assert');
@@ -83,6 +85,81 @@ t('the stored rows keep every commit', async () => {
         const stored = JSON.parse((await db.get('SELECT metadata FROM chat_messages WHERE id = ?', [id])).metadata);
         assert.deepStrictEqual(stored.commits.map((c) => c.subject), commits.map((c) => c.subject));
     }
+});
+
+// ── The live path: a release as Live's server/events/release-events.js sends it, pushed and replayed ──
+const { ids } = require('openvibe-contracts');
+const VISIBLE = ['Rooms: wrap long titles (#1201)', 'Global: one more choice for admins (#1240)', 'Vibe: read new answers aloud', 'Calls: keyboard focus follows Join'];
+const OFF_RE = /still off|switched off|CHAT_PINNED_NOTES|CHAT_POLLS|CHAT_RELAY/;
+const release = (commits) => ({
+    event_id: ids.newId('event'), event_type: 'live.release.deployed', version: 1, source: 'live', timestamp: new Date().toISOString(),
+    subject: { type: 'release', id: commits[0].hash },
+    payload: { commits: commits.map(({ hash, short, subject, date }) => ({ hash, short, subject, date })), deployed_at: new Date().toISOString() },
+});
+let on, cardId;
+/** The release's card, sent as the consumer sends it once committed: the three passes' timers are taken and run at once. */
+async function announce(commits) {
+    const { applyReleaseEvent } = require('../server/chat/deploy-notice');
+    const r = await applyReleaseEvent({ db, chatServer: h.chatServer, event: release(commits), log: { log() {} } });
+    assert.ok(r && typeof r.after === 'function', `announced: ${JSON.stringify(r)}`);
+    const timers = [];
+    const real = global.setTimeout;
+    global.setTimeout = (fn, ms) => { timers.push({ fn, ms }); return { unref() {} }; };
+    try { r.after(); } finally { global.setTimeout = real; }
+    assert.deepStrictEqual(timers.map((x) => x.ms), [5000, 20000, 45000], 'three passes');
+    for (const x of timers) x.fn();   // the clock moved on past every pass
+    return r;
+}
+const speak = () => db.saveChatMessage({ stream_id: null, user_id: null, anon_id: 'anon-1257', username: 'Guest', message: 'hello', message_type: 'chat', is_global: true });
+
+t('the live push lists what people can use now, once per socket; the stored row keeps every commit', async () => {
+    await speak();   // a person spoke: this release makes its own card
+    on = await h.ws({ ip: '198.51.100.81' });
+    on.sendJson({ type: 'join' });
+    await h.settle(on);
+    const commits = MIXED.map((c, i) => ({ ...c, hash: String(i + 20).padStart(40, 'b') }));
+    const r = await announce(commits);
+    cardId = r.detail.message_id;
+    assert.strictEqual(r.outcome, 'announced');
+    const f = await on.next((m) => m.type === 'update' && m.id === cardId);
+    assert.deepStrictEqual(f.commits.map((c) => c.subject), VISIBLE, 'the frame lists only what is on');
+    assert.doesNotMatch(JSON.stringify(f.commits), OFF_RE);
+    assert.deepStrictEqual(f.fresh, commits.map((c) => c.hash), 'fresh: the release itself');
+    await h.settle(on);
+    assert.strictEqual(on.all.filter((m) => m.type === 'update').length, 1, 'three passes, one frame');
+    const row = await db.get('SELECT message, metadata FROM chat_messages WHERE id = ?', [cardId]);
+    assert.deepStrictEqual(JSON.parse(row.metadata).commits.map((c) => c.subject), MIXED.map((c) => c.subject), 'the row keeps every commit');
+    assert.strictEqual(row.message, `🚀 4 updates shipped: ${VISIBLE.slice(0, 3).join(' · ')} · and 1 more`, "the row's text counts the same lines");
+});
+
+t('a late joiner gets the same card (replayTo from the join; the passes ran before it connected)', async () => {
+    const late = await h.ws({ ip: '198.51.100.82' });
+    late.sendJson({ type: 'join' });
+    const f = await late.next((m) => m.type === 'update' && m.id === cardId, 4000);
+    assert.deepStrictEqual(f.commits.map((c) => c.subject), VISIBLE);
+    assert.doesNotMatch(JSON.stringify(f.commits), OFF_RE);
+    late.close();
+});
+
+t('a release of only switched-off work folds in without a new line; its own card, with nobody speaking, is the short form', async () => {
+    const offs = OFF.map((c, i) => ({ ...c, hash: String(i + 40).padStart(40, 'c') }));
+    let r = await announce(offs);
+    assert.strictEqual(r.outcome, 'folded');
+    let f = await on.next((m) => m.type === 'update' && m.id === cardId && m.deploys === 2);
+    assert.deepStrictEqual(f.commits.map((c) => c.subject), VISIBLE, 'the card is unchanged for people');
+    assert.ok(!f.commits.some((c) => f.fresh.includes(c.hash)), "none of the release's commits is on the card");
+    assert.match((await db.get('SELECT message FROM chat_messages WHERE id = ?', [cardId])).message, /^🚀 4 updates shipped: /);
+
+    await speak();
+    r = await announce(OFF.map((c, i) => ({ ...c, hash: String(i + 60).padStart(40, 'd') })));
+    assert.strictEqual(r.outcome, 'announced');
+    f = await on.next((m) => m.type === 'update' && m.id === r.detail.message_id);
+    assert.deepStrictEqual(f.commits, [], 'nothing switched off on the wire');
+    assert.doesNotMatch(JSON.stringify(f), /still off|CHAT_POLLS/);
+    const row = await db.get('SELECT message, metadata FROM chat_messages WHERE id = ?', [r.detail.message_id]);
+    assert.strictEqual(row.message, '🚀 Updates shipped');
+    assert.strictEqual(JSON.parse(row.metadata).commits.length, 2, 'the row keeps them');
+    on.close();
 });
 
 t.run();
