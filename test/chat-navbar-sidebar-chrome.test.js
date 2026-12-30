@@ -702,17 +702,18 @@ async function testEmbeddedFallback(browser, ctx, errors, mode) {
             for (const width of [390, 400]) {
                 await setViewport(page, width);
                 const g = await frameJson(page, `(() => {
+                    // Main's one-line strip (#1194): the label, the moment turning over, and at its end Full day (the archive's day) or Timeline.
                     const nav = document.querySelector('.oc-embedded .oc-global-dayline');
-                    const today = nav.querySelector('.oc-global-dayline-label'), full = nav.querySelector('a'), ol = nav.querySelector('ol');
-                    const box = nav.getBoundingClientRect(), l = today.getBoundingClientRect(), r = full.getBoundingClientRect();
+                    const today = nav.querySelector('[data-oc-quiet-entry]:not([hidden]) .oc-global-dayline-label'), more = nav.querySelector('.oc-global-quiet-more');
+                    const box = nav.getBoundingClientRect(), l = today.getBoundingClientRect(), r = more.getBoundingClientRect();
                     return { width: innerWidth, left: l.left - box.left, right: box.right - r.right,
-                        today: today.textContent, full: full.textContent, visible: l.width > 0 && r.width > 0 && l.left >= 0 && r.right <= innerWidth,
-                        momentsScroll: ol.scrollWidth > ol.clientWidth, overflow: document.documentElement.scrollWidth - innerWidth };
+                        today: today.textContent, more: more.textContent, visible: l.width > 0 && r.width > 0 && l.left >= 0 && r.right <= innerWidth,
+                        overflow: document.documentElement.scrollWidth - innerWidth };
                 })()`);
                 assert.ok(Math.abs(g.width - width) <= 1, 'the embedded Global viewport is ' + width + ': ' + JSON.stringify(g));
-                assert.deepEqual([g.today, g.full], ['Today', 'Full day']);
-                assert.ok(g.visible && g.left >= 12 && g.right >= 12 && g.momentsScroll && g.overflow <= 1,
-                    'Today and Full day keep the topic gutter; only the moments scroll: ' + JSON.stringify(g));
+                assert.ok(g.today === 'Today' && ['Full day', 'Timeline'].includes(g.more), 'the strip says Today and ends in Full day (the archive) or Timeline: ' + JSON.stringify(g));
+                assert.ok(g.visible && g.left >= 12 && g.right >= 12 && g.overflow <= 1,
+                    'Today and the strip\'s end keep the topic gutter, and nothing is wider than the frame: ' + JSON.stringify(g));
             }
             await setViewport(page, 390);
         }
