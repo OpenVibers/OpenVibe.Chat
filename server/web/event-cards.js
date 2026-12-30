@@ -34,10 +34,12 @@ const liveThumb = (u) => { const own = ownUrl(u); if (!own) return null; const m
 const RUNDOWN_RE = /^📰\s*([^:]{1,60}):\s*[“"](.{1,200})[”"]\s*at\s*(https:\/\/\S+)\s*$/u;
 
 /** What a Global line is, as a card's data, or null for a plain line. */
+const questTitle = (card) => `${card.actor?.name || 'A member'} ${String(card.title || 'finished a quest').toLowerCase()}`.replace(/\s+/g, ' ').trim().slice(0, 160);
 function eventOf(m) {
     if (!m || (m.message_type || 'chat') !== 'system') return null;
     const meta = metaOf(m) || {};
-    if (meta.kind === 'quest' && meta.card?.achievements?.length) return { kind: 'quest', card: meta.card };
+    // A quest card's own words are drawn by Shared; a reply quotes it as its row's link says it ("Ann finished 2 quests").
+    if (meta.kind === 'quest' && meta.card?.achievements?.length) return { kind: 'quest', card: meta.card, title: questTitle(meta.card), url: httpsUrl(meta.card.url) };
     if (meta.kind === 'live_link' && httpsUrl(meta.url)) {
         const name = streamerOf(m, meta, LIVE_NAME_RE);
         const sub = String(meta.title || m.source_stream_title || '').slice(0, 160);

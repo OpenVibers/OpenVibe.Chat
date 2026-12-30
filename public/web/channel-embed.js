@@ -155,7 +155,7 @@
             if (old && old.dataset.replyRemoved) return;
             old?.remove();
         } else if (old) return;
-        var title=removed ? 'Removed item' : event ? row.dataset.replyTitle : parent?.querySelector('.oc-text')?.textContent || row.dataset.replyText;
+        var title=removed ? 'The original was removed' : event ? row.dataset.replyTitle : parent?.querySelector('.oc-text')?.textContent || row.dataset.replyText;
         if (!title) return;
         var q=el('button','oc-reply-to','↪ '+title); q.type='button';
         if (removed) { q.disabled = true; q.dataset.replyRemoved = '1'; }

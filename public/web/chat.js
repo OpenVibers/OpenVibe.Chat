@@ -805,6 +805,8 @@
     try { navigator.clipboard.writeText(words).then(done, function () {}); } catch (e) { /* no clipboard here */ }
   }
   // A reply shows the line it answers: from the message (a new line carries reply_to), or from that line in the feed.
+  // What it answered was deleted (the server's title 'Removed item'): it says so, and quotes nothing.
+  var GONE = 'The original was removed';
   function quoteFor(li, ref) {
     if (!li) return;
     var removed = ref.removed || deletedReplyTargets.has(replyTarget(ref));
@@ -815,13 +817,14 @@
       li.classList.add('oc-has-quote');
       if (old && old.dataset.replyRemoved) return;
       if (old) old.remove();
-      ref = { eventId: ref.eventId, id: ref.id, name: ref.eventId ? 'Event' : 'Message', text: 'Removed item' };
+      ref = { eventId: ref.eventId, id: ref.id, name: '', text: GONE };
     } else if (old) return;
     var q = el('button', 'oc-reply-to'); q.type = 'button';
     q.innerHTML = '<svg viewBox="0 0 24 24" width="12" height="12" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 14 4 9l5-5"/><path d="M4 9h10a6 6 0 0 1 6 6v5"/></svg>';
-    q.appendChild(el('b', null, ref.name || 'someone'));
+    // A message's quote names who said it; a card, an update or a line of a stream is quoted by its own words alone.
+    if (!removed && !ref.eventId) q.appendChild(el('b', null, ref.name || 'someone'));
     q.appendChild(el('span', null, ref.text || 'an earlier message'));
-    q.title = removed ? 'Removed item' : ref.eventId ? 'Show the event this answers' : 'Show the message this answers';
+    q.title = removed ? GONE : ref.eventId ? 'Show what this answers' : 'Show the message this answers';
     if (removed) { q.dataset.replyRemoved = '1'; q.disabled = true; }
     else q.addEventListener('click', function () {
       var p = ref.eventId ? findEventRow(ref.eventId) : feed && feed.querySelector('[data-id="' + Number(ref.id) + '"]');
@@ -846,7 +849,7 @@
     li.dataset.replyEvent = reply.ref.id; li.dataset.replyTitle = reply.title;
     if (reply.url) li.dataset.replyUrl = reply.url; else delete li.dataset.replyUrl;
     li.classList.add('oc-has-quote');
-    quoteFor(li, { eventId: reply.ref.id, name: 'Event', text: reply.title, url: reply.url, removed: reply.title === 'Removed item' && !reply.url });
+    quoteFor(li, { eventId: reply.ref.id, name: '', text: reply.title, url: reply.url, removed: reply.title === 'Removed item' && !reply.url });
   }
   // Counts and unfolding use only the loaded, visible reply rows. Never move or duplicate the originals.
   function eventReplyCounts() {
@@ -1276,7 +1279,8 @@
     if (!m || (m.message_type || 'chat') !== 'system') return null;
     var meta = m.metadata; if (typeof meta === 'string') { try { meta = JSON.parse(meta); } catch (e) { meta = null; } }
     meta = meta || {};
-    if (meta.kind === 'quest' && meta.card && meta.card.achievements) return { kind: 'quest', card: meta.card };
+    // A reply quotes a quest card as its row's link says it (event-cards.js questTitle).
+    if (meta.kind === 'quest' && meta.card && meta.card.achievements) return { kind: 'quest', card: meta.card, title: ((meta.card.actor && meta.card.actor.name || 'A member') + ' ' + String(meta.card.title || 'finished a quest').toLowerCase()).replace(/\s+/g, ' ').trim().slice(0, 160), url: httpsUrl(meta.card.url) };
     // 12-16: the streamer, never the poster (OpenVibe.Live): the metadata's name, else the name the line says (event-cards.js).
     var said = function (re) { return String(meta.name || (re.exec(String(m.message || '')) || [])[1] || m.display_name || m.username || 'Someone').trim().slice(0, 80); };
     if (meta.kind === 'live_link' && httpsUrl(meta.url)) {
@@ -3316,7 +3320,7 @@
     // leave the card's unfolded list too, whichever path removed the row.
     if (typeof MutationObserver === 'function') new MutationObserver(function (list) {
       var gone = list.some(function (m) {
-        return Array.prototype.some.call(m.removedNodes, function (n) {
+        return Array.prototype.some.call(m.removedNodes || [], function (n) {
           return n.nodeType === 1 && ((n.matches && n.matches('[data-reply-event]')) || (n.querySelector && n.querySelector('[data-reply-event]')));
         });
       });

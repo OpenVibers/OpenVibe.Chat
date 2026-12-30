@@ -68,7 +68,7 @@ const settle=ms=>new Promise(r=>setTimeout(r,ms));
     assert.deepEqual(await p.evaluate('window.opened'),[wire.reply_to.url],'unloaded quote opens only its approved address (mock)');
     // A missing (unloaded) source is not a deletion; only a confirmed delete withdraws the quote and its old link.
     await p.evaluate("window.receive({type:'delete-messages',ids:[11]});document.querySelector('[data-id=\"14\"] .oc-reply-to').click()");
-    assert.match(await p.evaluate("document.querySelector('[data-id=\"14\"] .oc-reply-to').textContent"),/Removed item/,'Global deletion removes drawn quote');
+    assert.match(await p.evaluate("document.querySelector('[data-id=\"14\"] .oc-reply-to').textContent"),/The original was removed/,'Global deletion removes drawn quote');
     assert.equal(await p.evaluate("document.querySelector('[data-id=\"14\"]').dataset.replyUrl||''"),'','Global old quote URL removed');
     assert.deepEqual(await p.evaluate('window.opened'),[wire.reply_to.url],'deleted quote cannot follow its old link');
     // Live arrival uses the same action path as SSR.
@@ -77,7 +77,7 @@ const settle=ms=>new Promise(r=>setTimeout(r,ms));
     await p.evaluate("window.receive({type:'chat',id:19,message_type:'chat',is_global:true,message:'Another fictional reply',username:'Fixture author',timestamp:'2026-12-26T22:00:00Z',reply_to:{ref:{kind:'event',id:'chat:15'},title:'New fictional recording',url:'https://openvibe.video/v/15'}});window.receive({type:'live-card',message:{id:99},joined:[15]})");
     assert.match(await p.evaluate("document.querySelector('[data-id=\"19\"] .oc-reply-to').textContent"),/New fictional recording/,'folded recording still exists, so its quote is not withdrawn');
     await p.evaluate("window.receive({type:'chat',id:20,message_type:'chat',is_global:true,message:'A late fictional reply',username:'Fixture author',timestamp:'2026-12-26T22:00:00Z',reply_to:"+JSON.stringify(wire.reply_to)+"})");
-    assert.match(await p.evaluate("document.querySelector('[data-id=\"20\"] .oc-reply-to').textContent"),/Removed item/,'late reply does not resurrect a deleted quote');
+    assert.match(await p.evaluate("document.querySelector('[data-id=\"20\"] .oc-reply-to').textContent"),/The original was removed/,'late reply does not resurrect a deleted quote');
     if(width===390){
       await p.send('Emulation.setTouchEmulationEnabled',{enabled:true,maxTouchPoints:2});await p.evaluate("document.querySelector('[data-id=\"12\"]').scrollIntoView({block:'center'})");await settle(120);
       var point=await pos(p,'[data-id="12"] .oc-ev-title');
@@ -117,7 +117,7 @@ const settle=ms=>new Promise(r=>setTimeout(r,ms));
     assert.equal(await p.evaluate("document.querySelector('[data-id=\"22\"] .oc-event-replies')"),null,'a deleted reply leaves its card');
     assert.equal(await p.evaluate("document.body.textContent.includes('Second fictional wording')"),false,'its words are nowhere on the page');
     await p.evaluate("window.receive({type:'room_message',room:'fixture',message:{id:25,user_id:2,username:'Fixture author',message:'The reply remains',created_at:'2026-12-26T22:00:00Z',reply_to:"+quoted+"}});window.receive({type:'room_message_deleted',room:'fixture',id:22})");
-    assert.match(await p.evaluate("document.querySelector('[data-id=\"25\"] .oc-reply-to').textContent"),/Removed item/,'room deletion removes the source quote');
+    assert.match(await p.evaluate("document.querySelector('[data-id=\"25\"] .oc-reply-to').textContent"),/The original was removed/,'room deletion removes the source quote');
     assert.equal(await p.evaluate("document.querySelector('[data-id=\"25\"]').dataset.replyUrl||''"),'','room old quote URL removed');
     assert.match(await p.evaluate("document.querySelector('[data-id=\"25\"] .oc-text').textContent"),/The reply remains/);
   }finally{await p.close();}
@@ -143,14 +143,14 @@ const settle=ms=>new Promise(r=>setTimeout(r,ms));
    await channel.evaluate("window.receive({type:'chat',id:17,message_type:'chat',message:'Another live fixture answer',username:'Fixture author',user_id:2,channel_user_id:2,timestamp:'2026-12-26T22:00:00Z',reply_to:{id:5,username:'Fixture author',user_id:2,message:'Older fictional words'}})");
    assert.match(await channel.evaluate("document.querySelector('[data-id=\"17\"] .oc-reply-to')?.textContent||''"),/Older fictional words/,'a parent not on the screen is quoted from the frame');
    await channel.evaluate("window.receive({type:'delete-messages',ids:[11,13]})");
-   assert.match(await channel.evaluate("document.querySelector('[data-id=\"14\"] .oc-reply-to').textContent"),/Removed item/,'an open embed withdraws the deleted event quote');
-   assert.match(await channel.evaluate("document.querySelector('[data-id=\"16\"] .oc-reply-to').textContent"),/Removed item/,'an open embed withdraws the deleted numeric quote');
+   assert.match(await channel.evaluate("document.querySelector('[data-id=\"14\"] .oc-reply-to').textContent"),/The original was removed/,'an open embed withdraws the deleted event quote');
+   assert.match(await channel.evaluate("document.querySelector('[data-id=\"16\"] .oc-reply-to').textContent"),/The original was removed/,'an open embed withdraws the deleted numeric quote');
    assert.match(await channel.evaluate("document.querySelector('[data-id=\"17\"] .oc-reply-to').textContent"),/Older fictional words/,'unrelated unloaded parent is unchanged');
    // A missed delete while disconnected: the reply body/edit time did not change; refresh its independently hydrated quote.
    await channel.evaluate("window.replyFixture={type:'chat',id:18,message_type:'chat',message:'A retained reply',username:'Fixture author',user_id:2,channel_user_id:2,timestamp:'2026-12-26T22:00:00Z',reply_to:{ref:{kind:'event',id:'chat:12'},title:'A fictional recording <literal>',url:'https://openvibe.video/v/12'}};window.receive(window.replyFixture);window.oldReplyRow=document.querySelector('[data-id=\"18\"]');window.historyRows=window.historyRows.filter(m=>![11,12,13].includes(m.id)).concat({...window.replyFixture,reply_to:{ref:{kind:'event',id:'chat:12'},title:'Removed item'}});window.sock.close()");
    await h.eventually(async()=>assert.equal(await channel.evaluate("!!document.querySelector('[data-id=\"12\"]')"),false),{timeout:8000});
    assert.equal(await channel.evaluate("window.oldReplyRow===document.querySelector('[data-id=\"18\"]')"),true,'same unedited reply node reused');
-   assert.match(await channel.evaluate("document.querySelector('[data-id=\"18\"] .oc-reply-to').textContent"),/Removed item/,'reused reply refreshes its quote after reconnect');
+   assert.match(await channel.evaluate("document.querySelector('[data-id=\"18\"] .oc-reply-to').textContent"),/The original was removed/,'reused reply refreshes its quote after reconnect');
    assert.equal(await channel.evaluate("document.querySelector('[data-id=\"18\"]').dataset.replyUrl||''"),'','reconnect old URL removed');
    assert.match(await channel.evaluate("document.querySelector('[data-id=\"18\"] .oc-text').textContent"),/A retained reply/);
   }finally{await channel.close();}

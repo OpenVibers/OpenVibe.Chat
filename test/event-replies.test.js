@@ -11,7 +11,6 @@ const wire=JSON.parse(wireBytes);
     try {
         const user = h.addUser('eventreader', { subject: ids.newId('user') });
         const author = h.addUser('eventauthor');
-        const admin = h.addUser('replyadmin', { role: 'admin' });
         const channel = h.addChannel(author.id);
         const stream = h.addStream(author.id, channel);
         await h.ctx.sync();
@@ -43,27 +42,30 @@ const wire=JSON.parse(wireBytes);
         const edited=await h.http('PATCH','/api/chat/messages/'+live.id,{token:user.token,body:{message:'Useful fixture reply edited'}});
         assert.equal(edited.status,200);assert.deepEqual(edited.body.message.reply_to,expected);
         const editFrame=await ws.next(m=>m.type==='chat_edited'&&Number(m.id)===Number(live.id));assert.deepEqual(editFrame.message.reply_to,expected);
-        // main's held lines (server/chat/held-lines.js) also hold a reply to a card: nobody else has it, its writer and an admin
-        // have it with its quote, and once an admin lets it through everybody has the quote too.
-        const slur = ['k', 'y', 'k', 'e'].join('') + ' fixture reply';   // built at run time, as global-held-lines.test.js does
-        const heldId = (await db.saveChatMessage({ user_id: user.id, username: 'eventreader', message: slur, message_type: 'chat', is_global: true, reply_ref: ref.stored(stored.reply_ref) })).lastInsertRowid;
+        // main's held lines (server/chat/held-lines.js, Anti-Slur Nudge since #1246) also hold a reply to a card in a streamer's
+        // room: nobody else has it, its writer and the streamer have it with its quote, and once the streamer lets it through
+        // everybody has the quote too.
+        await h.setChannelSettings(channel, { slur_filter_enabled: 1 });
+        const slur = 'the ' + ['w', 'e', 't', 'b', 'a', 'c', 'k'].join('') + 's fixture reply';   // built at run time, as global-held-lines.test.js does
+        const heldId = (await db.saveChatMessage({ stream_id: stream, channel_user_id: author.id, user_id: user.id, username: 'eventreader', message: slur, message_type: 'chat', reply_ref: ref.stored(stored.reply_ref) })).lastInsertRowid;
         const heldRow = await db.get('SELECT held, is_deleted FROM chat_messages WHERE id = ?', [heldId]);
         assert.deepEqual([heldRow.held, Number(heldRow.is_deleted)], ['word', 1], 'held as main holds any such line');
         require('../server/chat/history-store').invalidate();
-        const rowIn = async (token) => (await h.http('GET', '/api/chat/global/history?limit=50', { token })).body.messages.find(m => Number(m.id) === Number(heldId));
+        const rowIn = async (token) => (await h.http('GET', `/api/chat/channel/${author.id}/history`, { token })).body.messages.find(m => Number(m.id) === Number(heldId));
         assert.equal(await rowIn(undefined), undefined, 'nobody else has the held reply');
         assert.deepEqual((await rowIn(user.token)).reply_to, expected, 'its writer has it with the quote');
-        const forAdmin = await rowIn(admin.token);
-        assert.deepEqual([forAdmin.held, forAdmin.reply_to], [{ why: 'word' }, expected], 'red for an admin, with the quote');
-        const other = await h.ws({ ip: '198.51.100.77' });
-        other.sendJson({ type: 'join' });
+        const forStreamer = await rowIn(author.token);
+        assert.deepEqual([forStreamer.held, forStreamer.reply_to], [{ why: 'word' }, expected], 'red for the streamer, with the quote');
+        const other = await h.ws({ ip: '198.51.100.77', stream });
+        other.sendJson({ type: 'join', streamId: stream });
         await other.next(m => m.type === 'auth');
-        const shown = await h.http('POST', '/api/chat/held/' + heldId, { token: admin.token, body: { do: 'show' } });
+        const shown = await h.http('POST', '/api/chat/held/' + heldId, { token: author.token, body: { do: 'show' } });
         assert.equal(shown.status, 200, shown.text);
         const released = await other.next(m => m.type === 'chat' && Number(m.id) === Number(heldId));
         other.close();
         assert.deepEqual(released.reply_to, expected, 'the let-through line goes out with its quote');
         assert.deepEqual((await rowIn(undefined)).reply_to, expected, 'and everybody\'s history has the quote');
+        await h.setChannelSettings(channel, { slur_filter_enabled: 0 });
         await h.sleep(3300);
         const missing = await post('Another fixture reply', { kind: 'event', id: 'chat:9999999999999', title: 'Unknown fixture', url: 'https://example.invalid' });
         assert.equal(missing.reply_to, undefined, 'unknown parent is a plain message');
@@ -86,6 +88,13 @@ const wire=JSON.parse(wireBytes);
         const oldHtml = require('../server/web/pages').globalMessage({ id: 12345, username: 'Fixture reader', timestamp: new Date().toISOString(), message_type: 'chat', message: 'Fixture reply', reply_ref: { ...expected.ref, title: expected.title, url: expected.url } });
         assert.match(oldHtml, /data-reply-title="Removed item"/);
         assert.ok(!oldHtml.includes(expected.title) && !oldHtml.includes(expected.url), 'SSR raw row is neutral too');
+        // A quest card (quest-notice.js) has no title of its own: a reply quotes it as its row's link says it, with its address.
+        const questCard = { id: 'f:quest:achievement:fixture', kind: 'quest', title: 'Finished 2 quests', actor: { name: 'Quest fixture' }, url: 'https://openvibe.quest/achievements/fixture',
+            achievements: [{ id: 'qcp_1', kind: 'quest', title: 'Go live', url: 'https://openvibe.quest/quests/go-live', rewards: [] }, { id: 'qcp_2', kind: 'quest', title: 'Say hi', url: 'https://openvibe.quest/quests/say-hi', rewards: [] }] };
+        const quest = (await db.saveChatMessage({ username: 'OpenVibe.Quest', message: 'Quest fixture finished 2 quests', message_type: 'system', is_global: true, metadata: { kind: 'quest', card: questCard } })).lastInsertRowid;
+        assert.deepEqual(await ref.resolveChat({ kind: 'event', id: 'chat:' + quest, title: 'Made up' }), { kind: 'event', id: 'chat:' + quest, title: 'Quest fixture finished 2 quests', url: questCard.url }, 'a quest card can be answered');
+        const questRow = require('../server/web/pages').globalMessage({ id: quest, username: 'OpenVibe.Quest', timestamp: new Date().toISOString(), message_type: 'system', message: 'x', metadata: { kind: 'quest', card: questCard } });
+        assert.match(questRow, /data-event-ref="chat:\d+" data-event-title="Quest fixture finished 2 quests" data-event-url="https:\/\/openvibe\.quest\/achievements\/fixture"/, 'its row names the same words');
         for (const type of ['donation', 'clip', 'channel-sound', 'soundboard']) {
             const id = (await db.saveChatMessage({ stream_id: stream, channel_user_id: author.id, user_id: author.id, username: 'Fixture author',
                 message: 'Sample ' + type, message_type: type, metadata: { title: 'Sample ' + type } })).lastInsertRowid;
