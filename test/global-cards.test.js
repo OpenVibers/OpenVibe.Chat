@@ -22,7 +22,8 @@ const live = globalMessage({ ...base, message: '🔴 Alex is live. Share the str
     metadata: JSON.stringify({ kind: 'live_link', url: 'https://openvibe.live/@alex', thumb: 'https://openvibe.live/api/thumbnails/stream-3384-1.jpg' }) });
 // 12-16 (the owner: "broke/blank icons" beside the cards): the row has the kind's mark and says who it is from, like a
 // person's first line; and the live picture is the stream's first frame (the live frame named in the line is long gone).
-assert.match(live, /<li class="oc-msg oc-ev-row oc-ev-row--live" data-id="1"><span class="oc-ev-mark" aria-hidden="true"><svg/);
+// 12-26 (reply to anything): the row names itself as an event a reply may answer, by its id, title and address.
+assert.match(live, /<li class="oc-msg oc-ev-row oc-ev-row--live" data-id="1" data-event-ref="chat:1" data-event-title="Alex is live" data-event-url="https:\/\/openvibe\.live\/@alex"><span class="oc-ev-mark" aria-hidden="true"><svg/);
 assert.match(live, /<span class="oc-ev-from">OpenVibe<span class="oc-ev-dot">\.<\/span><span class="oc-ev-tld">Live<\/span><\/span> <time class="oc-time"/);
 assert.match(live, /<a class="oc-ev oc-ev--live" href="https:\/\/openvibe\.live\/@alex" target="_blank" rel="noopener"><span class="oc-ev-pic"><img src="https:\/\/openvibe\.live\/api\/thumbnails\/first-3384\.jpg"/);
 assert.ok(live.includes('<span class="oc-ev-live">LIVE</span>') && live.includes('Alex is live') && live.includes('<span class="oc-ev-sub">yo</span>') && live.includes('>Watch<'));

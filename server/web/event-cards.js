@@ -34,10 +34,12 @@ const liveThumb = (u) => { const own = ownUrl(u); if (!own) return null; const m
 const RUNDOWN_RE = /^📰\s*([^:]{1,60}):\s*[“"](.{1,200})[”"]\s*at\s*(https:\/\/\S+)\s*$/u;
 
 /** What a Global line is, as a card's data, or null for a plain line. */
+const questTitle = (card) => `${card.actor?.name || 'A member'} ${String(card.title || 'finished a quest').toLowerCase()}`.replace(/\s+/g, ' ').trim().slice(0, 160);
 function eventOf(m) {
     if (!m || (m.message_type || 'chat') !== 'system') return null;
     const meta = metaOf(m) || {};
-    if (meta.kind === 'quest' && meta.card?.achievements?.length) return { kind: 'quest', card: meta.card };
+    // A quest card's own words are drawn by Shared; a reply quotes it as its row's link says it ("Ann finished 2 quests").
+    if (meta.kind === 'quest' && meta.card?.achievements?.length) return { kind: 'quest', card: meta.card, title: questTitle(meta.card), url: httpsUrl(meta.card.url) };
     if (meta.kind === 'live_link' && httpsUrl(meta.url)) {
         const name = streamerOf(m, meta, LIVE_NAME_RE);
         const sub = String(meta.title || m.source_stream_title || '').slice(0, 160);
@@ -90,7 +92,7 @@ function cardHtml(ev) {
 
 /** A Global row for a card: the kind's mark, who it is from and when (time: { iso, text }), then the card. */
 function rowHtml(ev, id, time) {
-    return `<li class="oc-msg oc-ev-row oc-ev-row--${ev.kind}" data-id="${Number(id) || 0}"><span class="oc-ev-mark" aria-hidden="true">${ICON[ev.kind]}</span>${fromHtml(ev.kind)} <time class="oc-time" datetime="${esc(time.iso)}">${esc(time.text)}</time> ${cardHtml(ev)}</li>`;
+    return `<li class="oc-msg oc-ev-row oc-ev-row--${ev.kind}" data-id="${Number(id) || 0}" data-event-ref="chat:${Number(id) || 0}" data-event-title="${esc(ev.title)}" data-event-url="${esc(ev.url)}"><span class="oc-ev-mark" aria-hidden="true">${ICON[ev.kind]}</span>${fromHtml(ev.kind)} <time class="oc-time" datetime="${esc(time.iso)}">${esc(time.text)}</time> ${cardHtml(ev)}</li>`;
 }
 
 module.exports = { eventOf, cardHtml, rowHtml, ICON, KICKER, FROM };

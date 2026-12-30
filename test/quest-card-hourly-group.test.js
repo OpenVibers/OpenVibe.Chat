@@ -422,16 +422,15 @@ t('shared-before-4.550: a live quest card keeps its link and throws nothing when
     const drawn = run({ enhanceAchievements(s) { scope = s; } });
     assert.strictEqual(scope, drawn.row, 'Shared 4.550.0 draws the card in its row');
 });
-// The runner refuses two migrations with one number and a file numbered below an applied one. Chat #1172 adds
-// 0152_reply_ref.sql and lands before this change (which waits for Contracts, Shared, Community and Network).
-t('the quest announcement migration is numbered after #1172\'s 0152 and shares no number', async () => {
+// The runner refuses duplicate numbers and a file numbered below an applied one. Quest 0153 is applied, and
+// main had applied up to 0165 when the reply reference landed: its migration takes the next free number, 0166.
+t('reply reference migration is numbered above every migration main had applied, without duplicate numbers', async () => {
     const fs = require('fs'), path = require('path');
     const files = fs.readdirSync(path.join(__dirname, '..', 'migrations')).filter((f) => /^\d{4}_.*\.sql$/.test(f));
-    const mine = files.filter((f) => f.endsWith('_quest_announcement.sql'));
-    assert.strictEqual(mine.length, 1);
-    assert.ok(Number(mine[0].slice(0, 4)) > 152, `${mine[0]} is numbered after 0152_reply_ref.sql`);
-    const combined = files.includes('0152_reply_ref.sql') ? files : files.concat('0152_reply_ref.sql');
-    const numbers = combined.map((f) => f.slice(0, 4));
-    assert.deepStrictEqual(numbers.filter((n, i) => numbers.indexOf(n) !== i), [], 'no two migrations share a number beside #1172');
+    assert.deepStrictEqual(files.filter(f => f.endsWith('_quest_announcement.sql')), ['0153_quest_announcement.sql']);
+    assert.deepStrictEqual(files.filter(f => f.endsWith('_reply_ref.sql')), ['0166_reply_ref.sql']);
+    assert.ok(files.includes('0165_media_attachment_deletes.sql'), 'main\'s highest at the merge sits below the reply reference');
+    const numbers = files.map((f) => f.slice(0, 4));
+    assert.deepStrictEqual(numbers.filter((n, i) => numbers.indexOf(n) !== i), [], 'no two migrations share a number');
 });
 t.run(async () => { if (h) await h.close(); });

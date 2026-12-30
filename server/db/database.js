@@ -215,12 +215,13 @@ async function _announceCreated({ id, stream_id, channel_user_id, message_type, 
         },
     });
 }
-async function saveChatMessage({ stream_id, channel_user_id, user_id, anon_id, username, message, message_type, is_global, is_filtered, filtered, reply_to_id, source_platform, auto_delete_at, metadata, card, first_chat_key, mentions, globalFiles, channelSendId, held }) {
+async function saveChatMessage({ stream_id, channel_user_id, user_id, anon_id, username, message, message_type, is_global, is_filtered, filtered, reply_to_id, reply_ref, source_platform, auto_delete_at, metadata, card, first_chat_key, mentions, globalFiles, channelSendId, held }) {
     // channel_user_id = the broadcaster's user id — set for all channel/stream
     // messages so a streamer's chat history survives across sessions AND offline
     // periods (independent of the live-session stream row's lifetime).
     let chanUid = channel_user_id || null;
     if (!chanUid && stream_id) { try { chanUid = (await _ctx().getStreamById(stream_id))?.user_id || null; } catch { /* ignore */ } }
+    const replyIdentity = require('../chat/reply-ref').stored(reply_ref);
     const metaStr = metadata == null ? null : (typeof metadata === 'string' ? metadata : JSON.stringify(metadata));
     // The link card resolved when the message was sent (server/chat/link-cards.js), as JSON text.
     const cardStr = card == null ? null : (typeof card === 'string' ? card : JSON.stringify(card));
@@ -262,9 +263,9 @@ async function saveChatMessage({ stream_id, channel_user_id, user_id, anon_id, u
     }
     async function _saveChatRow() { return await transaction(async () => {
         const res = await run(
-            `INSERT INTO chat_messages (stream_id, channel_user_id, user_id, anon_id, username, message, message_type, is_global, is_filtered, reply_to_id, source_platform, auto_delete_at, metadata, subject_id, card, mentions, held, is_deleted)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb, ?, ?)`,
-            [stream_id, chanUid, user_id || null, anon_id || null, username, message, message_type || 'chat', is_global ? 1 : 0, filteredFlag, reply_to_id || null, source_platform || null, expiresAt, metaStr, subject, cardStr, mentions?.length ? JSON.stringify(mentions) : null, hide ? back.why : null, hide ? 1 : 0]
+            `INSERT INTO chat_messages (stream_id, channel_user_id, user_id, anon_id, username, message, message_type, is_global, is_filtered, reply_to_id, reply_ref, source_platform, auto_delete_at, metadata, subject_id, card, mentions, held, is_deleted)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb, ?, ?, ?, ?, ?, ?::jsonb, ?, ?)`,
+            [stream_id, chanUid, user_id || null, anon_id || null, username, message, message_type || 'chat', is_global ? 1 : 0, filteredFlag, reply_to_id || null, replyIdentity ? JSON.stringify(replyIdentity) : null, source_platform || null, expiresAt, metaStr, subject, cardStr, mentions?.length ? JSON.stringify(mentions) : null, hide ? back.why : null, hide ? 1 : 0]
         );
         if (channelSendId) {
             // A losing simultaneous retry rolls its message back with the receipt; the original
@@ -528,7 +529,7 @@ async function _softDeleteIds(ids, deletedBy) {
 // auto_delete_at and the deletion itself. Everything that says who said what is cleared, and the line's Global
 // files (global_message_attachments) go with it: their rows here, and the files in Media (owed, then asked).
 const RETIRED_SCRUB = "message = '', username = NULL, user_id = NULL, anon_id = NULL, subject_id = NULL, metadata = NULL, "
-    + "card = NULL, mentions = NULL, edit_history = '[]'::jsonb, edited_at = NULL, reply_to_id = NULL, source_platform = NULL, deleted_by = NULL";
+    + "card = NULL, mentions = NULL, edit_history = '[]'::jsonb, edited_at = NULL, reply_to_id = NULL, reply_ref = NULL, source_platform = NULL, deleted_by = NULL";
 
 async function deleteExpiredChatMessages(limit = 500) {
     const rows = await all(

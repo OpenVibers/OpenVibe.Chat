@@ -107,11 +107,32 @@ const measure = '(' + function (roomMessage) {
             timeColor: time ? getComputedStyle(time).color : null,
             gradient: getComputedStyle(a, '::after').backgroundImage, href: a.getAttribute('href'), rel: a.rel, target: a.target };
     });
-    const previews = [...document.querySelectorAll('.ovlc[data-kind="live"]')].map((a) => ({
-        live: !!a.querySelector('.ovlc-live'), card: box(a), pic: box(a.querySelector('img')),
-        title: box(a.querySelector('.ovlc-title')), gradient: getComputedStyle(a, '::after').backgroundImage,
-        watch: getComputedStyle(a, '::before').content, href: a.querySelector('a').href, rel: a.querySelector('a').rel,
-    }));
+    const previewFacts = (a) => {
+        const button = a.querySelector('.oc-card-reply'), label = button?.querySelector('.oc-card-reply-label'), icon = button?.querySelector('svg');
+        const geometry = () => ({ card: box(a), pic: box(a.querySelector('img')), title: box(a.querySelector('.ovlc-title')) });
+        const before = geometry(), reply = box(button);
+        const replyLabel = !!button && (label ? !!label.getClientRects().length : !!button.textContent.trim());
+        const replyIcon = !!icon?.getClientRects().length;
+        let noShift = true;
+        if (button) {
+            const previous = button.style.display;
+            button.style.display = 'none';
+            noShift = JSON.stringify(before) === JSON.stringify(geometry());
+            button.style.display = previous;
+        }
+        return { live: !!a.querySelector('.ovlc-live'), ...before, reply, replyLabel, replyIcon, noShift,
+            replyName: button?.getAttribute('aria-label'), gradient: getComputedStyle(a, '::after').backgroundImage,
+            watch: getComputedStyle(a, '::before').content, href: a.querySelector('a').href, rel: a.querySelector('a').rel };
+    };
+    const previews = [...document.querySelectorAll('.ovlc[data-kind="live"]')].map(previewFacts);
+    // A container breakpoint, not a phone breakpoint. Resize the actual rendered preview in the same wide frame.
+    const samplePreview = innerWidth === 1280 && document.querySelector('.ovlc[data-kind="live"]:has(.ovlc-live) > .oc-card-reply')?.parentElement;
+    const previewWidths = [];
+    if (samplePreview) {
+        const maxWidth = samplePreview.style.maxWidth;
+        for (const pixels of [299, 300]) { samplePreview.style.maxWidth = pixels + 'px'; previewWidths.push(previewFacts(samplePreview)); }
+        samplePreview.style.maxWidth = maxWidth;
+    }
     const here = head?.querySelector('#oc-here'), label = here?.querySelector('.oc-here-n'), title = head?.querySelector('h1');
     const identity = head?.querySelector('.oc-global-identity');
     const range = document.createRange();
@@ -141,7 +162,7 @@ const measure = '(' + function (roomMessage) {
         glyphSizes: sizes(head, '.oc-icon-btn > svg').map(r => [r.width, r.height]),
         pile, label: label.textContent, labelWidth: box(label).width, a11y: here.getAttribute('aria-label'),
         ownFallback: box(here.querySelector('.oc-global-self')), palette: getComputedStyle(document.documentElement).getPropertyValue('--bg-secondary').trim(),
-        cards: picCards, previews, fonts, eventGlyphs: sizes(feed, ':is(.oc-ev-ico,.oc-ev-mark) > svg'), roomLinks: room ? sizes(room, 'a.oc-global-room-link') : [],
+        cards: picCards, previews, previewWidths, fonts, eventGlyphs: sizes(feed, ':is(.oc-ev-ico,.oc-ev-mark) > svg'), roomLinks: room ? sizes(room, 'a.oc-global-room-link') : [],
         roomToggle: room ? sizes(room, '.oc-global-room-toggle') : [],
         filters: sizes(document, '.oc-global-filters button'), composer: sizes(composer, '.ovt-c-tools > button,.ovt-send,.oc-send'),
         placeholder: getComputedStyle(input, '::placeholder').color, muted,
@@ -444,16 +465,30 @@ const pileOrder = (f) => f.pile.map(face => face.state || (face.guest ? 'guest' 
             assert.deepEqual([href, rel, target], ['https://openvibe.live/@alex', 'noopener', '_blank'], key + ' one safe link');
         }
         assert.equal(f.previews.length, 3, key + ' two live Shared previews plus an offline channel');
+        assert.ok(f.previews.some(item => item.live && item.reply), key + ' a live address card offers Reply');
+        const assertReply = item => {
+            assert.ok(hit(item.reply) && item.reply.x >= item.card.x && item.reply.right <= item.card.right && item.reply.y >= item.card.y && item.reply.bottom <= item.title.y, key + ' Reply fits above the caption without shifting it: ' + JSON.stringify(item));
+            const compact = item.card.width < 300;
+            assert.equal(item.replyLabel, !compact, key + ' live preview Reply text only at 300px or wider: ' + JSON.stringify(item));
+            assert.equal(item.replyIcon, compact, key + ' narrow live preview has only the Reply icon');
+            assert.equal(item.replyName, 'Reply to card', key + ' accessible Reply name at both sizes');
+            assert.ok(item.noShift, key + ' the picture and caption do not move when Reply is hidden');
+        };
         for (const item of f.previews) {
             assert.equal(item.href, 'https://openvibe.live/@alex', key + ' keeps the Shared preview href');
             assert.ok(item.rel.includes('noopener'), key + ' keeps the Shared link safety');
             if (item.live) {
                 assert.ok(item.pic.width >= item.card.width - 3 && item.title.bottom > item.card.y + item.card.height * .66, key + ' live previews fill the card behind their caption');
+                if (item.reply) assertReply(item);
                 assert.match(item.gradient, /linear-gradient/, key + ' shared preview captions sit on a gradient');
                 assert.match(item.watch, /Watch/, key + ' shows Watch without introducing another link');
             } else {
                 assert.ok(item.pic.width < item.card.width - 10, key + ' an offline channel keeps the regular preview');
             }
+        }
+        if (approx === 1280) {
+            assert.deepEqual(f.previewWidths.map(item => item.card.width), [299, 300], key + ' exact card-width boundary');
+            f.previewWidths.forEach(assertReply);
         }
         console.log('global-toolbar-chrome: ' + key + ', title ' + f.titleText.width.toFixed(2) + 'px, dot x '
             + f.dot.x.toFixed(2) + ', who ' + f.hereWidth.toFixed(2) + 'px'

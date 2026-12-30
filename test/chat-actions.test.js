@@ -1,6 +1,6 @@
 'use strict';
 /**
- * A message's actions are one cluster at its corner (openvibe.design rule 138): edit and delete on your own rows,
+ * A message's actions are one cluster at its corner (openvibe.design rule 138): reply and copy on every row, edit and delete on your own rows,
  * edit in the room's shared composer, "edited" after the words, and no Edit pill, window.prompt or window.alert.
  * A real Chrome at 390 px; skipped without Chrome.
  */
@@ -63,8 +63,9 @@ assert.ok(chatJs.includes('oc-edits-sheet') && !/window\.alert\s*\(/.test(chatJs
         assert.ok(await until(`document.querySelectorAll('#oc-feed [data-id]').length >= 2`), 'the room rows are there');
         assert.ok(await until(`!!document.querySelector('#oc-feed [data-id="${mineId}"] .ovm-act-edit')`), 'my row has the edit action');
         const shape = await page.evaluate(`(() => { const mine = document.querySelector('#oc-feed [data-id="${mineId}"]'), other = [...document.querySelectorAll('#oc-feed [data-id]')].find((x) => x.dataset.id !== '${mineId}'); return { mine: [...mine.querySelectorAll('.ovm-act')].map((b) => b.dataset.action), other: other ? [...other.querySelectorAll('.ovm-act')].map((b) => b.dataset.action) : null, pill: !!document.querySelector('.oc-edit, .ovk-btn.oc-edit') }; })()`);
-        assert.deepStrictEqual(shape.mine, ['edit', 'delete'], 'my own row: edit and delete in one cluster');
-        assert.deepStrictEqual(shape.other, [], 'another person\'s row has no edit');
+        // 12-26 (reply to anything): a room's rows have Global's cluster, Reply and Copy on every row, Edit and Delete on mine.
+        assert.deepStrictEqual(shape.mine, ['reply', 'edit', 'copy', 'delete'], 'my own row: reply, edit, copy and delete in one cluster');
+        assert.deepStrictEqual(shape.other, ['reply', 'copy'], 'another person\'s row has no edit and no delete');
         assert.strictEqual(shape.pill, false, 'no Edit pill');
         // A tap on a phone shows the cluster (rule 138: hover on a computer, a tap on a phone).
         await page.evaluate(`document.querySelector('#oc-feed [data-id="${mineId}"] .oc-text').click()`);

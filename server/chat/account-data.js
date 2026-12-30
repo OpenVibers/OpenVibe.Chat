@@ -136,6 +136,30 @@ const EXPORTS = [
     ['ticket_messages.json', `SELECT c.ticket_id, c.service, m.author_kind, m.body, m.created_at FROM ticket_messages m JOIN ticket_conversations c ON c.id = m.conversation_id WHERE m.author = ANY(@authors) ORDER BY m.id DESC LIMIT ${LIMIT}`],
 ];
 
+// Own historical room messages remain exportable after leaving a room, but another person's
+// current quoted card is not part of that entitlement. Recheck read access without joining.
+async function hydrateRoomExport(rows, subject, ids) {
+    const ref = require('./reply-ref'), rooms = require('../rooms/rooms');
+    const readable = new Map(), allowed = [];
+    for (const row of rows) {
+        if (!ref.stored(row.reply_ref)) { ref.project(row); continue; }
+        const key = JSON.stringify([row.room_id, row.user_id]);
+        if (!readable.has(key)) readable.set(key, (async () => {
+            if (!ids.some(id => String(id) === String(row.user_id))) return false;
+            try {
+                const viewer = await db.get('SELECT id, role, is_owner, is_banned, subject_id FROM ctx_users WHERE id = ? AND subject_id = ?', [row.user_id, subject]);
+                const room = await db.get('SELECT * FROM rooms WHERE id = ? AND archived_at IS NULL', [row.room_id]);
+                // The staff workspace automatically enrolls a staff visitor. An export must not enroll anyone.
+                return !!viewer && !!room && !rooms.isStaffRoom(room) && (await rooms.access(room, viewer)).read;
+            } catch { return false; }
+        })());
+        if (await readable.get(key)) allowed.push(row);
+        else ref.project(row);
+    }
+    await ref.hydrateRows(allowed);
+    return rows;
+}
+
 async function exportPart(d, subject) {
     const ids = await liveIds(d, [subject]);
     const persons = [...new Set([`u:${subject}`, ...ids.map((id) => `u:${id}`)])];
@@ -143,14 +167,15 @@ async function exportPart(d, subject) {
     for (const [name, text] of EXPORTS) {
         let rows = await d.prepare(text).all({ s: [subject], ids, persons, authors: [`user:${subject}`] });
         if (name === 'chat_messages.json') {
-            rows = rows.map((row) => {
-                const out = db.chatMessageRow(row);
+            rows = await require('./reply-ref').hydrateRows(rows.map(db.chatMessageRow));
+            rows = rows.map((out) => {
                 if (!Object.prototype.hasOwnProperty.call(out, 'metadata')) return out;
                 const clean = publicMetadataString(out.metadata);
                 if (clean === null) { delete out.metadata; return out; }
                 return { ...out, metadata: clean };
             });
         }
+        if (name === 'room_messages.json') rows = await hydrateRoomExport(rows, subject, ids);
         if (name === 'moderation_on_you.json') rows = rows.map(({ actor_user_id, actor_subject_id, ...r }) => db.moderationRow(r));   // who acted is staff's, not theirs
         if (!rows.length) continue;
         if (rows.length > ROW_LIMIT) truncated.push(name);

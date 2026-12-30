@@ -770,6 +770,7 @@ class ChatServer {
                 const streamSettings = await this._getChannelChatSettings(client.streamId);
                 this.sendTo(ws, {
                     type: 'auth',
+                    reply_ref_supported: true,
                     authenticated: !!client.user,
                     newcomer: this._isNewcomer(client),
                     username: displayName,
@@ -846,7 +847,7 @@ class ChatServer {
                 // answers by ref; a page keeping sends for it would list every stored one as not confirmed.
                 // counted: whether the room's page still reports its opens to Media (rooms.viewsCounted); a page that
                 // comes back to a room or server made private while it was away stops its view markers.
-                this.sendTo(ws, { type: 'room_joined', room: room.slug, kind: a.kind, role: a.role, subject: client.user?.subject_id || null, can: { post: a.post, moderate: a.moderate, manage: a.manage, join: a.join, talk: a.talk }, answers_by_ref: true, counted: await rooms.viewsCounted(room) });
+                this.sendTo(ws, { type: 'room_joined', room: room.slug, kind: a.kind, role: a.role, subject: client.user?.subject_id || null, can: { post: a.post, moderate: a.moderate, manage: a.manage, join: a.join, talk: a.talk }, answers_by_ref: true, reply_ref_supported: true, counted: await rooms.viewsCounted(room) });
                 // An ended party has no timeline or remote to follow: a page that (re)joins one, such as a tab left
                 // open whose socket came back after End, is told so and stops offering controls.
                 const endedAt = room.kind === 'party' ? await this._partyEndedAt(room.id) : null;
@@ -1019,6 +1020,7 @@ class ChatServer {
                     message = await rooms.post(room, client.user, command.handled ? command.text : msg.message, {
                         // The files Media stored for the sender (the room's box): at most four, each one theirs.
                         attachments: require('../rooms/attachments').namedAttachments(msg.attachments),
+                        reply_to_id: msg.reply_to_id, reply_ref: msg.reply_ref,
                     });
                 } catch (err) {
                     if (err && err.stored) {
@@ -1397,14 +1399,17 @@ class ChatServer {
         const voiceChannelId = (typeof msg.voiceChannelId === 'string' && msg.voiceChannelId) ? msg.voiceChannelId : null;
 
         // Reply-to support — client sends reply_to_id, we look up the parent message
-        const replyToId = msg.reply_to_id ? parseInt(msg.reply_to_id) : null;
-        let replyTo = null;
+        const replyToId = !msg.reply_ref && msg.reply_to_id ? parseInt(msg.reply_to_id) : null;
+        const replyRef = msg.reply_ref ? await require('./reply-ref').resolveChat(msg.reply_ref, { streamId: client.streamId, channelUserId: client.channelUserId }) : null;
+        let replyTo = null, foreignParent = false;
         if (replyToId) {
             try {
                 // A line said in Global quotes only what Global shows (history-store shownInGlobal), as the REST send does.
                 const inGlobal = !client.streamId && !client.channelUserId;
                 const parent = inGlobal ? await require('./history-store').shownInGlobal(replyToId) : await db.getChatMessageById(replyToId);
-                const parentStillVisible = parent && !parent.is_deleted && (await require('./relay-visibility').filter([parent])).length
+                // A channel or stream line quotes only a line of its own room: never another channel's words by their id.
+                if (parent && !require('./reply-ref').sameChatRoom(parent, { channel_user_id: client.channelUserId, stream_id: client.streamId })) foreignParent = true;
+                const parentStillVisible = parent && !foreignParent && !parent.is_deleted && (await require('./relay-visibility').filter([parent])).length
                     && !require('./expiry').expired(parent.auto_delete_at);
                 if (parentStillVisible) {
                     replyTo = {
@@ -1519,7 +1524,8 @@ class ChatServer {
                 message_type: 'chat',
                 is_global: !client.streamId && !client.channelUserId,
                 // In Global, kept only for a line it quotes: Global's history hydrates replies from this id.
-                reply_to_id: (client.streamId || client.channelUserId || replyTo) ? replyToId : null,
+                reply_to_id: (client.streamId || client.channelUserId || replyTo) && !foreignParent ? replyToId : null,
+                reply_ref: replyRef,
                 auto_delete_at: autoDeleteAt,
                 metadata: chatMsg.vip_badge ? { vip_badge: chatMsg.vip_badge } : undefined,
                 mentions: chatMsg.mentions,
@@ -1562,6 +1568,10 @@ class ChatServer {
 
         // Attach reply context to broadcast
         if (replyTo) chatMsg.reply_to = replyTo;
+        else if (replyRef) {
+            const [quoted] = await require('./reply-ref').hydrateRows([{ reply_ref: replyRef, stream_id: client.streamId, channel_user_id: client.channelUserId }]);
+            chatMsg.reply_to = quoted.reply_to;
+        }
 
         // Activity (server/chat/activity.js): the person this answers, and anyone @named. A chat line is never
         // held up by its activity; every write there is best effort.
@@ -3605,6 +3615,14 @@ class ChatServer {
      */
     async _sendGlobal(data, frame, opts = {}) {
         const held = await this._heldFrame(data, opts.room || null, opts);
+        if (frame.reply_to?.ref) {
+            const [quoted] = await require('./reply-ref').hydrateRows([{ reply_to: frame.reply_to }], { global: true });
+            frame = { ...frame, reply_to: quoted.reply_to };
+        }
+        if (frame.message?.reply_to?.ref) {
+            const [quoted] = await require('./reply-ref').hydrateRows([{ reply_to: frame.message.reply_to }], { global: true });
+            frame = { ...frame, message: { ...frame.message, reply_to: quoted.reply_to } };
+        }
         const msg = publicFrameJson(frame);
         const red = held ? JSON.stringify({ ...JSON.parse(msg), held: { why: held.why } }) : null;
         const blockers = await this._blockersOf(data);
