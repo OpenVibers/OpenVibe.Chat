@@ -106,6 +106,11 @@ assert.strictEqual(hard.checked(null), null);
 assert.strictEqual(hard.cleanText('They speedrun on Fridays. Someone said they were not safe. v2.0 ships soon.'), 'They speedrun on Fridays. v2.0 ships soon.');
 assert.strictEqual(hard.cleanText('Regulars:\n- a viewer wants to die\n- chess on Sundays'), 'Regulars:\n- chess on Sundays');
 assert.strictEqual(hard.cleanText('Nothing hard here.'), 'Nothing hard here.');
+// Also when a full stop or a new line stands between the halves; the rest of the memory stays where it can.
+assert.strictEqual(hard.cleanText('Chess on Sundays. Bought a rope. 988 is the number right? Likes soup.'), 'Chess on Sundays. Likes soup.');
+assert.strictEqual(hard.cleanText('Regulars:\n- someone is bleeding\n- they called an ambulance\n- chess on Sundays'), 'Regulars:\n- chess on Sundays');
+assert.strictEqual(hard.cleanText('I want to. Die after every loss.'), '');
+assert.strictEqual(hard.cleanText('They cut the rope in level 3. Chess on Sundays.'), 'They cut the rope in level 3. Chess on Sundays.');
 assert.strictEqual(hard.cleanText(null), '');
 
 console.log('hard-moments: checks passed');

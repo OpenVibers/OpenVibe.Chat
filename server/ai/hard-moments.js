@@ -142,11 +142,16 @@ function sentences(s) {
     if (start < s.length) out.push(s.slice(start));
     return out;
 }
-/** A memory or an overview without its sentences (or lines) that speak of it. */
+/**
+ * A memory or an overview without its sentences (or lines) that speak of it. What is left can still speak of it across a full stop
+ * ("Bought a rope. 988 is the number?"): then every sentence with a half of such a pair goes, and if that is not enough, all of it.
+ */
 function cleanText(prose) {
     const s = String(prose == null ? '' : prose);
     const parts = sentences(s);
-    const kept = parts.filter((p) => !speaksOf(p));
+    let kept = parts.filter((p) => !speaksOf(p));
+    if (speaksOf(kept.join(''))) kept = kept.filter((p) => !holds(p, LISTS.MEANS) && !holds(p, LISTS.DISTRESS));
+    if (speaksOf(kept.join(''))) return '';
     return kept.length === parts.length ? s : kept.join('').trim();
 }
 

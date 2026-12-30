@@ -472,7 +472,6 @@ async function _refreshUser(uid, maxId, out = {}) {
     let dayRows = await db.getChatMessagesForAi({ afterId: began.after, sinceTs: dayStart, userId: uid, order: 'asc', limit: MAX_BATCH_MESSAGES });
     let has24h = dayRows.length > 0;
     if (!dayRows.length) dayRows = await db.getChatMessagesForAi({ afterId: began.after, userId: uid, order: 'desc', limit: 80 });
-    dayRows = hard.leaveOut(dayRows);
     if (!dayRows.length) { out.nothing = true; await _markUserChecked(uid, maxId); return false; }
 
     // A personal profile is still AI training use: respect the same Network consent as the shared
@@ -488,6 +487,9 @@ async function _refreshUser(uid, maxId, out = {}) {
         if (answered) await _markUserChecked(uid, readUpTo);
         return false;
     }
+    // After the consent, so that a withdrawn one erases the profile also when every line here is left out.
+    dayRows = hard.leaveOut(dayRows);
+    if (!dayRows.length) { out.nothing = true; await _markUserChecked(uid, readUpTo); return false; }
 
     const uname = dayRows[dayRows.length - 1].username || `user#${uid}`;
     const priorMemory = hard.cleanText(prior ? (prior.memory_json || '') : '');

@@ -91,6 +91,23 @@ t('a channel summary and a person\'s profile read neither, and refuse an answer 
     assert.ok(!row || !WORDS.test(`${row.overview} ${row.memory_json} ${row.timeline_json}`), 'the refused profile was not saved');
 });
 
+t('a withdrawn consent erases the profile, also when every line of that person is left out', async () => {
+    const reed = h.addUser('stillreed', { subject: `usr_${'R'.repeat(26)}` });
+    h.consent.allowed.add(reed.subject_id);
+    await h.ctx.sync();
+    await msg({ user: reed, message: 'the soup came out great', global: false, timestamp: sqliteNow(-40 * 3600e3) });
+    answer = () => ({ overview_24h: 'Cooks.', overview_alltime: 'A cook.', memory: 'Cooks soup.', timeline: [] });
+    await chatAi._refreshUser(reed.id, await db.getMaxChatMessageId());
+    assert.ok(/Cooks|cook/.test((await db.getChatAiSummary('user', reed.id, 'rolling')).overview), 'there is a profile');
+    h.consent.allowed.delete(reed.subject_id);
+    require('../server/net/consent')._reset();   // the answer is remembered for a while
+    await msg({ user: reed, message: HARD, global: false, timestamp: sqliteNow(-60e3) });
+    calls = [];
+    await chatAi._refreshUser(reed.id, await db.getMaxChatMessageId());
+    assert.ok(!(await db.getChatAiSummary('user', reed.id, 'rolling')), 'the profile is gone');
+    assert.strictEqual(calls.length, 0, 'and the model was asked nothing');
+});
+
 t('a person\'s day notes leave it out too', async () => {
     calls = [];
     const yesterday = new Date(Date.now() - 86400000).toISOString().replace('T', ' ').slice(0, 19);
