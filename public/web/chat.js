@@ -124,7 +124,7 @@
         input.setAttribute('aria-activedescendant', next.id); next.scrollIntoView({ block: 'nearest' });
         return;
       }
-      // Taken here, not sent: the composer's own Enter-to-send listener (added after this one) never sees it.
+      // Taken here, not sent: Enter-to-send (composer.js enterSends, on the form) never sees it.
       if ((event.key === 'Enter' || event.key === 'Tab') && rows[at]) { event.preventDefault(); event.stopImmediatePropagation(); rows[at].click(); }
     });
   }
@@ -2996,9 +2996,7 @@
     document.addEventListener('visibilitychange', poll);
   }
 
-  if (input) input.addEventListener('keydown', function (e) {
-    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); if (form.requestSubmit) form.requestSubmit(); else form.submit(); }
-  });
+  // Enter sends: composer.js's enterSends, the one rule for every Chat box (the stream's chat too).
   // A server's channel list folds away on a phone: the channel's own header says where you are.
   var chans = document.querySelector ? document.querySelector('.oc-srv-channels') : null;
   if (chans && window.matchMedia && window.matchMedia('(max-width: 760px)').matches) chans.open = false;
