@@ -15,7 +15,7 @@ const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
 const b = require('openvibe-shared/browser-harness');
 const { boot, suite } = require('./helpers');
-const { needChrome, until, click, type, scheme, route } = require('./helpers/chrome-input');
+const { needChrome, until, click, type, scheme, route, warm } = require('./helpers/chrome-input');
 needChrome('vibe guest Chrome');
 const t = suite('vibe guest Chrome');
 const STUB = `window.__asks = []; window.OpenVibeGuestAsk = {
@@ -44,6 +44,8 @@ async function go(page, url) {
 t('boot', async () => {
     h = await boot({ env: { CHAT_WEB_URL: 'https://openvibe.chat' } });
     browser = await b.launch({ args: ['--no-proxy-server', '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1'] });
+    // The first request of a fresh process minifies each asset (seconds under load): paid here, not in a page's ceiling.
+    await warm(browser, [`${h.base}/vibe`, `${h.base}/vibe?models=a-model,b-model,c-model`], { width: 390, height: 844 });
 });
 t('a guest is answered in the thread; the limit says to sign in', async () => {
     const page = await open(390, { '*/shared/ov-guest-ask.js*': () => js(STUB) });

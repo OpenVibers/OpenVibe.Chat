@@ -9,7 +9,7 @@ const assert = require('node:assert/strict');
 const b = require('openvibe-shared/browser-harness');
 const { ids } = require('openvibe-contracts');
 const { boot, suite } = require('./helpers');
-const { needChrome, until, click, cookie } = require('./helpers/chrome-input');
+const { needChrome, until, click, cookie, warm } = require('./helpers/chrome-input');
 needChrome('vibe compare Chrome');
 const t = suite('vibe compare Chrome');
 let h, browser, user;
@@ -23,6 +23,8 @@ t('boot', async () => {
         { slug: 'maker/three', name: 'Three', family: 'Maker', kind: 'chat' }, { slug: 'maker/four', name: 'Four', family: 'Maker', kind: 'chat' },
         { slug: 'bge-small', name: 'bge-small-en-v1.5', family: 'Local', kind: 'embedding' },
     ] }));
+    // The first request of a fresh process minifies each asset (seconds under load): paid here, not in a page's ceiling.
+    await warm(browser, `${h.base}/vibe?models=maker/one`, { token: user.token, width: 390, height: 844 });
 });
 t('the shared sheet: chat models only, Compare caps at three, no sideways page', async () => {
     const page = await b.openPage(browser, await browser.newContext(), { width: 390, height: 844 });

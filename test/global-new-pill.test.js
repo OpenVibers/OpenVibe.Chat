@@ -8,7 +8,7 @@
 const assert = require('assert');
 const http = require('http');
 const b = require('openvibe-shared/browser-harness');
-const { needChrome, until, click, wheel, scheme, cookie, pageErrors, frames } = require('./helpers/chrome-input');
+const { needChrome, until, click, wheel, scheme, cookie, warm, pageErrors, frames } = require('./helpers/chrome-input');
 needChrome('global-new-pill');
 const { boot, suite } = require('./helpers');
 const t = suite('global-new-pill');
@@ -29,6 +29,8 @@ t('boot', async () => {
     await h.ctx.sync();
     for (let i = 0; i < 32; i++) assert.strictEqual((await say(viewer, `pill earlier ${RUN} ${i}`)).status, 200);
     browser = await b.launch();
+    // The first request of a fresh process minifies each asset (seconds under load): paid here, not in a page's ceiling.
+    await warm(browser, `${h.base}/`, { token: viewer.token });
 });
 
 t('a line while scrolled up keeps the place and shows N new; at the bottom no pill', async () => {

@@ -6,7 +6,7 @@
  */
 const assert = require('node:assert/strict');
 const b = require('openvibe-shared/browser-harness');
-const { needChrome, cookie } = require('./helpers/chrome-input');
+const { needChrome, cookie, warm } = require('./helpers/chrome-input');
 needChrome('dm head Chrome');
 const { ids } = require('openvibe-contracts');
 const { boot, suite } = require('./helpers');
@@ -24,6 +24,8 @@ t('boot', async () => {
     // This local header fixture does not need remote images, analytics or live connections: only this server resolves,
     // so their availability does not decide whether the layout assertion can run.
     browser = await b.launch({ args: ['--no-proxy-server', '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1'] });
+    // The first request of a fresh process minifies each asset (seconds under load): paid here, not in a page's ceiling.
+    await warm(browser, `${h.base}/messages/${conv.id}`, { token: me.token, width: 390, height: 844 });
 });
 
 t('the header is one compact, centred row', async () => {

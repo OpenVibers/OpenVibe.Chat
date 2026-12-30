@@ -23,7 +23,7 @@ assert.match(css, /\.oc-new-pill-row \{ position: sticky;/);
 assert.match(css, /\.oc-pcard-hide \{/);
 
 const b = require('openvibe-shared/browser-harness');
-const { needChrome, until, click, press, scheme, cookie, pageErrors } = require('./helpers/chrome-input');
+const { needChrome, until, click, press, scheme, cookie, warm, pageErrors } = require('./helpers/chrome-input');
 needChrome('global-relay-hidden (static checks passed)');
 const { boot, suite } = require('./helpers');
 const t = suite('global-relay-hidden');
@@ -58,6 +58,8 @@ t('boot', async () => {
     assert.strictEqual((await sender({ key: `relay-hidden:one:${RUN}`, stream_id: streamId, username: `[RS] ${NAME}`, message: `hidden line ${RUN}`, source_platform: 'rs', mirror: true })).status, 200);
     assert.strictEqual((await sender({ key: `relay-hidden:other:${RUN}`, stream_id: streamId, username: `[RS] other${process.pid}`, message: `visible line ${RUN}`, source_platform: 'rs', mirror: true })).status, 200);
     browser = await b.launch();
+    // The first request of a fresh process minifies each asset (seconds under load): paid here, not in a page's ceiling.
+    await warm(browser, `${h.base}/`, { token: viewer.token });
 });
 
 t('the relay card, hide, collapse, expand and Undo', async () => {

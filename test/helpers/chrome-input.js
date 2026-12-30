@@ -8,7 +8,7 @@
  * lists it ○), and with OV_REQUIRE_BROWSER=1 (or the browser lane's OV_REQUIRE_CHROME=1, which the runner applies only to
  * *-chrome files) a missing Chrome fails the test instead.
  */
-const { findChrome, eventually } = require('openvibe-shared/browser-harness');
+const { findChrome, eventually, openPage } = require('openvibe-shared/browser-harness');
 
 function needChrome(label) {
     if (process.env.OV_SKIP_BROWSER === '1') { console.log(`${label}: skipped (OV_SKIP_BROWSER=1)`); process.exit(0); }
@@ -119,7 +119,28 @@ async function route(page, patterns, handle) {
     await page.send('Fetch.enable', { patterns: patterns.map((urlPattern) => ({ urlPattern, requestStage: 'Request' })) });
 }
 
+/**
+ * Opens each of `urls` once, in a browser context of its own that is thrown away afterwards, before the checks open it.
+ * A fresh server process minifies each script and style on its first request and blocks its event loop while it does
+ * (seconds on a loaded runner), and the page asks for most of them only once it runs. Paid here, under `timeout`, that
+ * one-time cost cannot fall inside a check's own ceiling and turn it red with nothing wrong. `token` signs the page in
+ * as the check will (a signed-in page loads more). A page that has not loaded within `timeout` fails here, by name.
+ */
+async function warm(browser, urls, { token, width = 1280, height = 800, timeout = 40000 } = {}) {
+    for (const url of [].concat(urls)) {
+        const ctx = await browser.newContext();
+        try {
+            const page = await openPage(browser, ctx, { width, height });
+            if (token) await cookie(page, 'ov_token', token, new URL(url).origin);
+            await page.goto(url, { quietMs: 300, minMs: 0, maxMs: timeout });
+            await until(page, `document.readyState === 'complete'`, { timeout, label: `${new URL(url).pathname} loaded (warm-up)` });
+            await page.settle({ quietMs: 300, minMs: 0, maxMs: timeout });
+            await page.close();
+        } finally { await ctx.dispose(); }
+    }
+}
+
 /** The exceptions the page threw (the harness also records console and network errors). */
 const pageErrors = (page) => page.state.errors.filter((e) => e.source === 'exception').map((e) => e.text);
 
-module.exports = { needChrome, until, target, click, type, press, wheel, scheme, cookie, route, pageErrors, frames };
+module.exports = { needChrome, until, target, click, type, press, wheel, scheme, cookie, route, warm, pageErrors, frames };
