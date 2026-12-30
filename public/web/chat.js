@@ -3119,10 +3119,11 @@
       var x = el('button', 'oc-pcard-x'); x.type = 'button'; x.setAttribute('aria-label', 'Close'); x.addEventListener('click', close);
       head.append(av, id, x);
       card.appendChild(head);
-      var where = li && li.querySelector('.oc-where');
+      // The line names its place in one of two ways: the stream's chip, or "in Ann's room" (since 12-27).
+      var where = li && li.querySelector('.oc-where, .oc-global-room-link');
       if (where) {
         var w = el('p', 'oc-pcard-where');
-        w.appendChild(document.createTextNode('Said in '));
+        w.appendChild(document.createTextNode(where.classList.contains('oc-where') ? 'Said in ' : 'Said '));
         w.appendChild(where.cloneNode(true));
         card.appendChild(w);
       }
