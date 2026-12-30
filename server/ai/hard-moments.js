@@ -94,6 +94,16 @@ const holds = (text, phrases) => has(norm(text), phrases);
 
 /** The person says it of themselves in this one line. */
 const hardLine = (text) => { const n = norm(text); return has(n, LISTS.HARD) || (has(n, LISTS.MEANS) && has(n, LISTS.DISTRESS)); };
+/**
+ * A line as it arrives, with the same person's lines just before it (texts): the line is hard, or with one of them it makes
+ * leaveOut's pair ("buy a rope" now, "not ok" a few minutes later, either way round). Text only: a line with neither half stops here.
+ */
+function hardAmong(text, before = []) {
+    if (hardLine(text)) return true;
+    const n = norm(text), means = has(n, LISTS.MEANS), distress = has(n, LISTS.DISTRESS);
+    if (!means && !distress) return false;
+    return before.some((t) => { const o = norm(t); return (means && has(o, LISTS.DISTRESS)) || (distress && has(o, LISTS.MEANS)); });
+}
 /** The line or a note's text speaks of it (also of somebody else, also in an answer). */
 const speaksOf = (text) => hardLine(text) || holds(text, LISTS.MATTER);
 
@@ -155,4 +165,4 @@ function cleanText(prose) {
     return kept.length === parts.length ? s : kept.join('').trim();
 }
 
-module.exports = { hardLine, speaksOf, leaveOut, refuses, checked, cleanText, LISTS, WINDOW_MS };
+module.exports = { hardLine, hardAmong, speaksOf, leaveOut, refuses, checked, cleanText, LISTS, WINDOW_MS };

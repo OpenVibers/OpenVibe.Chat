@@ -189,6 +189,15 @@ before changing behaviour.** Browser JavaScript does not change; nginx routes th
     same is not saved (`server/ai/hard-moments.js`, a plain phrase list in several languages, word pairs for ordinary game
     words). The lines stay in the chat and the log; moderation is untouched. Notes written before:
     `node scripts/forget-hard-moments.js --since 2026-12-01` counts them (ids and scopes, no text), `--apply` takes them out.
+    The person whose room it is hears it at once (`server/chat/help-notice.js`): every line typed in a stream's or a
+    channel's chat goes past the same text check on arrival, whatever becomes of the line, with the pair rule over the same
+    person's last lines. A hit makes one private `help_notice` frame to the room's owner and the room's moderators in the
+    room, a critical moderation notification to them through the Network, and an entry on the owner's dashboard
+    (`GET /api/chat/channels/:channelId/moderation/help-notices`): who, the line, the two lines before it, the room, a link to
+    `/dashboard/moderation`, and help numbers to pass on (findahelpline.com, 988, 000 and 13 11 14, 112). One per person per
+    room in ten minutes; more lines raise its `more` count. The owner's integration token gets the frame only with the
+    `moderation_read` scope. Its writer gets nothing, nothing is decided or recorded by it, and the owner can switch it off
+    in the moderation settings (`help_notice_enabled`, on from the start; migration 0167).
 
 ## How it fits the network
 
