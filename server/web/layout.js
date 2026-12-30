@@ -20,6 +20,7 @@ const INSTALL_LINKS = [
 ].join('\n');
 const frame = require('openvibe-shared/frame');
 const lookBoot = require('openvibe-shared/look-boot');
+const { seasonSheet } = require('./theme-first-paint');
 // The look before first paint (the owner, 12-25: openvibe.party's pages flashed, and Chat's: the same page shell).
 // theme-loader.js loads deferred, so the head starts with one script that paints what the loader is about to paint:
 // - Shared's look-boot: the look this browser last painted here (ov_paint, which theme-loader.js writes after every
@@ -88,8 +89,13 @@ const LINK_IF_NEWER = "ls=localStorage;var m=/[?&]ov_look=([^&#]+)/.exec(locatio
     + "var id=T&&String(T.id||T.slug||''),same=!!id&&!T.custom&&!L.c&&id===String(L.t||''),ld=da>dl;"
     + "if(at>ta){if(!ld)loc={search:''};else if(!same){loc={search:''};ls={getItem:function(){return null}}}}"
     + "else if(at===ta){if(dl>da)loc={search:''}}else if(dl>da&&same)loc={search:''};" + PAINT_OF_LINK + "}";
+// Shared's new look-boot intentionally writes nothing for a plain saved paint (f:0) when the season sheet
+// is present. In that case the old ov_theme fallback must not paint default blue over today's season. Use the
+// same link/local selection above, including the mixed-date localStorage wrapper, not a rejected paint.
+const PLAIN_SEASON = seasonSheet() ? "try{if(document.querySelector('link[href*=\"theme-season.css\"]')){var P=loc===location&&L&&L.v===1?L.p:null;"
+    + "if(!P)P=JSON.parse(ls.getItem('ov_paint')||'null');if(P&&P.k&&P.f===0)return}}catch(e){}" : '';
 const LOOK_BOOT = `<script>(function(){var d=document.documentElement,n=d.style.length,loc=location,ls;try{${LINK_IF_NEWER}}catch(e){}`
-    + `(function(location,localStorage){${lookBoot.BOOT}})(loc,ls);if(d.style.length>n)return;${THEME_JS}})();</script>`;
+    + `(function(location,localStorage){${lookBoot.BOOT}})(loc,ls);if(d.style.length>n)return;${PLAIN_SEASON}${THEME_JS}})();</script>`;
 
 const SITE_NAME = 'OpenVibe.Chat';
 const NETWORK_URL = 'https://openvibe.network';
@@ -152,6 +158,7 @@ function navConfig(o, config, site = {}, siteLinks = null) {
     const counts = o.counts || {};
     return {
         service: site.service || 'chat',
+        user: o.actor?.kind === 'user' ? o.actor.user : null,
         apiBase: NETWORK_URL,
         links: (siteLinks || site.links || links(o)).map((l) => ({ label: l.label, href: l.href, ...(l.icon ? { icon: l.icon } : {}), ...(l.more ? { more: true } : {}), active: o.active === l.key })),
         history: { type: 'conversation', title: o.title || site.name || SITE_NAME, image_url: o.historyImage || null, private: !!o.private, mature: !!o.mature },
@@ -254,8 +261,14 @@ function contentSecurityPolicy(nonce, wsOrigin = 'wss://openvibe.chat', partyPro
  * 'compact', one quiet line, on pages people work in: a room, a channel, a conversation, a task, settings),
  * inlineStyles (CSS the page needs and the site's stylesheet cannot hold: the rule that shows the picked block of a
  * pick block is written for the page, because there is one per block), site ({ name, service, links }: a page served
- * on another of Chat's hosts, openvibe.party, in the same Frame under its own name), mainAttrs (attributes for the
- * <main>, e.g. openvibe.party's data-party="<slug>"), party (a watch party's page: Shared's player.css/player.js and
+ * on another of Chat's hosts, openvibe.party, in the same Frame under its own name), crumbs (the trail a public page below
+ * the home shows, `[{ name, url }]` with the last one without a url; the default is the site and the page's own title,
+ * and `false` shows none), mainAttrs (attributes for the
+ * <main>, e.g. openvibe.party's data-party="<slug>"), viewOpens (the public items the page shows, refs
+ * { service, kind, id, site }: the first is the <main>'s data-ov-view-open, any other a hidden marker inside it;
+ * openvibe-shared's ov-views.js opens each once, also after a move without a load, and stops it when the page is left,
+ * so no script of Chat's calls OpenVibeViews.open), viewOpensAfterJoin (the page's opens wait for its room socket's
+ * confirmed public join, below), party (a watch party's page: Shared's player.css/player.js and
  * ov-sync.js, then public/web/party.css and party.js, Opus's design), canonical: false (no canonical link or og:url:
  * a party's address carries its key, and a phone's Share would send the bare one).
  */
@@ -263,14 +276,33 @@ function renderPage(o) {
     const { config } = o;
     if (!o.robots) throw new TypeError('renderPage needs explicit robots');
     const site = o.site || {};
+    // viewOpensAfterJoin (a room's, a channel's or a forum's page, whose room or server can be made private while it is
+    // open): the markers wait as data-oc-view-wait, which ov-views.js does not read, and public/web/chat.js turns each
+    // into data-ov-view-open only while its room socket has confirmed a public join (room_joined counted: true), and back
+    // on a disconnect. A tab whose socket never joins, or is cut off, sends Media nothing it cannot vouch for.
+    const viewAttr = o.viewOpensAfterJoin ? 'data-oc-view-wait' : 'data-ov-view-open';
+    const views = (Array.isArray(o.viewOpens) ? o.viewOpens : []).filter((r) => r && r.service && r.kind && r.id != null)
+        .map((r) => `${viewAttr}="${esc(`${r.service}:${r.kind}:${r.id}`)}"${r.site ? ` data-ov-view-site="${esc(r.site)}"` : ''}`);
     const siteName = site.name || SITE_NAME;
     const siteService = site.service || 'chat';
     const siteLinks = site.links || links(o);
     // fullTitle: a page that names the site itself (the front page) takes no suffix.
     const title = o.fullTitle || (o.title ? `${o.title} · ${siteName}` : siteName);
+    // A public page below the home says where it sits (the owner, 12-27: pages say what they belong to): the trail is on
+    // the page and in its structured data. A page may pass its own (`crumbs: [{ name, url }]`, the last without a url);
+    // otherwise it is the site and the page's own title. The home, the pages kept out of the index and the app's own
+    // screens (a room, a conversation, settings) show none.
+    const pagePath = o.path || '/';
+    const wantsCrumbs = o.crumbs !== false && !o.app && !o.shell && !o.embedded && pagePath !== '/' && /^index/.test(o.robots || '');
+    const crumbs = !wantsCrumbs ? [] : (o.crumbs || [{ name: siteName, url: '/' }, { name: o.title || o.fullTitle || pagePath, url: pagePath }]);
+    const base = String(config.web.baseUrl).replace(/\/+$/, '');
+    const trail = crumbs.length
+        ? `<nav class="oc-crumbs" aria-label="Breadcrumbs">${crumbs.map((c, i) => `${i ? ' / ' : ''}${c.url && i < crumbs.length - 1 ? `<a href="${esc(c.url)}">${esc(c.name)}</a>` : `<span aria-current="page">${esc(c.name)}</span>`}`).join('')}</nav>\n`
+        : '';
+    const jsonLd = [...[].concat(o.jsonLd || []), ...(crumbs.length ? [sharedSeo.jsonLd.breadcrumbs(crumbs.map((c) => ({ name: c.name, url: `${base}${c.url || pagePath}` })))] : [])];
     let head = sharedSeo.headTags({
         title, description: o.description || DEFAULT_DESCRIPTION, canonical: o.canonical === false ? undefined : `${config.web.baseUrl}${o.path || '/'}`,
-        robots: o.robots, siteName, type: 'website', jsonLd: o.jsonLd,
+        robots: o.robots, siteName, type: 'website', jsonLd: jsonLd.length ? jsonLd : undefined,
         // train: given only by a page that asked (the chat log, server/archive/ai-training.js); anything but true adds
         // noai, noimageai. Not given keeps the site's default.
         ...(Object.hasOwn(o, 'train') ? { train: o.train } : {}),
@@ -290,15 +322,22 @@ function renderPage(o) {
     // 'none': the app shell's own pages (the plan, 2026-11-09, stage V2) have no footer: the conversation
     // fills the screen, and the phone's bottom bar is Shared's app bar.
     const footerVariant = o.footer === 'compact' ? 'compact' : (o.footer === 'none' ? 'none' : 'full');
+    // The printed bar is drawn for the signed-in person, so the browser's init gets their user too (the same bar) but no
+    // token: the page never prints one. Shared's navbar asks for the session only when it is given no user, so the boot
+    // script below asks with refreshAuth(); without it the bell, presence, the Dock and a room box's Images and Files
+    // (OpenVibeNavbar.viewerToken, the openvibe-navbar-auth event) never get the person's token.
+    const navbar = navConfig(o, config, site, siteLinks);
     const personCard = o.script && ['global', 'room', 'dm'].includes(o.page?.view);
     const html = `<!DOCTYPE html>
 <html lang="en"${o.embedded ? ` data-embed-origins="${esc((o.embedOrigins || []).join(' '))}"` : ''}>
 <head>
 <meta charset="utf-8">
+${seasonSheet()}
 ${LOOK_BOOT}
 <meta name="viewport" content="width=device-width, initial-scale=1">
 ${head}
 ${FRAME_HEAD}
+${!o.embedded && frame.finishedNav ? frame.preloadTags() : ''}
 ${INSTALL_LINKS}
 <link rel="stylesheet" href="${asset('chat.css')}">
 ${chatAiMark ? `<link rel="stylesheet" href="${ovServe.url('chat-ai-mark.css')}">` : ''}
@@ -345,16 +384,16 @@ ${String(o.body || '').includes('data-vb-speak') ? `<script src="${ovServe.url('
 </head>
 <body class="${[cls, o.app ? 'oc-app-body' : '', o.embedded ? 'oc-embedded' : ''].filter(Boolean).join(' ')}"${scale}>
 <a class="oc-skip" href="#main">Skip to content</a>
-${o.embedded ? '' : frame.serverNav({ name: siteName, service: siteService, home: '/', links: siteLinks.map(({ label, href }) => ({ label, href })) })}
-<main id="main" class="${o.app ? 'vb-wrap' : `oc-main${o.shell ? ' oc-main--shell' : (o.wide ? ' oc-main--wide' : '')}`}"${o.mainAttrs ? ` ${o.mainAttrs}` : ''}>
-<noscript><p class="oc-account">${who}</p></noscript>
-${o.body || ''}
+${o.embedded ? '' : frame.finishedNav ? frame.finishedNav({ name: siteName, service: siteService, home: '/', url: `${config.web.baseUrl}${o.path || '/'}`, navbar }) : frame.serverNav({ name: siteName, service: siteService, home: '/', links: siteLinks.map(({ label, href }) => ({ label, href })) })}
+<main id="main" class="${o.app ? 'vb-wrap' : `oc-main${o.shell ? ' oc-main--shell' : (o.wide ? ' oc-main--wide' : '')}`}"${o.mainAttrs ? ` ${o.mainAttrs}` : ''}${views.length ? ` ${views[0]}` : ''}>
+${views.slice(1).map((a) => `<span hidden ${a}></span>`).join('')}<noscript><p class="oc-account">${who}</p></noscript>
+${trail}${frame.inlineIcons ? frame.inlineIcons(o.body || '') : o.body || ''}
 </main>
 ${o.app || o.embedded || footerVariant === 'none' ? '' : frame.footer({ service: siteService, variant: footerVariant, updates: '/updates' })}
 <script>
-window.__OV_PAGE = ${JSON.stringify({ navbar: navConfig(o, config, site, siteLinks), footer: { service: siteService, variant: footerVariant, mount: '#ov-footer', brandName: siteName, updates: '/updates' }, chat: o.page || null }).replace(/</g, '\\u003c')};
+window.__OV_PAGE = ${JSON.stringify({ navbar, footer: { service: siteService, variant: footerVariant, mount: '#ov-footer', brandName: siteName, updates: '/updates' }, chat: o.page || null }).replace(/</g, '\\u003c')};
 document.addEventListener('DOMContentLoaded', function () {
-  try { if (window.OpenVibeNavbar) OpenVibeNavbar.init(window.__OV_PAGE.navbar); } catch (e) { /* the Frame is optional */ }
+  try { if (window.OpenVibeNavbar) { OpenVibeNavbar.init(window.__OV_PAGE.navbar); if (window.__OV_PAGE.navbar.user && typeof OpenVibeNavbar.refreshAuth === 'function') OpenVibeNavbar.refreshAuth(); } } catch (e) { /* the Frame is optional */ }
   try { if (window.OpenVibeFooter) OpenVibeFooter.init(window.__OV_PAGE.footer); } catch (e) { /* */ }
 });
 </script>
@@ -374,7 +413,20 @@ function legalPages() {
     const ovLegal = legal.handler({ id: 'chat', service: 'chat', host: 'openvibe.chat', name: SITE_NAME, profile: 'ugc' });
     const at = '<script src="/shared/theme-loader.js" defer></script>';
     const themeTag = THEME_JS ? `<script>${THEME_JS}</script>` : '';
-    const withBoot = (body) => (themeTag && body.includes(themeTag) ? body.replace(themeTag, () => LOOK_BOOT) : body.replace(at, () => LOOK_BOOT + at));
+    const withBoot = (body) => {
+        const season = seasonSheet();
+        // Shared 4.576+ legal pages carry their own first paint (shell.firstPaint: the season sheet, the display styles,
+        // theme-first.js), after the inline theme script. Chat's boot is theme-first.js's code plus its link and ov_theme
+        // rules, and it must follow the sheet: it takes theme-first.js's place, and no second sheet is added.
+        const first = `<script src="${ovServe.url('theme-first.js')}"></script>`;
+        if (season && body.includes('theme-season.css') && body.includes(first)) {
+            return (themeTag ? body.replace(themeTag, '') : body).replace(first, () => LOOK_BOOT)
+                .replace(at, `<script src="${ovServe.url('theme-loader.js')}" defer></script>`);
+        }
+        const boot = (season ? season + '\n' : '') + LOOK_BOOT;
+        const doc = themeTag && body.includes(themeTag) ? body.replace(themeTag, () => boot) : body.replace(at, () => boot + at);
+        return season ? doc.replace(at, `<script src="${ovServe.url('theme-loader.js')}" defer></script>`) : doc;
+    };
     return function chatLegal(req, res, next) {
         const send = res.send.bind(res);
         res.send = (body) => send(typeof body === 'string' && body.includes(at) ? withBoot(body) : body);

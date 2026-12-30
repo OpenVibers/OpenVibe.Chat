@@ -24,6 +24,7 @@ const linkPreviews = require('./link-previews');
 const previewSettings = require('./dm-preview-settings');
 const messageAttachments = require('../rooms/attachments');
 const mediaAttachments = require('../media/attachments');
+const attachmentDeletes = require('../media/attachment-deletes');
 const dmFiles = messageAttachments.tableHelpers('dm_message_attachments');
 
 // ── Schema & Migrations ──────────────────────────────────────
@@ -156,6 +157,25 @@ async function getParticipants(conversationId) {
 }
 
 /**
+ * Participants of many conversations in one query → Map(conversation id → participants, as getParticipants
+ * returns them). A conversation with nobody left maps to [].
+ */
+async function getParticipantsOf(conversationIds) {
+    const ids = [...new Set((conversationIds || []).map(Number).filter(Number.isFinite))];
+    const out = new Map(ids.map((id) => [id, []]));
+    if (!ids.length) return out;
+    const rows = await db.all(`
+        SELECT p.conversation_id, u.id, COALESCE(p.subject_id, u.subject_id) AS subject_id, u.username, u.display_name, u.avatar_url, u.profile_color
+        FROM dm_participants p
+        JOIN ctx_users u ON u.id = p.user_id
+        WHERE p.conversation_id = ANY(?)
+        ORDER BY p.conversation_id, p.id
+    `, [ids]);
+    for (const { conversation_id: conv, ...person } of rows) out.get(Number(conv)).push(person);
+    return out;
+}
+
+/**
  * Get a single conversation by id (with participant info for the requesting user).
  */
 async function getConversation(conversationId) {
@@ -253,7 +273,13 @@ async function sendMessage(conversationId, senderId, text, { reply_to_id = null,
             try { kept = await mediaAttachments.keepAttachment(att.id, senderSubject, `dm:${row.id}`); }
             catch (err) { console.warn(`[Chat] could not keep the DM attachment ${att.id}: ${err.message}`); }
             if (kept) continue;
-            await db.run('DELETE FROM dm_messages WHERE id = ?', [row.id]);
+            // Taken back with its files owed to Media (the ones it kept already, and this one), then asked.
+            const owed = await db.tx(async () => {
+                const rows = await dmFiles.rowsOf(row.id);
+                await db.run('DELETE FROM dm_messages WHERE id = ?', [row.id]);
+                return await attachmentDeletes.owe(rows);
+            });
+            await attachmentDeletes.settle(owed);
             throw Object.assign(new Error('One of the attached files could not be kept with the message'), { status: 502, code: 'dm.attachment_keep_failed' });
         }
         await withFiles(row);
@@ -304,6 +330,12 @@ async function editMessage(conversationId, messageId, senderId, text, { now = Da
     if (!Number.isFinite(sentAt) || now - sentAt > 24 * 60 * 60 * 1000) { const e = new Error('Messages can be edited for 24 hours'); e.status = 403; throw e; }
     const body = String(text || '').trim().slice(0, 2000);
     if (!body) return null;
+    // A one-to-one conversation where either person blocked the other takes no edits, as it takes no new messages.
+    const conv = await getConversation(conversationId);
+    if (conv && !conv.is_group) {
+        const others = (await db.all('SELECT user_id FROM dm_participants WHERE conversation_id = ? AND user_id <> ?', [conversationId, senderId]));
+        for (const o of others) if (await isBlockedEither(senderId, o.user_id)) { const e = new Error('Cannot edit messages in this conversation'); e.status = 403; throw e; }
+    }
     const { card, pending } = await linkCards.forSend(body);
     const editedAt = new Date(now).toISOString();
     const updated = await db.tx(async () => {
@@ -614,12 +646,23 @@ async function getBlockedUsers(blockerId) {
 }
 
 /**
- * Delete a message (only the sender can delete their own message).
+ * Delete a message (only the sender can delete their own message). The files it carried go with it: they are written as
+ * owed to Media in the delete's own transaction (server/media/attachment-deletes.js), so a delete that fails takes
+ * nothing and one that commits leaves nothing unasked; then Media is asked for each (its uploader named), and one Media
+ * did not confirm gone is asked again later until it is. Of two deletes of one message, only the one that removed it
+ * owes the files.
  */
 async function deleteMessage(messageId, userId) {
     const msg = await db.get(`SELECT * FROM dm_messages WHERE id = ?`, [messageId]);
     if (!msg || msg.sender_id !== userId) return false;
-    await db.run(`DELETE FROM dm_messages WHERE id = ?`, [messageId]);
+    const files = await db.tx(async () => {
+        const rows = await dmFiles.rowsOf(messageId);
+        const gone = await db.run(`DELETE FROM dm_messages WHERE id = ?`, [messageId]);
+        if (!gone.changes) return [];
+        await attachmentDeletes.owe(rows);
+        return rows;
+    });
+    await attachmentDeletes.settle(files);
     return true;
 }
 
@@ -719,6 +762,7 @@ module.exports = {
     renameConversation,
     getConversations,
     getParticipants,
+    getParticipantsOf,
     getConversation,
     sendMessage,
     editMessage,

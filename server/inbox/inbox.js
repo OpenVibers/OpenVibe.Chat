@@ -7,8 +7,8 @@
  *
  *   inboxes          create(user, input) · update(inbox, user, input) · get(id) · access(inbox, user) → { role } ·
  *                    mine(user) · addMember(inbox, user, username) · removeMember(inbox, user, userId) · publicConfig
- *   visitors         visit(inbox, token) → { token, conversation, messages } · visitorPost(inbox, token, body) ·
- *                    handoff(inbox, token)
+ *   visitors         visit(inbox, token, user, account, { after }) → { token, conversation, messages } ·
+ *                    visitorPost(inbox, token, body) · handoff(inbox, token)
  *   agents           conversations(inbox, { status }) · conversation(inbox, id) · messages(conv, { after }) ·
  *                    agentPost(inbox, conv, user, text) · setStatus(inbox, conv, user, status)
  *
@@ -255,8 +255,16 @@ async function setStatusRow(conv, status, deps = {}, extra = {}) {
     return { ...conv, status };
 }
 
+/**
+ * A conversation's messages, oldest first. With `after` (the last id the reader has): the ones after it, the next page
+ * of them. Without: the newest page, so a long conversation opens on its latest lines.
+ */
 async function messages(conv, { after = 0, limit = 200 } = {}) {
-    const rows = await db.all('SELECT * FROM inbox_messages WHERE conversation_id = ? AND id > ? ORDER BY id LIMIT ?', [conv.id, Number(after) || 0, Math.min(500, Number(limit) || 200)]);
+    const n = Math.max(1, Math.min(500, Number(limit) || 200));
+    const from = Number(after) > 0 ? Number(after) : 0;
+    const rows = from
+        ? await db.all('SELECT * FROM inbox_messages WHERE conversation_id = ? AND id > ? ORDER BY id LIMIT ?', [conv.id, from, n])
+        : (await db.all('SELECT * FROM inbox_messages WHERE conversation_id = ? ORDER BY id DESC LIMIT ?', [conv.id, n])).reverse();
     await linkCards.hydrate(rows, 'inbox_messages');
     return rows.map(msgShape);
 }
@@ -348,7 +356,7 @@ async function deleteReply(inbox, user, id) {
  * A visitor opens the widget: their token (a new one when theirs is missing or malformed; a verified person's own, the
  * same on every device) and their open conversation.
  */
-async function visit(inbox, token, user = null, account = null) {
+async function visit(inbox, token, user = null, account = null, { after = 0 } = {}) {
     const who = verifiedIdentity(inbox, user);
     const before = TOKEN_RE.test(String(token || '')) ? String(token) : null;
     const t = who ? identityToken(inbox, who) : account ? accountToken(inbox, account) : before || newToken();
@@ -360,7 +368,7 @@ async function visit(inbox, token, user = null, account = null) {
     if (conv && who) await stampIdentity(conv.id, who);
     if (conv && account) await stampAccount(conv.id, account);
     if (conv && (who || account)) conv = await db.get('SELECT * FROM inbox_conversations WHERE id = ?', [conv.id]);
-    return { token: t, verified: !!who, account: account ? { name: account.display_name || account.username } : null, conversation: convShape(conv), messages: conv ? await messages(conv) : [] };
+    return { token: t, verified: !!who, account: account ? { name: account.display_name || account.username } : null, conversation: convShape(conv), messages: conv ? await messages(conv, { after }) : [] };
 }
 
 async function visitorPost(inbox, token, { message, page_url = null, name = null, user = null, account = null } = {}, deps = {}) {
@@ -538,6 +546,8 @@ async function markRead(inbox, conv) { await db.run('UPDATE inbox_conversations 
 // ── Vibe, the first responder ─────────────────────────────────────────────────────────────────────────────────────
 
 const inFlight = new Set();
+// Conversations a visitor wrote in while Vibe was answering them (aiAnswer looks again when the turn ends).
+const again = new Set();
 const today = () => new Date().toISOString().slice(0, 10);
 /** The UTC hour the turn belongs to, so a visitor's hour is a window of its own. */
 const thisHour = () => new Date().toISOString().slice(0, 13);
@@ -633,7 +643,38 @@ async function showPictures(said, transcript) {
 }
 
 async function aiAnswer(inbox, convId, deps = {}) {
-    if (!Number(inbox.ai_enabled) || inFlight.has(convId) || !config.oauth.clientSecret) return null;
+    if (!Number(inbox.ai_enabled) || !config.oauth.clientSecret) return null;
+    // One turn at a time for a conversation, taken before anything is awaited, so two calls at once never both answer.
+    // A call that finds a turn running marks the conversation: when that turn ends it looks for a newer visitor message.
+    if (inFlight.has(convId)) { again.add(convId); return null; }
+    inFlight.add(convId);
+    const turn = { lastId: null };
+    try {
+        return await answerOnce(inbox, convId, deps, turn);
+    } finally {
+        inFlight.delete(convId);
+        if (again.delete(convId)) await answerAgain(inbox, convId, turn.lastId, deps);
+    }
+}
+
+/**
+ * The visitor wrote again while Vibe was answering: when a message of theirs came after what the turn read (all of it,
+ * when the turn stopped before reading), Vibe answers once more, with the inbox and the conversation read again.
+ */
+async function answerAgain(inbox, convId, lastId, deps) {
+    try {
+        const newer = await db.get("SELECT id FROM inbox_messages WHERE conversation_id = ? AND author = 'visitor' AND id > ? LIMIT 1", [convId, Number(lastId) || 0]);
+        if (!newer) return;
+        const now = await get(inbox.id);
+        if (!now) return;
+        const run = aiAnswer(now, convId, deps);
+        if (deps.awaitAi) await run; else run.catch((e) => console.warn(`[Inbox] ${inbox.id}: ${e && e.message}`));
+    } catch (e) {
+        console.warn(`[Inbox] ${inbox.id}: ${e && e.message}`);
+    }
+}
+
+async function answerOnce(inbox, convId, deps, turn) {
     const conv = await db.get('SELECT * FROM inbox_conversations WHERE id = ?', [convId]);
     if (!conv || conv.status !== 'bot') return null;
     const say = (body) => addMessage(conv, { author: 'ai', body, name: 'Vibe' }, deps);
@@ -650,65 +691,61 @@ async function aiAnswer(inbox, convId, deps = {}) {
     // while other visitors wait. It is inside the inbox's own daily cap above, which stays the outer limit.
     const visitorLimit = await visitorTurns(inbox, conv);
     if (visitorLimit.refused) return await stop(visitorLimit.words, visitorLimit.words);
-    inFlight.add(convId);
+    broadcaster(deps)(inbox.id, conv.id, { type: 'inbox_typing', inbox: inbox.id, conversation: conv.id, who: 'Vibe' });
+    const history = await db.all('SELECT * FROM inbox_messages WHERE conversation_id = ? ORDER BY id DESC LIMIT 20', [conv.id]);
+    const said = history.reverse().filter((m) => m.author !== 'system');
+    const transcript = said.map((m) => ({ role: m.author === 'visitor' ? 'user' : 'assistant', content: `${m.author === 'agent' ? `(${m.author_name || 'a person'} from ${inbox.name}) ` : ''}${String(m.body).slice(0, 2000)}` }));
+    await showPictures(said, transcript);
+    // What Vibe may know about where the visitor is and who they are (a verified name only: anyone can type a name).
+    const context = [conv.page_url ? `The visitor is on this page: ${conv.page_url}` : '', Number(conv.verified) && conv.visitor_name ? `${inbox.name}'s site says the visitor is ${conv.visitor_name}.` : ''].filter(Boolean).join('\n');
+    // The turn is OpenVibe.Actor's (one-engine slice): the words, the pages Vibe may read and the answer all
+    // come from there. The direct OpenVibe.AI call is gone; there is no second engine behind this.
+    const actorModule = require('./actor');
+    const actor = deps.actor || actorModule.actor();
+    const tools = await inboxTools(inbox, conv);
+    const system = inboxPrompt(inbox, { actions: tools.defs.some((d) => d.function.name.startsWith('action_')) }) + (context ? `\n\n${context}` : '');
+    // The visitor is signed in to OpenVibe: the turn is theirs, on their own allowance (their subject id in
+    // X-OV-Subject, which Actor checks against Chat's service grant). An anonymous visitor has no account:
+    // the turn is Chat's own then, on Chat's cap — Chat never borrows an account for them.
+    const subject = conv.visitor_subject || null;
+    const lastId = history.length ? history[history.length - 1].id : 0;
+    turn.lastId = lastId;
+    let out = null;
     try {
-        broadcaster(deps)(inbox.id, conv.id, { type: 'inbox_typing', inbox: inbox.id, conversation: conv.id, who: 'Vibe' });
-        const history = await db.all('SELECT * FROM inbox_messages WHERE conversation_id = ? ORDER BY id DESC LIMIT 20', [conv.id]);
-        const said = history.reverse().filter((m) => m.author !== 'system');
-        const transcript = said.map((m) => ({ role: m.author === 'visitor' ? 'user' : 'assistant', content: `${m.author === 'agent' ? `(${m.author_name || 'a person'} from ${inbox.name}) ` : ''}${String(m.body).slice(0, 2000)}` }));
-        await showPictures(said, transcript);
-        // What Vibe may know about where the visitor is and who they are (a verified name only: anyone can type a name).
-        const context = [conv.page_url ? `The visitor is on this page: ${conv.page_url}` : '', Number(conv.verified) && conv.visitor_name ? `${inbox.name}'s site says the visitor is ${conv.visitor_name}.` : ''].filter(Boolean).join('\n');
-        // The turn is OpenVibe.Actor's (one-engine slice): the words, the pages Vibe may read and the answer all
-        // come from there. The direct OpenVibe.AI call is gone; there is no second engine behind this.
-        const actorModule = require('./actor');
-        const actor = deps.actor || actorModule.actor();
-        const tools = await inboxTools(inbox, conv);
-        const system = inboxPrompt(inbox, { actions: tools.defs.some((d) => d.function.name.startsWith('action_')) }) + (context ? `\n\n${context}` : '');
-        // The visitor is signed in to OpenVibe: the turn is theirs, on their own allowance (their subject id in
-        // X-OV-Subject, which Actor checks against Chat's service grant). An anonymous visitor has no account:
-        // the turn is Chat's own then, on Chat's cap — Chat never borrows an account for them.
-        const subject = conv.visitor_subject || null;
-        const lastId = history.length ? history[history.length - 1].id : 0;
-        let out = null;
-        try {
-            out = await actor.turn({
-                subject,
-                task: actorModule.turnText({ system, history: transcript }),
-                // The tools Actor's registry offers that this inbox needs: read the owner's pages, and the time.
-                // The inbox's own action_* tools call the owner's systems from Chat with the action's secret, so
-                // they stay a Chat-side tool for a later slice; Vibe is told it cannot use them here.
-                tools: tools.defs.some((d) => d.function.name === 'read_page') ? ['read_page', 'time_in'] : ['time_in'],
-                budgetUsd: config.inbox.actorPerTurnUsd,
-                conversation: { product: 'chat', id: `inbox:${conv.id}/turn:${lastId}` },
-                idempotencyKey: `chat-inbox-${conv.id}-${lastId}`,
-            });
-        } catch (err) {
-            // A refusal or an outage is words in the chat, never a silent second engine.
-            const words = actorWords(err);
-            await db.run(`INSERT INTO inbox_ai_usage (inbox_id, day, replies) VALUES (?, ?, 1) ON CONFLICT (inbox_id, day) DO UPDATE SET replies = inbox_ai_usage.replies + 1`, [inbox.id, today()]);
-            return await say(words);
-        }
-        if (out.pending) {
-            // Still running when the wait ended: these words hold its place, and the next view fills the answer in.
-            await db.run(`INSERT INTO inbox_ai_usage (inbox_id, day, replies) VALUES (?, ?, 1) ON CONFLICT (inbox_id, day) DO UPDATE SET replies = inbox_ai_usage.replies + 1`, [inbox.id, today()]);
-            return await say('Vibe is taking a little longer than usual — the answer will appear here by itself.');
-        }
-        const text = clean(out.answer, LIMITS.body);
-        if (!text) return await stop(`A person from ${inbox.name} will reply here.`, 'Vibe could not answer just now. Try again in a moment.');
-        const wants = HANDOFF_RE.test(text);
-        const answer = text.replace(HANDOFF_RE, '').trim();
+        out = await actor.turn({
+            subject,
+            task: actorModule.turnText({ system, history: transcript }),
+            // The tools Actor's registry offers that this inbox needs: read the owner's pages, and the time.
+            // The inbox's own action_* tools call the owner's systems from Chat with the action's secret, so
+            // they stay a Chat-side tool for a later slice; Vibe is told it cannot use them here.
+            tools: tools.defs.some((d) => d.function.name === 'read_page') ? ['read_page', 'time_in'] : ['time_in'],
+            budgetUsd: config.inbox.actorPerTurnUsd,
+            conversation: { product: 'chat', id: `inbox:${conv.id}/turn:${lastId}` },
+            idempotencyKey: `chat-inbox-${conv.id}-${lastId}`,
+        });
+    } catch (err) {
+        // A refusal or an outage is words in the chat, never a silent second engine.
+        const words = actorWords(err);
         await db.run(`INSERT INTO inbox_ai_usage (inbox_id, day, replies) VALUES (?, ?, 1) ON CONFLICT (inbox_id, day) DO UPDATE SET replies = inbox_ai_usage.replies + 1`, [inbox.id, today()]);
-        await db.run('UPDATE inbox_conversations SET ai_replies = ai_replies + 1 WHERE id = ?', [conv.id]);
-        // The widget's "one to four sentences" held on the reply itself (CHAT_INBOX_AI_MAX_SENTENCES; unset = as it came).
-        const held = capSentences(answer, config.inbox.aiMaxSentences);
-        if (held.cut) console.info(`[Inbox] ${inbox.id}: Vibe's reply held to ${config.inbox.aiMaxSentences} sentences`);
-        const posted = held.text ? await say(held.text) : null;
-        if (wants && people) await setStatusRow(conv, 'waiting', deps);
-        return posted;
-    } finally {
-        inFlight.delete(convId);
+        return await say(words);
     }
+    if (out.pending) {
+        // Still running when the wait ended: these words hold its place, and the next view fills the answer in.
+        await db.run(`INSERT INTO inbox_ai_usage (inbox_id, day, replies) VALUES (?, ?, 1) ON CONFLICT (inbox_id, day) DO UPDATE SET replies = inbox_ai_usage.replies + 1`, [inbox.id, today()]);
+        return await say('Vibe is taking a little longer than usual — the answer will appear here by itself.');
+    }
+    const text = clean(out.answer, LIMITS.body);
+    if (!text) return await stop(`A person from ${inbox.name} will reply here.`, 'Vibe could not answer just now. Try again in a moment.');
+    const wants = HANDOFF_RE.test(text);
+    const answer = text.replace(HANDOFF_RE, '').trim();
+    await db.run(`INSERT INTO inbox_ai_usage (inbox_id, day, replies) VALUES (?, ?, 1) ON CONFLICT (inbox_id, day) DO UPDATE SET replies = inbox_ai_usage.replies + 1`, [inbox.id, today()]);
+    await db.run('UPDATE inbox_conversations SET ai_replies = ai_replies + 1 WHERE id = ?', [conv.id]);
+    // The widget's "one to four sentences" held on the reply itself (CHAT_INBOX_AI_MAX_SENTENCES; unset = as it came).
+    const held = capSentences(answer, config.inbox.aiMaxSentences);
+    if (held.cut) console.info(`[Inbox] ${inbox.id}: Vibe's reply held to ${config.inbox.aiMaxSentences} sentences`);
+    const posted = held.text ? await say(held.text) : null;
+    if (wants && people) await setStatusRow(conv, 'waiting', deps);
+    return posted;
 }
 
 /**
@@ -726,7 +763,7 @@ function actorWords(err) {
     return 'Vibe could not answer just now. Nothing was charged. Please try again in a moment.';
 }
 
-function _reset() { inFlight.clear(); }
+function _reset() { inFlight.clear(); again.clear(); }
 
 module.exports = {
     InboxError, INBOX_RE, CONV_RE, LIMITS, MAX_INBOXES, AI_PER_CONVERSATION, hashToken,

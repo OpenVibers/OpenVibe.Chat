@@ -140,6 +140,24 @@ async function bySlug(slug) {
     return await db.get('SELECT * FROM rooms WHERE slug = ? AND archived_at IS NULL', [String(slug || '').toLowerCase()]) || null;
 }
 
+/** The room by id as it is now, or null once archived (the join's read after subscribing, server/chat/chat-server.js). */
+async function byId(id) {
+    return await db.get('SELECT * FROM rooms WHERE id = ? AND archived_at IS NULL', [id]) || null;
+}
+
+/**
+ * Whether a page of `room` counts its opens in Media now (the page's data-ov-view-open markers, server/web/pages.js and
+ * server/web/server-pages.js): a public room that is not a Vibe chat, and for a server's channel a public server too.
+ * The room sockets carry it (room_joined, room_access), so a page left open when the room or its server is made
+ * private stops reporting at once, whatever the reader's role (review of #942, point 2).
+ */
+async function viewsCounted(room) {
+    if (!room || room.visibility !== 'public' || room.archived_at || Number(room.assistant) === 1) return false;
+    if (!room.server_id) return true;
+    const server = await db.get('SELECT visibility FROM chat_servers WHERE id = ? AND archived_at IS NULL', [room.server_id]);
+    return !!server && server.visibility === 'public';
+}
+
 /**
  * What `user` may do in `room`: { role, read, post, join, talk, moderate, manage } — the matrix above.
  * `join` and `talk` are the room's call (call rooms only).
@@ -301,10 +319,21 @@ async function announceEdited(room, user, id, message, editedAt, card) {
     });
 }
 
+/** An edit is a new say in the room: whoever may not post there now (a chat ban, a read-only role) may not edit either. */
+async function mayStillPost(room, user) {
+    if (siteBanned(user)) fail(403, 'rooms.banned', 'Your account is banned from chat');
+    const a = await access(room, user);
+    if (a.post) return;
+    if (a.kind === 'system') fail(403, 'rooms.read_only', 'Only OpenVibe staff post announcements here');
+    if (!a.role) fail(403, 'rooms.join_first', 'Join the room to edit your messages');
+    fail(403, 'rooms.read_only', 'Your role in this room is read-only');
+}
+
 async function editMessage(room, user, messageId, text, { now = Date.now() } = {}) {
     const m = await db.get('SELECT * FROM room_messages WHERE id = ? AND room_id = ?', [messageId, room.id]);
     if (!m || m.is_deleted) fail(404, 'rooms.no_message', 'No such message');
     if (!user || Number(m.user_id) !== Number(user.id)) fail(403, 'rooms.not_yours', 'Only the author can edit this');
+    await mayStillPost(room, user);
     const sentAt = Date.parse(String(m.created_at).includes('T') ? m.created_at : `${String(m.created_at).replace(' ', 'T')}Z`);
     if (!Number.isFinite(sentAt) || now - sentAt > 24 * 60 * 60 * 1000) fail(403, 'rooms.edit_expired', 'Messages can be edited for 24 hours');
     const body = String(text || '').replace(/\r\n/g, '\n').trim();
@@ -322,6 +351,8 @@ async function editMessage(room, user, messageId, text, { now = Date.now() } = {
     if (m.message === message) return currentMessage();
     const { card, pending } = await linkCards.forSend(message);
     const editedAt = new Date(now).toISOString();
+    // Asked again after the link card's wait: a role or a ban that changed meanwhile holds for this edit too.
+    await mayStillPost(room, user);
     const saved = await db.tx(async () => {
         const mentions = require('../chat/references').keep(m.mentions, message);
         const changed = await db.get(`UPDATE room_messages SET edit_history = edit_history || jsonb_build_array(jsonb_build_object('message', message, 'mentions', mentions, 'edited_at', COALESCE(edited_at, created_at))), message = ?, card = ?, edited_at = ?, mentions = ?::jsonb WHERE id = ? AND room_id = ? AND is_deleted = 0 AND message IS DISTINCT FROM ?
@@ -487,8 +518,13 @@ async function postSteps(room, user, text, { now = Date.now(), ai = true, timezo
             try { kept = await mediaAttachments.keepAttachment(att.id, user.subject_id, String(id)); }
             catch (err) { console.warn('[Chat] could not keep the attachment ' + att.id + ': ' + err.message); }
             if (kept) continue;
-            await db.run('UPDATE room_messages SET is_deleted = 1, deleted_by = ? WHERE id = ?', [user.id, id]);
+            // Taken back with its files owed to Media (the ones it kept already, and this one), then asked.
+            const owed = await db.tx(async () => {
+                await db.run('UPDATE room_messages SET is_deleted = 1, deleted_by = ? WHERE id = ?', [user.id, id]);
+                return await require('../media/attachment-deletes').owe(await messageAttachments.rowsOf(id));
+            });
             takenBack = true;
+            await require('../media/attachment-deletes').settle(owed);
             await messageAttachments.dropRows(id);
             if (room.visibility === 'public') await announceDeleted(room, [id]);
             fail(502, 'rooms.attachment_keep_failed', 'One of the attached files could not be kept with the message');
@@ -687,16 +723,12 @@ async function markRead(room, user, lastId) {
 }
 
 /**
- * The files a message carried, removed: Media is asked to delete them (the person who uploaded them is
- * named, so Media knows whose file this is) and the rows go with the message.
+ * The files a message carried, removed after its delete committed: Media is asked for each (the person who uploaded it
+ * is named, so Media knows whose file this is), one Media did not confirm gone is asked again later
+ * (server/media/attachment-deletes.js, written in the delete's transaction), and the rows go with the message.
  */
-async function dropAttachments(messageId) {
-    let rows = [];
-    try { rows = await messageAttachments.rowsOf(messageId); } catch { rows = []; }
-    for (const row of rows) {
-        try { await mediaAttachments.deleteAttachment(row.attachment_id, row.owner_subject); }
-        catch (err) { console.warn('[Chat] could not remove the attachment ' + row.attachment_id + ': ' + err.message); }
-    }
+async function dropAttachments(messageId, owed) {
+    await require('../media/attachment-deletes').settle(owed);
     try { await messageAttachments.dropRows(messageId); } catch { /* the rows go with the message anyway */ }
 }
 
@@ -706,12 +738,17 @@ async function deleteMessage(room, user, messageId) {
     const own = user && m.user_id === user.id;
     const a = await access(room, user);
     if (!own && !a.moderate) fail(403, 'rooms.not_yours', 'Only the author or a room moderator can delete this');
-    await db.tx(async () => {
+    const owed = await db.tx(async () => {
+        // The files it carried are owed to Media with the delete: a read that fails stops the delete, never "no files".
+        // Owed after the write, so this message no longer counts as carrying them (another one still may).
         await db.run('UPDATE room_messages SET is_deleted = 1, deleted_by = ? WHERE id = ?', [user.id, m.id]);
+        const files = await messageAttachments.rowsOf(m.id);
+        await require('../media/attachment-deletes').owe(files);
         if (room.visibility === 'public') await announceDeleted(room, [m.id]);
+        return files;
     });
     // The files the message carried go with it: Media keeps nothing for a message that is gone.
-    await dropAttachments(m.id);
+    await dropAttachments(m.id, owed);
     if (!own) await db.logModerationAction({ scope_type: 'room', scope_id: room.slug, actor_user_id: user.id, target_user_id: m.user_id, action_type: 'delete_message', details: { message_id: m.id } });
     return m.id;
 }
@@ -797,13 +834,22 @@ async function update(room, actor, { name, topic, visibility, slow_seconds, join
         if (Number(room.assistant) === 1 && (ai_insight === true || ai_insight === 1 || ai_insight === '1' || ai_insight === 'on')) fail(409, 'rooms.insight_vibe', 'A chat with Vibe is never summarised');
         next.ai_insight = (ai_insight === true || ai_insight === 1 || ai_insight === '1' || ai_insight === 'on') ? 1 : 0;
     }
+    const sv = require('../web/server-views');
     await db.tx(async () => {
         await db.run('UPDATE rooms SET name = ?, topic = ?, visibility = ?, slow_seconds = ?, join_role = ?, screen_url = ?, workspace = ?, ai_insight = ?, link_previews = ? WHERE id = ?', [next.name, next.topic, next.visibility, next.slow_seconds, next.join_role == null ? null : next.join_role, next.screen_url == null ? null : next.screen_url, Number(next.workspace) === 1 ? 1 : 0, next.ai_insight == null ? null : Number(next.ai_insight), next.link_previews !== false, room.id]);
         // Public → private: everything the room published stops being replayable on the realtime plane.
         if (room.visibility === 'public' && next.visibility === 'private') {
             await announceDeleted(room, (await db.all('SELECT id FROM room_messages WHERE room_id = ? AND is_deleted = 0 ORDER BY id', [room.id])).map((r) => r.id));
         }
+        // A public room is bound to its owner in Media (a server's channel to its server's): a change of visibility is
+        // queued with the update itself, so a withdrawal Media misses is sent again (migration 0164).
+        if (room.visibility !== next.visibility) await sv.queueOwnership(await sv.refsOfRooms([room.id]));
     });
+    // A server's own update sends once for all its channels (fromServer); a room changed by itself sends now. Not
+    // awaited: the callers refresh the room's sockets (applyRoomChange) as soon as this returns, so a guest following a
+    // room just made private is out of it at once, not after Media answers or times out. The send is in the outbox
+    // with the change, so the drain needs nobody to wait for it.
+    if (room.visibility !== next.visibility && !fromServer) void sv.flushOwnershipOutbox().catch(() => false);
     return await publicRoom(await db.get('SELECT * FROM rooms WHERE id = ?', [room.id]));
 }
 
@@ -889,7 +935,7 @@ module.exports = {
     LIMITS,
     isWorkspace, isStaffRoom,
     postAsAi,
-    ensureSchema, create, list, bySlug, access, join, leave, post, editMessage, history, historyPage, markRead, deleteMessage, setRole, update, setLinkPreviews, members, publicRoom, messageById,
+    ensureSchema, create, list, bySlug, byId, access, viewsCounted, join, leave, post, editMessage, history, historyPage, markRead, deleteMessage, setRole, update, setLinkPreviews, members, publicRoom, messageById,
     attach, detach, attachments, joinRoleOf, unreadTotal, isStaff, siteBanned, insightOn, POSTERS, TALKERS,
     RoomError, SLUG_RE, KINDS, ROLES, KIND_ROLES, JOIN_ROLE, JOIN_ROLES_CALL, ATTACH_SERVICES, _reset,
 };

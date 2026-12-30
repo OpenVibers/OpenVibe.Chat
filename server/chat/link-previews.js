@@ -27,6 +27,7 @@
 const { assertPublicUrl, safeLookup } = require('openvibe-shared/egress');
 const db = require('../db/database');
 const mediaImport = require('./media-import');
+const youtube = require('./youtube-data');
 
 const MAX_URLS = 3;
 const MAX_URL = 2048;
@@ -162,15 +163,22 @@ function previewFromOembed(url, item) {
     const title = textOf(item.title, MAX_TITLE);
     if (!title) return null;
     const author = textOf(item.author_name, 80);
+    // The video's own picture, brought into Media by the job like a page's (12-28: it was only kept when it already was on
+    // Media, which a YouTube picture never is, so no video card had one).
+    const image = imageOf(item.thumbnail_url);
+    // YouTube names its 4:3 picture, with black bars above and below the video; the 16:9 one lies beside it.
+    const wide = String(item.thumbnail_url || '').replace(/^(https:\/\/i\.ytimg\.com\/vi\/[\w-]{11}\/)hqdefault\.jpg/, '$1mqdefault.jpg');
+    const source_image = image ? null : httpsAddress(wide);
     return {
         url,
         site_name: textOf(item.provider_name, MAX_SITE) || siteOf(new URL(url), {}),
         title,
         description: author ? `Video by ${author}` : '',
-        image: imageOf(item.thumbnail_url),
+        image,
         kind: 'video',
         width: intOf(item.width || item.thumbnail_width),
         height: intOf(item.height || item.thumbnail_height),
+        ...(source_image ? { source_image } : {}),
     };
 }
 
@@ -484,9 +492,10 @@ async function dealPreview(url, slug) {
     return preview;
 }
 
-/** One GET, https only, through the egress lookup, no redirects followed here, at most FETCH_TIMEOUT_MS and MAX_BYTES. */
-function requestOnce(url) {
-    if (_request) return Promise.resolve(_request(url));
+/** One GET, https only, through the egress lookup, no redirects followed here, at most FETCH_TIMEOUT_MS and MAX_BYTES (or a
+ *  smaller `maxBytes`). `headers` are added to the plain ones (youtube-data.js sends its key in one, never in the address). */
+function requestOnce(url, { maxBytes = MAX_BYTES, headers = null } = {}) {
+    if (_request) return Promise.resolve(_request(url, { maxBytes, headers }));
     return new Promise((resolve, reject) => {
         const https = require('https');
         let settled = false;
@@ -503,16 +512,17 @@ function requestOnce(url) {
                 accept: 'text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.5',
                 'accept-language': 'en',
                 'user-agent': USER_AGENT,
+                ...(headers || {}),
             },
         }, (res) => {
             const chunks = [];
             let size = 0;
             res.on('data', (chunk) => {
-                const room = MAX_BYTES - size;
+                const room = maxBytes - size;
                 if (room <= 0) { res.destroy(); done(null, { status: res.statusCode, headers: res.headers, body: Buffer.concat(chunks).toString('utf8') }); return; }
                 chunks.push(chunk.length > room ? chunk.subarray(0, room) : chunk);
                 size += Math.min(chunk.length, room);
-                if (size >= MAX_BYTES) { res.destroy(); done(null, { status: res.statusCode, headers: res.headers, body: Buffer.concat(chunks).toString('utf8') }); }
+                if (size >= maxBytes) { res.destroy(); done(null, { status: res.statusCode, headers: res.headers, body: Buffer.concat(chunks).toString('utf8') }); }
             });
             res.on('end', () => done(null, { status: res.statusCode, headers: res.headers, body: Buffer.concat(chunks).toString('utf8') }));
             res.on('error', (err) => done(err));
@@ -525,20 +535,21 @@ function requestOnce(url) {
 
 const REDIRECTS = new Set([301, 302, 303, 307, 308]);
 
-/** A URL through its redirects (at most MAX_REDIRECTS, each hop checked public and https), then one response. */
-async function fetchFollowing(url) {
+/** A URL through its redirects (at most MAX_REDIRECTS, each hop checked public and https), then one response: a 200 only, or
+ *  any answer with `anyStatus` (youtube-data.js reads YouTube's error reasons). `redirects: 0` stays on the fixed origin. */
+async function fetchFollowing(url, { redirects = MAX_REDIRECTS, anyStatus = false, maxBytes, headers } = {}) {
     let current = new URL(url);
-    for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
+    for (let hop = 0; hop <= redirects; hop++) {
         if (current.protocol !== 'https:' || current.username || current.password) return null;
         await assertPublicUrl(current, { protocols: ['https:'], ...(_lookup ? { lookup: _lookup } : {}) });
-        const res = await requestOnce(current.href);
+        const res = await requestOnce(current.href, { maxBytes, headers });
         if (!res) return null;
         const location = res.headers && (res.headers.location || res.headers.Location);
-        if (REDIRECTS.has(Number(res.status)) && location) {
+        if (REDIRECTS.has(Number(res.status)) && location && redirects > 0) {
             try { current = new URL(String(location), current); } catch { return null; }
             continue;
         }
-        return res.status === 200 ? res : null;
+        return res.status === 200 || anyStatus ? res : null;
     }
     return null;
 }
@@ -632,6 +643,10 @@ async function remember(url, preview) {
 async function previewOf(value) {
     const url = normalizeUrl(value);
     if (!url) return null;
+    // A YouTube video's numbers (youtube-data.js, with a key only): read beside the card, kept in their own table, and put on
+    // the card when it is read (decorate), so a card never keeps YouTube's numbers longer than the policies allow.
+    const video = youtube.videoIdOf(url);
+    if (video) await youtube.video(video).catch(() => null);
     const hit = await cached(url);
     if (hit.hit) return hit.value;
     let preview = null;
@@ -698,8 +713,23 @@ async function announce(job) {
     } catch { /* a preview that lands after everyone left needs no event */ }
 }
 
+// The same address again in the same chat within ten minutes keeps its line and gets no second card: somebody who posts a
+// link four times in a row fills the chat with four equal cards. In this process's memory; a restart shows one card more.
+const AGAIN_MS = 10 * 60_000;
+const shownIn = new Map();         // "chat|url" -> when its card was last shown
+function shownLately(place, url) {
+    const key = `${place}|${url}`;
+    const at = shownIn.get(key);
+    if (at && Date.now() - at < AGAIN_MS) return true;
+    shownIn.delete(key);
+    shownIn.set(key, Date.now());
+    if (shownIn.size > 2000) shownIn.delete(shownIn.keys().next().value);
+    return false;
+}
+
 async function run(job) {
     for (let i = 0; i < job.urls.length; i++) {
+        if (job.place && shownLately(job.place, job.urls[i])) continue;
         let preview = null;
         try { preview = await previewOf(job.urls[i]); } catch { preview = null; }
         await store(job, i, preview).catch(() => {});
@@ -718,9 +748,10 @@ function pump() {
 
 /**
  * Queue a message for previews, after it is stored and its response is out. Returns the job (tests await idle()), or
- * null when there is nothing to do. Never awaited by the request.
+ * null when there is nothing to do. Never awaited by the request. `place` names the chat the line stands in: an address it
+ * showed a card for in the last ten minutes gets no second one.
  */
-function schedule({ scope = 'room', messageId, text, room = null, onReady = null } = {}) {
+function schedule({ scope = 'room', messageId, text, room = null, place = null, onReady = null } = {}) {
     if (!PREVIEWS_ON) return null;
     // A test that does not stub the network never makes one (the suite's messages carry all sorts of addresses).
     if (process.env.NODE_ENV === 'test' && !_request) return null;
@@ -729,7 +760,7 @@ function schedule({ scope = 'room', messageId, text, room = null, onReady = null
     const urls = addresses(text);
     if (!urls.length) return null;
     if (queue.length >= MAX_QUEUE) queue.shift();
-    const job = { scope, messageId: id, urls, room, onReady: typeof onReady === 'function' ? onReady : null };
+    const job = { scope, messageId: id, urls, room, place, onReady: typeof onReady === 'function' ? onReady : null };
     queue.push(job);
     setImmediate(pump);
     return job;
@@ -750,7 +781,33 @@ async function remove(scope, messageId, position = null, userId = null) {
 /** The stored previews for one message, in the order their addresses appeared. */
 async function embedsOf(scope, messageId) {
     const rows = await db.all('SELECT data FROM link_previews WHERE message_scope = ? AND message_id = ? AND removed_at IS NULL ORDER BY position', [scope, Number(messageId) || 0]).catch(() => []);
-    return rows.map((r) => parsePreview(r.data)).filter(Boolean);
+    return await youtube.decorate(rows.map((r) => parsePreview(r.data)).filter(Boolean), { details: scope !== 'dm' });
+}
+
+/**
+ * Whether an address has a card somewhere anybody may read (GET /api/chat/link-details answers only for such an address, so
+ * it is never a free proxy): a stream, channel or Global line that is not deleted, filtered or expired (a stream's line only
+ * while the stream is listed), or a message in a public room whose cards are shown. A DM or a private room never counts.
+ */
+async function shownPublicly(value) {
+    const url = normalizeUrl(value);
+    if (!url) return false;
+    const room = await db.get(`SELECT 1 AS ok FROM link_previews lp
+        JOIN room_messages rm ON lp.message_scope = 'room' AND rm.id = lp.message_id
+        JOIN rooms r ON r.id = rm.room_id
+        WHERE lp.url = ? AND lp.removed_at IS NULL AND rm.is_deleted = 0 AND rm.embeds_hidden = false
+          AND r.visibility = 'public' AND r.archived_at IS NULL AND r.link_previews = true LIMIT 1`, [url]).catch(() => null);
+    if (room) return true;
+    const lines = await db.all(`SELECT cm.stream_id FROM link_previews lp
+        JOIN chat_messages cm ON lp.message_scope = 'chat' AND cm.id = lp.message_id
+        WHERE lp.url = ? AND lp.removed_at IS NULL AND cm.is_deleted = 0 AND COALESCE(cm.is_filtered, 0) = 0
+          AND (cm.auto_delete_at IS NULL OR COALESCE(datetime(cm.auto_delete_at) > datetime('now'), false))
+        ORDER BY lp.id DESC LIMIT 20`, [url]).catch(() => []);
+    for (const line of lines) {
+        if (!line.stream_id) return true;
+        if (await require('../live-context').isStreamListed(line.stream_id).catch(() => false)) return true;
+    }
+    return false;
 }
 
 /** Put `embeds` on every row ([] when there are none yet), for the read the client makes. */
@@ -772,6 +829,7 @@ async function attach(rows, scope = 'room', { enabled = true } = {}) {
         if (!byId.has(key)) byId.set(key, []);
         byId.get(key).push(preview);
     }
+    await youtube.decorate([...byId.values()].flat(), { details: scope !== 'dm' });
     for (const row of list) {
         // Cards that were taken back are not sent on a read, even when the rows are still there.
         if (isHidden(row)) continue;
@@ -800,10 +858,11 @@ async function hide(scope, messageId, hidden) {
 module.exports = {
     addresses, normalizeUrl, textOf, decodeEntities, pageFields, previewFromResponse, previewFromOembed, imageOf, httpsAddress,
     previewOf, schedule, embedsOf, attach, remove, hide, isHidden, replaceForEdit, idle, ownLink,
+    shownPublicly,
     // The guarded page read, for server/chat/gif-links.js (a Tenor page's GIF).
     fetchFollowing,
     CACHE_MS, MISS_MS, MAX_URLS, MAX_BYTES, FETCH_TIMEOUT_MS, MAX_REDIRECTS, PREVIEWS_ON,
     _setRequest(fn) { _request = fn || null; },
     _setLookup(fn) { _lookup = fn || null; },
-    _reset() { _request = null; _lookup = null; cache.clear(); },
+    _reset() { _request = null; _lookup = null; cache.clear(); shownIn.clear(); },
 };

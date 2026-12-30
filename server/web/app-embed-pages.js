@@ -23,6 +23,7 @@
  */
 const rateLimit = require('express-rate-limit');
 const { esc, asset } = require('./layout');
+const { externalFirstPaint } = require('./theme-first-paint');
 
 /** The OpenVibe sites that may frame Chat's app and post it a token (the bootstrap page's fallback list when the host is unknown). */
 const CORE = ['https://openvibe.live', 'https://www.openvibe.live', 'https://openvibe.network', 'https://openvibe.games',
@@ -117,7 +118,7 @@ function mountAppEmbedPages(router, { viewerOf, config }) {
         const path = /^\/(?!\/)[\w\-./?=&%#@:~+]*$/.test(raw) ? raw.slice(0, 300) : '/';
         res.set('Content-Security-Policy', csp(ancestors)).set('Cache-Control', 'no-store').set('Referrer-Policy', 'no-referrer').type('html').send(`<!doctype html>
 <html lang="en" data-embed-origins="${esc(ancestors.join(' '))}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>OpenVibe.Chat</title><link rel="stylesheet" href="${asset('chat.css')}"></head>
+<title>OpenVibe.Chat</title>${externalFirstPaint()}<link rel="stylesheet" href="${asset('chat.css')}"></head>
 <body class="oc-embedded oc-embed-boot"><main id="oc-embed-boot" data-path="${esc(path)}">
 <p class="oc-embed-wait" role="status">Opening OpenVibe.Chat…</p>
 <div class="oc-embed-trouble" role="alert" hidden><p><b>Chat is not answering.</b></p><p>It keeps trying by itself.</p><button type="button" class="oc-embed-retry">Try again</button></div>

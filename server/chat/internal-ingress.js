@@ -210,6 +210,17 @@ async function deliverMessage(chatServer, b, result) {
     // A Global card line from Live: older go-live cards of the channel end where a new one begins, and a recording
     // that joins its ended go-live card changes that card instead of standing beside it (live-cards.js).
     else if (!(await require('./live-cards').globalLine(chatServer, frame))) await chatServer.broadcastGlobal(frame);
+    // Its link cards, after the line is out, as a line typed here gets them (12-28: a line that came over from another site's
+    // chat never had one).
+    if (frame.message_type === 'chat' && !frame.filtered) {
+        const place = result.channel_user_id ? `c${result.channel_user_id}` : result.stream_id ? `s${result.stream_id}` : 'global';
+        require('./link-previews').schedule({ scope: 'chat', messageId: result.id, text: b.message, place, onReady: (embeds) => {
+            if (!embeds.length) return;
+            const cards = { type: 'chat_embeds', id: result.id, embeds };
+            if (result.channel_user_id || result.stream_id) chatServer.broadcastToChannelRoom(result.channel_user_id, result.stream_id, cards).catch(() => {});
+            else chatServer.broadcastGlobal(cards).catch(() => {});
+        } });
+    }
     if (b.mirror && result.stream_id) {
         await chatServer.forwardToGlobal(result.stream_id, frame);
         await chatServer.forwardToStreamerRooms(result.stream_id, frame);
@@ -313,6 +324,14 @@ function validateEvent(b) {
         b.frame = { type: 'stream-event', ...event };
     }
 }
+// Verified channel delivery: the frame names its channel, and the room it reaches is that channel's. Asked on the
+// write and again right before each delivery: a retry of a failed delivery reuses the stored write, and by then the
+// owner may be erased or the channel renamed.
+async function checkElementChannel(b) {
+    const owner = await ctx.getUserById(b.target.id);
+    if (!owner || !owner.username) missing('Channel not found');
+    if (String(owner.username).toLowerCase() !== b.frame.channel.username.toLowerCase()) bad('Element state channel is not its target');
+}
 async function writeEvent(b) {
     // A relayed "!sound args" is the same provider message as its archive log line: a claim proof in
     // the arguments would otherwise be stored in the announce's metadata and broadcast to the stream
@@ -323,13 +342,7 @@ async function writeEvent(b) {
         const text = [`!${f.command}`, ...(Array.isArray(f.args) ? f.args : [])].join(' ');
         return await isClaimProof(sender.platform, sender.name, text) ? { suppressed: true } : {};
     }
-    if (b.frame && b.frame.type === 'element-state') {
-        // Verified channel delivery: the frame names its channel, and the room it reaches is that channel's.
-        const owner = await ctx.getUserById(b.target.id);
-        if (!owner || !owner.username) missing('Channel not found');
-        if (String(owner.username).toLowerCase() !== b.frame.channel.username.toLowerCase()) bad('Element state channel is not its target');
-        return {};
-    }
+    if (b.frame && b.frame.type === 'element-state') { await checkElementChannel(b); return {}; }
     if (!b.frame || b.frame.type !== 'stream-event') return {};
     const streamId = b.target.id;
     const stream = await ctx.ensureStream(streamId);
@@ -352,6 +365,7 @@ async function deliverEvent(chatServer, b, saved) {
     if (f.type === 'overlay-alert') return require('./overlay-alerts').deliver(chatServer, f, id);
     // The deck's state line: kept for the moments a deck takes to re-join, so it gets it back (element-states.js).
     if (f.type === 'element-state') {
+        await checkElementChannel(b);
         require('./element-states').remember(id, f, chatServer._now ? chatServer._now() : Date.now());
         return chatServer.broadcastToChannelRoom(id, null, f);
     }

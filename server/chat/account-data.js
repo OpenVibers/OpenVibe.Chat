@@ -52,11 +52,13 @@ async function liveIds(d, subjects) {
 // [file, rows]: at most ROW_LIMIT + 1 of the most recent (highest key first; SQLite read these by rowid).
 const LIMIT = ROW_LIMIT + 1;
 const EXPORTS = [
+    ['speech_allowance.json', `SELECT retry_at FROM chat_speech_allowance WHERE subject = ANY(@s) LIMIT ${LIMIT}`],
     ['chat_messages.json', `SELECT * FROM chat_messages WHERE subject_id = ANY(@s) OR user_id = ANY(@ids) ORDER BY id DESC LIMIT ${LIMIT}`],
     // The private retry UUID is protocol state, not exported. Only the sender receives their receipt metadata.
     ['channel_send_receipts.json', `SELECT channel_user_id, message_id FROM channel_send_receipts WHERE user_id = ANY(@ids) ORDER BY message_id DESC LIMIT ${LIMIT}`],
     ['person_chat_memory.json', `SELECT * FROM person_chat_memory WHERE user_id = ANY(@ids) ORDER BY period_start DESC LIMIT ${LIMIT}`],
     ['person_chat_memory_settings.json', `SELECT * FROM person_chat_memory_settings WHERE user_id = ANY(@ids) LIMIT ${LIMIT}`],
+    ['chat_ai_profile_checks.json', `SELECT checked_upto_id, checked_at FROM chat_ai_user_checks WHERE user_id = ANY(@ids) LIMIT ${LIMIT}`],
     ['room_messages.json', `SELECT * FROM room_messages WHERE subject_id = ANY(@s) OR user_id = ANY(@ids) ORDER BY id DESC LIMIT ${LIMIT}`],
     ['vibe_canvases.json', `SELECT c.* FROM vibe_canvases c JOIN rooms r ON r.id = c.room_id WHERE r.owner_subject = ANY(@s) OR r.owner_id = ANY(@ids) ORDER BY c.updated_at DESC LIMIT ${LIMIT}`],
     ['vibe_canvas_versions.json', `SELECT v.* FROM vibe_canvas_versions v JOIN vibe_canvases c ON c.id = v.canvas_id JOIN rooms r ON r.id = c.room_id WHERE r.owner_subject = ANY(@s) OR r.owner_id = ANY(@ids) ORDER BY v.created_at DESC LIMIT ${LIMIT}`],
@@ -186,6 +188,7 @@ async function exportPart(d, subject) {
 
 // [erased key, DELETE]: in this order, in one transaction.
 const ERASE_FIRST = [
+    [null, 'DELETE FROM chat_speech_allowance WHERE subject = ANY(@s)'],
     [null, 'DELETE FROM channel_send_receipts WHERE user_id = ANY(@ids) OR channel_user_id = ANY(@ids)'],
     ['messages', 'DELETE FROM chat_messages WHERE subject_id = ANY(@s) OR user_id = ANY(@ids)'],
     ['room_messages', 'DELETE FROM room_messages WHERE subject_id = ANY(@s) OR user_id = ANY(@ids)'],
@@ -198,6 +201,8 @@ const ERASE_FIRST = [
     ['room_opens', 'DELETE FROM room_audience_opens WHERE person = ANY(@persons)'],
     ['global_read', 'DELETE FROM global_reads WHERE user_id = ANY(@ids)'],
     ['room_attachments', 'DELETE FROM room_attachments WHERE attached_by_subject = ANY(@s)'],
+    // Files of deleted messages still owed to Media: Media erases the person's files itself.
+    [null, 'DELETE FROM media_attachment_deletes WHERE owner_subject = ANY(@s)'],
     ['command_poll_votes', 'DELETE FROM chat_command_poll_votes WHERE user_id = ANY(@ids)'],
     ['command_reminders', 'DELETE FROM chat_command_reminders WHERE user_id = ANY(@ids)'],
     ['server_timeouts', 'DELETE FROM chat_server_timeouts WHERE user_id = ANY(@ids) OR actor_user_id = ANY(@ids)'],
@@ -214,6 +219,7 @@ const ERASE_AFTER_ROOMS = [
     ['timeline', "DELETE FROM chat_timeline_events WHERE scope = 'user' AND subject_id = ANY(@ids)"],
     ['person_chat_memory', 'DELETE FROM person_chat_memory WHERE user_id = ANY(@ids)'],
     ['person_chat_memory_settings', 'DELETE FROM person_chat_memory_settings WHERE user_id = ANY(@ids)'],
+    ['ai_profile_checks', 'DELETE FROM chat_ai_user_checks WHERE user_id = ANY(@ids)'],
     ['tags', 'DELETE FROM user_tags WHERE user_id = ANY(@ids)'],
     ['moderator_roles', 'DELETE FROM channel_moderators WHERE user_id = ANY(@ids)'],
     ['pending_messages', 'DELETE FROM pending_ip_messages WHERE user_id = ANY(@ids)'],
@@ -305,6 +311,8 @@ const COVERAGE = Object.freeze({
         ...by(['user_id', 'channel_id'], 'channel_moderators'),
         ...by(['created_by_subject_id', 'created_by'], 'channel_sounds'),
         ...by(['subject'], 'chat_app_callbacks', 'chat_app_link_tokens'),
+        // The speech allowance pause (migration 0154): when their spent AI allowance lets paid voices speak again.
+        ...by(['subject'], 'chat_speech_allowance'),
         ...by(['subject_id', 'user_id'], 'chat_messages', 'dm_participants', 'room_messages'),
         ...by(['created_by_subject', 'created_by'], 'chat_server_invites'),
         ...by(['user_id', 'invited_by'], 'chat_stage_speakers'),
@@ -331,6 +339,8 @@ const COVERAGE = Object.freeze({
         ...by(['canvas_id'], 'vibe_canvas_versions'),
         // The chat assistant's profile and timeline of them: exported and erased.
         ...by(['subject_id'], 'chat_ai_summaries', 'chat_timeline_events'),
+        // Where the profile job last found nothing of theirs it may use (migration 0155): exported and erased.
+        ...by(['user_id'], 'chat_ai_user_checks'),
         // The servers, room memory, feeds and support inboxes they own or wrote: exported and erased.
         ...by(['owner_subject', 'owner_id'], 'chat_servers', 'feeds', 'inboxes'),
         ...by(['learned_by', 'source_subjects'], 'room_memory'),
@@ -377,6 +387,7 @@ async function erase(d, subjects) {
     const ids = await liveIds(d, subjects);
     const p = { s: subjects, ids, persons: [...new Set([...subjects.map((s) => `u:${s}`), ...ids.map((id) => `u:${id}`)])], authors: subjects.map((s) => `user:${s}`) };
     const erased = {}; const retained = {};
+    const clearOwners = [];   // the refs Media's bindings of which end here: queued in the transaction (migration 0164)
     const add = (o, k, n) => { if (k && n) o[k] = (o[k] || 0) + n; };
     const del = async ([key, text]) => { const st = d.prepare(text); add(erased, key, (await (text.includes('@') ? st.run(p) : st.run())).changes); };
     await d.tx(async () => {
@@ -384,7 +395,13 @@ async function erase(d, subjects) {
         // Servers (migration 0013): their memberships go; a server they own stays, without an owner, while anyone else
         // is in it, and goes with its channels when nobody is; invites they made stay, without their name.
         add(erased, 'server_memberships', (await d.prepare("DELETE FROM chat_server_members WHERE user_id = ANY(@ids) AND role != 'owner'").run(p)).changes);
-        for (const sv of await d.prepare('SELECT id FROM chat_servers WHERE owner_subject = ANY(@s) OR owner_id = ANY(@ids)').all(p)) {
+        for (const sv of await d.prepare('SELECT id, slug FROM chat_servers WHERE owner_subject = ANY(@s) OR owner_id = ANY(@ids)').all(p)) {
+            const rooms = await d.prepare('SELECT id, channel_slug FROM rooms WHERE server_id = ?').all(sv.id);
+            clearOwners.push({ kind: 'server', id: String(sv.slug), owner: null });
+            for (const r of rooms) {
+                clearOwners.push({ kind: 'room', id: String(r.id), owner: null });
+                if (r.channel_slug) clearOwners.push({ kind: 'channel', id: `${sv.slug}/${r.channel_slug}`, owner: null });
+            }
             const others = await d.prepare("SELECT 1 FROM chat_server_members WHERE server_id = ? AND role != 'owner' AND role != 'blocked' LIMIT 1").get(sv.id);
             await d.prepare("DELETE FROM chat_server_members WHERE server_id = ? AND role = 'owner'").run(sv.id);
             if (others) { await d.prepare('UPDATE chat_servers SET owner_subject = NULL WHERE id = ?').run(sv.id); add(retained, 'servers_without_owner', 1); }
@@ -396,10 +413,14 @@ async function erase(d, subjects) {
             }
         }
         await d.prepare('UPDATE chat_server_invites SET created_by_subject = NULL WHERE created_by_subject = ANY(@s)').run(p);
-        for (const r of await d.prepare('SELECT id FROM rooms WHERE (owner_subject = ANY(@s) OR owner_id = ANY(@ids)) AND server_id IS NULL').all(p)) {
-            const others = await d.prepare('SELECT 1 FROM room_members WHERE room_id = ? LIMIT 1').get(r.id);
+        for (const r of await d.prepare('SELECT id, assistant FROM rooms WHERE (owner_subject = ANY(@s) OR owner_id = ANY(@ids)) AND server_id IS NULL').all(p)) {
+            clearOwners.push({ kind: 'room', id: String(r.id), owner: null });
+            // A chat with Vibe is the person's alone (server/rooms/vibe.js): it goes with them even when someone else
+            // has a row in it (staff may join any private room), and its canvases go with it (ON DELETE CASCADE).
+            const others = Number(r.assistant) === 1 ? null : await d.prepare('SELECT 1 FROM room_members WHERE room_id = ? LIMIT 1').get(r.id);
             if (others) { await d.prepare('UPDATE rooms SET owner_subject = NULL WHERE id = ?').run(r.id); add(retained, 'rooms_without_owner', 1); }
             else {
+                await d.prepare('DELETE FROM room_members WHERE room_id = ?').run(r.id);
                 await d.prepare('DELETE FROM room_messages WHERE room_id = ?').run(r.id);
                 // Its AI members go with it: their notes are the room's (a Vibe chat's Vibe, server/rooms/vibe.js).
                 await d.prepare('DELETE FROM room_ai_members WHERE room_id = ?').run(r.id);
@@ -420,7 +441,12 @@ async function erase(d, subjects) {
         // either would put that back on show or into training.
         add(retained, 'archive_opt_out', Number((await d.prepare('SELECT COUNT(*) AS n FROM archive_opt_outs WHERE subject_id = ANY(@s)').get(p)).n));
         add(retained, 'relay_name_claims', Number((await d.prepare('SELECT COUNT(*) AS n FROM relay_name_claims WHERE subject_id = ANY(@s)').get(p)).n));
+        // The servers and rooms that went or lost their owner: Media's binding to that owner ends with the erasure, so the
+        // refs are queued in this transaction, and a Media that is down for it is sent them again until it takes them.
+        await require('../web/server-views').queueOwnership(clearOwners, (sql, params) => d.prepare(sql).run(...params));
     });
+    // Send them now (the retry timer and the next startup send what Media does not take).
+    if (clearOwners.length) await require('../web/server-views').flushOwnershipOutbox().catch(() => false);
     return { erased, retained, ids };
 }
 

@@ -43,7 +43,7 @@ const { cleanCandidate, cleanSdp } = require('./relay-signaling');
 const WebSocket = require('ws');
 const config = require('../config');
 const ctx = require('../live-context');
-const { extractWsToken, authenticateWs } = require('../auth/auth');
+const { extractWsToken, authenticateWs, apiTokenAllowsSocket, apiTokenSocketCheck, isApiTokenUser } = require('../auth/auth');
 const permissions = require('../auth/permissions');
 const chatServer = require('../chat/chat-server');
 const guestLabels = require('../chat/guest-labels');
@@ -66,6 +66,17 @@ const ROOM_CHANNEL = /^room-([a-z0-9](?:[a-z0-9-]{1,30}[a-z0-9]))$/;
 // keeps it; the inbox's people join as themselves, the visitor with their visitor token (a support-visitor message).
 const SUPPORT_CHANNEL = /^support-(cnv_[0-9A-HJKMNP-TV-Z]{26})$/;
 const SUPPORT_MAX = 4;
+// An hbt_ API token on /ws/call does what its scopes say, as on /ws/chat (auth.js apiTokenSocketCheck): `read` or `chat`
+// joins a call and sees who is in it; everything a participant does in it (signalling, mute, camera, speaking, and the
+// moderation steps) needs `chat`. The token a socket signed in with (client → token) is kept off the client object.
+const CALL_TOKENS = new WeakMap();
+const TOKEN_CALL_SENDS = new Set(['offer', 'answer', 'ice-candidate', 'mute', 'camera-off', 'speaking', 'force-mute', 'force-camera-off', 'kick', 'ban', 'unban', 'end-call', 'end-channel']);
+const TOKEN_REFUSALS = {
+    read: 'This API token cannot join calls. It needs the read or chat scope.',
+    send: 'This API token cannot take part in calls. It needs the chat scope.',
+    gone: 'This API token no longer works, so nothing was sent.',
+};
+const TOKEN_REFUSED_CLOSE = 4003;
 
 class CallServer {
     constructor() {
@@ -149,6 +160,14 @@ class CallServer {
         for (const [id, ch] of this.channels) {
             if (ch.roomSlug || ch.support) continue;   // call rooms are listed as rooms (openvibe.chat), support calls in their inbox
             if (ch.private && !await this._canSeePrivate(ch, viewer)) continue;
+            // A stream's call is listed with the stream: an unlisted one, one that cannot be read now, or one whose stream
+            // Chat's copy does not have yet (the call can start before the row arrives) stays off the list; its viewers reach
+            // it from the stream's page (getChannel).
+            if (ch.streamId) {
+                let listed = false;
+                try { listed = await ctx.isStreamListed(ch.streamId, { unknown: false }); } catch (err) { console.warn(`[CallServer] listed check of stream ${ch.streamId}: ${err.message}`); }
+                if (!listed) continue;
+            }
             const room = this.rooms.get(id);
             const participants = [];
             if (room) { for (const [pid, info] of room) participants.push(this._buildParticipantInfo(pid, info)); }
@@ -182,6 +201,18 @@ class CallServer {
         const dropped = [...ch.invited].filter((id) => !keep.has(id));
         for (const id of dropped) ch.invited.delete(id);
         return dropped;
+    }
+    /**
+     * The invitee said no: their invite ends now, not at the caller's next ring, unless they are
+     * still asked (`asked`: a newer ring is open, or an answered call goes on) or are in the call.
+     * → whether it ended.
+     */
+    endInvite(channelId, userId, asked = []) {
+        const ch = this.channels.get(channelId);
+        if (!ch || !ch.invited || !ch.invited.has(userId) || new Set(asked).has(userId)) return false;
+        for (const [, info] of this.rooms.get(channelId) || []) if (info.user && info.user.id === userId) return false;
+        ch.invited.delete(userId);
+        return true;
     }
     /** A caller invited this user to their call (POST /voice-channels/call-user). */
     invite(channelId, userId) {
@@ -415,7 +446,7 @@ class CallServer {
             ws.off('error', onEarlyClose);
             if (closedEarly || ws.readyState !== WebSocket.OPEN) return;
             // Messages keep buffering until _admit attaches the socket's handler: none falls in between.
-            await this._admit(ws, { resolvedId, ip, user, stream, early, stopBuffering: () => ws.off('message', onEarlyMessage) });
+            await this._admit(ws, { resolvedId, ip, user, token, stream, early, stopBuffering: () => ws.off('message', onEarlyMessage) });
         })().catch((err) => {
             console.warn('[Call] connection setup failed:', err.message);
             try { ws.close(1011, 'setup failed'); } catch {}
@@ -423,7 +454,7 @@ class CallServer {
     }
 
     /** The rest of Live's _handleConnection, once the socket's identity is known. */
-    async _admit(ws, { resolvedId, ip, user, stream, early, stopBuffering }) {
+    async _admit(ws, { resolvedId, ip, user, token = null, stream, early, stopBuffering }) {
         // The channel may have gone while the socket signed in.
         const channel = this.channels.get(resolvedId);
         if (!channel) { ws.send(JSON.stringify({ type: 'error', message: 'Voice channel not found' })); ws.close(); return; }
@@ -437,13 +468,20 @@ class CallServer {
         // Admission counts the token the client presents in its first message (auth-update) too: a
         // browser's upgrade is anonymous, and a private call or a members-only room must still let it
         // in. A socket refused while anonymous waits briefly for that message.
-        user = await this._presentedUser(early, user);
+        // The token the socket's account came from: the upgrade's bearer, or the one its first auth-update presented.
+        let userToken = user ? token : null;
+        const presentedUser = async (current) => {
+            const p = await this._presentedUser(early, current, { withToken: true });
+            if (p.token) userToken = p.token;
+            return p.user;
+        };
+        user = await presentedUser(user);
         let admission = await this._admission(channel, resolvedId, user, early);
         if (admission.error) {
             // Admission may have awaited Live while an auth-update arrived in the buffer. A newly
             // presented identity (anonymous upgrade only: auth-update cannot switch an already
             // signed-in socket to another account) gets a second admission attempt.
-            const presented = await this._presentedUser(early, user);
+            const presented = await presentedUser(user);
             if (presented && presented.id !== (user && user.id)) {
                 user = presented;
                 admission = await this._admission(channel, resolvedId, user, early);
@@ -452,10 +490,15 @@ class CallServer {
         if (admission.error && !user) {
             await this._firstAuthMessage(ws, FIRST_TOKEN_WAIT_MS);
             if (ws.readyState !== WebSocket.OPEN) return;
-            user = await this._presentedUser(early, user);
+            user = await presentedUser(user);
             if (user || channel.support) admission = await this._admission(channel, resolvedId, user, early);
         }
         if (admission.error) { ws.send(JSON.stringify({ type: 'error', message: admission.error })); ws.close(); return; }
+        // Joining is reading the call: an API token without `read` or `chat` is refused before it takes a seat.
+        if (isApiTokenUser(user) && !apiTokenAllowsSocket(user.scopes, 'read')) {
+            ws.send(JSON.stringify({ type: 'error', code: 'token.scope', message: TOKEN_REFUSALS.read, for: 'connect' }));
+            ws.close(TOKEN_REFUSED_CLOSE, 'API token scope'); return;
+        }
         const roomAccess = admission.roomAccess;
         const listenOnly = !!(roomAccess && !roomAccess.talk);
         const support = admission.support || null;
@@ -511,6 +554,7 @@ class CallServer {
             isChannelCreator, isStreamer, listenOnly, inRoom: !!channel.roomSlug, roomRole: roomAccess ? roomAccess.role : null, _msgCount: 0, _msgResetTime: Date.now(),
             ...(support ? { supportRole: support.role, supportName: support.name } : {}),
         };
+        if (isApiTokenUser(user) && userToken) CALL_TOKENS.set(clientInfo, userToken);
         this.clients.set(ws, { channelId: resolvedId, peerId });
         room.set(peerId, clientInfo);
         // One of the inbox's people removed while this join was being checked (supportMemberRemoved drops only those
@@ -597,18 +641,37 @@ class CallServer {
      * one, else `user`. As auth-update: an invalid token changes nothing, and it never replaces the
      * upgrade's account with another.
      */
-    async _presentedUser(early, user) {
+    async _presentedUser(early, user, { withToken = false } = {}) {
+        const kept = withToken ? { user, token: null } : user;
         let first = null;
         for (const data of early) {
             let msg;
             try { msg = JSON.parse(data); } catch { continue; }
             if (msg?.type === 'auth-update') { first = msg; break; }
         }
-        if (!first || typeof first.token !== 'string' || !first.token.trim()) return user;
+        if (!first || typeof first.token !== 'string' || !first.token.trim()) return kept;
         const next = await authenticateWs(first.token).catch(() => null);
-        if (!next || (user && user.id !== next.id)) return user;
+        if (!next || (user && user.id !== next.id)) return kept;
         await ctx.ensureDecor([next.id]).catch(() => {});
-        return next;
+        return withToken ? { user: next, token: first.token } : next;
+    }
+
+    /**
+     * Whether this participant's API token is refused `action` now (auth.js apiTokenSocketCheck): answered with one
+     * error frame naming the message, and nothing is relayed or changed. A token that may not even read any more is
+     * closed out of the call. People with a session, and anonymous sockets, are never refused here.
+     */
+    async _tokenRefuses(ws, c, action, msg) {
+        if (!c || !isApiTokenUser(c.user)) return false;
+        const check = await apiTokenSocketCheck(c.user, CALL_TOKENS.get(c), action);
+        if (check.ok) return false;
+        const message = check.code === 'token.scope' ? TOKEN_REFUSALS[action] : TOKEN_REFUSALS.gone;
+        if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'error', code: check.code, message, for: msg && msg.type }));
+        if (check.close) {
+            c.tokenRefused = true;
+            try { ws.close(TOKEN_REFUSED_CLOSE, 'API token scope'); } catch { /* already gone */ }
+        }
+        return true;
     }
 
     /**
@@ -662,6 +725,10 @@ class CallServer {
     async _handleMessage(ws, msg, channelId, peerId) {
         const room = this.rooms.get(channelId);
         if (!room) return;
+        const self = room.get(peerId);
+        if (self && self.tokenRefused) return;
+        // An API token takes part in the call only with the chat scope, asked again before every such message.
+        if (TOKEN_CALL_SENDS.has(msg.type) && await this._tokenRefuses(ws, self, 'send', msg)) return;
 
         switch (msg.type) {
             case 'offer': case 'answer': case 'ice-candidate': {
@@ -670,6 +737,8 @@ class CallServer {
                 const fields = msg.type === 'ice-candidate' ? { candidate: cleanCandidate(msg.candidate) }
                     : { sdp: cleanSdp(msg.sdp, msg.type) };
                 if (!fields.candidate && !fields.sdp) break;
+                // Kicked or banned while its token was asked again (or before this message's turn): nothing more of it is relayed.
+                if (!self || room.get(peerId) !== self) break;
                 const tp = room.get(msg.targetPeerId);
                 if (tp && tp.ws.readyState === WebSocket.OPEN) tp.ws.send(JSON.stringify({ type: msg.type, fromPeerId: peerId, ...fields }));
                 break;
@@ -708,9 +777,18 @@ class CallServer {
                         console.warn('[Call] auth-update rejected for peer', peerId, '(invalid or expired token)');
                     } else if (user && user.id !== nextUser.id) {
                         console.warn(`[Call] auth-update identity mismatch for peer ${peerId}: keeping existing user ${user.username}, ignoring ${nextUser.username}`);
+                    } else if (isApiTokenUser(nextUser) && !apiTokenAllowsSocket(nextUser.scopes, 'read')) {
+                        // Signing in with a token that may not join a call ends this socket's seat, as at connect.
+                        c.tokenRefused = true;
+                        if (c.ws.readyState === WebSocket.OPEN) {
+                            c.ws.send(JSON.stringify({ type: 'error', code: 'token.scope', message: TOKEN_REFUSALS.read, for: 'auth-update' }));
+                            c.ws.close(TOKEN_REFUSED_CLOSE, 'API token scope');
+                        }
+                        break;
                     } else {
                         user = nextUser;
                         acceptedToken = true;
+                        if (isApiTokenUser(nextUser)) CALL_TOKENS.set(c, msg.token); else CALL_TOKENS.delete(c);
                     }
                     if (user) await ctx.ensureDecor([user.id]).catch(() => {});
                     // The socket may have left while the token was resolved.

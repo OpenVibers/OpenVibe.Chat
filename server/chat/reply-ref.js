@@ -52,7 +52,7 @@ function project(row) {
         delete row.reply_ref;
         if (row.reply_to?.ref) delete row.reply_to;
         // A held line (held-lines.js) is kept as deleted, yet its writer and who moderates it still have it, quote and all.
-        if (out && (!Number(row.is_deleted) || require('./held-lines').HELD_NOW(row.held))) row.reply_to = out;
+        if (out && (!Number(row.is_deleted) || require('../db/database').isHeldRow(row))) row.reply_to = out;
     }
     return row;
 }
@@ -143,7 +143,7 @@ async function hydrateRows(rows, { global = false } = {}) {
         delete row.reply_ref;
         if (!identity) return;
         delete row.reply_to;
-        if (Number(row.is_deleted) && !require('./held-lines').HELD_NOW(row.held)) return;
+        if (Number(row.is_deleted) && !require('../db/database').isHeldRow(row)) return;
         const scope = global || Number(row.is_global) === 1 ? {} : { streamId: row.stream_id, channelUserId: row.channel_user_id };
         const key = JSON.stringify([identity.id, row.room_id || null, scope.streamId || null, scope.channelUserId || null]);
         if (!seen.has(key)) seen.set(key, row.room_id && !global

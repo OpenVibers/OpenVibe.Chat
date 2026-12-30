@@ -47,7 +47,7 @@ function mockSocket(user, liveSubject) {
     messages.push({ id: ROOM, type: 'chat', message_type: 'chat', is_global: false, timestamp: new Date().toISOString(),
         username: 'fixturelive', message: 'Hello from the other room', stream_id: 100, source_stream_id: 100,
         stream_channel: 'fixturelive', stream_channel_name: 'Fixture Live', stream_channel_subject: liveSubject, channel_user_id: 101 });
-    return '(' + function (roster, messages) {
+    return '(' + function (roster, messages, me) {
         if (location.pathname !== '/') return;
         class FixtureSocket {
             constructor() {
@@ -57,7 +57,11 @@ function mockSocket(user, liveSubject) {
             }
             emit(message) { if (this.onmessage) this.onmessage({ data: JSON.stringify(message) }); }
             send(raw) {
-                if (JSON.parse(raw).type === 'get-users') queueMicrotask(() => this.emit({ type: 'users-list', users: roster }));
+                const type = JSON.parse(raw).type;
+                // As the server does (chat-server.js): a join is answered with who this is. The live dot waits for it.
+                if (type === 'join') queueMicrotask(() => this.emit({ type: 'auth', authenticated: true, user_id: me.id,
+                    username: me.display_name, core_username: me.username, subject: me.subject, role: 'user' }));
+                if (type === 'get-users') queueMicrotask(() => this.emit({ type: 'users-list', users: roster }));
             }
             close() {}
         }
@@ -70,7 +74,8 @@ function mockSocket(user, liveSubject) {
         document.addEventListener('fixture-hidden-roster', () => window.fixtureSocket.emit({
             type: 'users-list', users: { ...roster, anonCount: 0, hiddenCount: 1 },
         }));
-    }.toString() + ')(' + JSON.stringify(roster) + ',' + JSON.stringify(messages) + ');';
+    }.toString() + ')(' + JSON.stringify(roster) + ',' + JSON.stringify(messages) + ','
+        + JSON.stringify({ id: user.id, username: user.username, display_name: user.display_name, subject: user.subject_id }) + ');';
 }
 
 async function frameOf(page, base) {
@@ -148,11 +153,12 @@ const measure = '(' + function (roomMessage) {
     composer.appendChild(sample);
     const muted = getComputedStyle(sample).color; sample.remove();
     return {
-        head: box(head), title: box(title), titleText: { left: titleText.left, right: titleText.right, width: titleText.width, lines: range.getClientRects().length },
+        head: box(head), title: box(title), titleLabel: title.innerText, titleText: { left: titleText.left, right: titleText.right, width: titleText.width, height: titleText.height, lineHeight: parseFloat(getComputedStyle(title).lineHeight) },
         identity: box(identity), hereWidth: box(here).width, tracking: parseFloat(getComputedStyle(title).letterSpacing) || 0,
         toolbar: !!head?.classList.contains('oc-global-toolbar'), dot: box(head?.querySelector('#oc-live')),
         personCardScripts: [...document.scripts].filter(s => /\/shared\/(?:ov-user|user-card|ov-glyphs)\.js(?:\?|$)/.test(s.src)).map(s => new URL(s.src).pathname),
-        controls: ['.oc-global-nav-toggle', '#oc-find', '#oc-here', '.oc-insight summary', 'a[href="/settings"]'].map((s) => box(head?.querySelector(s))),
+        controls: ['.oc-global-nav-toggle', '#oc-find', '#oc-here', '.oc-insight summary', 'a[href="/settings"]'].map((s) => head.querySelector(s)).filter(n => n?.getClientRects().length).map(box),
+        sparkle: !!head.querySelector('.oc-insight summary')?.getClientRects().length,
         glyphSizes: sizes(head, '.oc-icon-btn > svg').map(r => [r.width, r.height]),
         pile, label: label.textContent, labelWidth: box(label).width, a11y: here.getAttribute('aria-label'),
         ownFallback: box(here.querySelector('.oc-global-self')), palette: getComputedStyle(document.documentElement).getPropertyValue('--bg-secondary').trim(),
@@ -166,9 +172,9 @@ const measure = '(' + function (roomMessage) {
 
 function assertTitle(f, key) {
     const geometry = JSON.stringify({ text: f.titleText, title: f.title, dot: f.dot, whoWidth: f.hereWidth, overflow: f.overflow });
-    assert.equal(f.titleText.lines, 1, key + ' title stays on one line: ' + geometry);
+    assert.ok(f.titleText.height <= f.titleText.lineHeight + 3, key + ' title stays on one line: ' + geometry);
     assert.deepEqual(f.personCardScripts, ['/shared/user-card.js', '/shared/ov-user.js', '/shared/ov-glyphs.js'], key + ' card and glyph scripts each load once');
-    assert.ok(f.titleText.width > 70 && f.titleText.right <= f.title.right + 1, key + ' Global chat title is uncut: ' + geometry);
+    assert.ok(f.titleText.width > 0 && f.titleText.right <= f.title.right + 1, key + ' title is uncut: ' + geometry);
     assert.ok(f.dot.width > 0 && f.dot.x >= f.titleText.right, key + ' online dot is separate from the title: ' + geometry);
     assert.ok(f.overflow <= 1, key + ' no sideways overflow: ' + geometry);
 }
@@ -205,7 +211,9 @@ const pileOrder = (f) => f.pile.map(face => face.state || (face.guest ? 'guest' 
         // The real embed session POST comes from the Chat document's own origin (which is loopback here).
         const standaloneDb = globalThis.__ovChatTestDbReady || globalThis.__ovChatTestDb
             ? {} : { CHAT_PGLITE_DIR: path.join(scratch, 'db'), DATABASE_URL: '', DATABASE_DIRECT_URL: '' };
-        h = await boot({ env: { ...standaloneDb, PORT: String(chatPort), CHAT_WEB_URL: 'http://127.0.0.1:' + chatPort, ALLOWED_ORIGINS: parentBase } });
+        // The archive off: Global's quiet line is then the overview opener (insight-block dayStrip), the banner this checks.
+        // With the archive on it is the Full day link instead (test/global-overview-archive-chrome.test.js).
+        h = await boot({ env: { ...standaloneDb, PORT: String(chatPort), CHAT_WEB_URL: 'http://127.0.0.1:' + chatPort, ALLOWED_ORIGINS: parentBase, CHAT_ARCHIVE_PAGES: '0' } });
         const me = h.addUser('alex', { display_name: 'Alex', subject: ids.newId('user') });
         me.avatar_url = 'https://openvibe.media/o/med_01M6SV8E153JZRS9AJHBGS6XYT';
         h.live.users.get(me.id).avatar_url = me.avatar_url;
@@ -216,6 +224,15 @@ const pileOrder = (f) => f.pile.map(face => face.state || (face.guest ? 'guest' 
             [FIRST, 'OpenVibe.Live', '🔴 Alex is live', 'system', firstTime, JSON.stringify(firstMeta)]);
         await h.db.run('INSERT INTO chat_messages (id, user_id, username, message, message_type, is_global, timestamp) OVERRIDING SYSTEM VALUE VALUES (?, ?, ?, ?, ?, 1, ?)',
             [PREVIEW, me.id, 'alex', 'Here is Alex’s channel', 'chat', firstTime]);
+        // Global shows an overview only while every line it was written from is still public (chat-ai
+        // getVerifiedGlobalSummary): this one is stamped with Alex's line.
+        const [source] = await h.db.getPublicGlobalTimelineSources([PREVIEW]);
+        assert.ok(source, 'Alex’s line is a public Global source');
+        await h.db.upsertChatAiSummary({
+            scope: 'global', window: 'global', overview: 'The room discussed soup.',
+            people: 1, window_message_count: 2, window_end: firstTime.slice(0, 19).replace('T', ' '),
+            global_sources_json: JSON.stringify([[PREVIEW, require('../server/ai/chat-ai')._sourceStamp(source)]]),
+        });
         for (const [i, row] of [channelPreview, { ...channelPreview, title: 'Offline channel', live: false }].entries()) {
             await h.db.run('INSERT INTO link_previews (message_scope, message_id, position, url, data) VALUES (?, ?, ?, ?, ?)',
                 ['chat', PREVIEW, i, row.url, JSON.stringify(row)]);
@@ -250,6 +267,7 @@ const pileOrder = (f) => f.pile.map(face => face.state || (face.guest ? 'guest' 
                 await view('(document.querySelector("#oc-feed").scrollTop = 0)');
                 await view('document.fonts.ready.then(() => new Promise(resolve => requestAnimationFrame(() => resolve(true))))');
                 const facts = await view(measure);
+                assert.equal(facts.titleLabel.trim(), width < 600 ? 'Global' : 'Global chat', width + 'px responsive title');
                 if (shotDir) {
                     const { data } = await page.send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: false });
                     fs.writeFileSync(path.join(shotDir, 'global-chat-' + width + '-' + theme + '.png'), Buffer.from(data, 'base64'));
@@ -279,13 +297,25 @@ const pileOrder = (f) => f.pile.map(face => face.state || (face.guest ? 'guest' 
                         focus: document.activeElement === search.querySelector('input') };
                     escape(search);
                     searchFacts.closed = !document.querySelector('.oc-find-pop') && document.activeElement === find;
+                    // Both openers show the one Global overview & timeline dialog (global-timeline.js); the inline
+                    // panel stays shut behind it, and closing it gives focus back to the opener.
                     const insight = document.querySelector('.oc-global-toolbar .oc-insight');
-                    insight.open = true;
-                    const insightPanel = insight.querySelector('.oc-insight-pop');
-                    await settled(insightPanel);
-                    const overview = rect(insightPanel);
-                    insight.open = false;
-                    return { roster, search: searchFacts, overview };
+                    const ticker = document.querySelector('[data-oc-ticker]');
+                    const dialog = document.getElementById('oc-global-timeline');
+                    // The dialog's close event, where focus goes back, comes after close() returns.
+                    const closeDialog = () => new Promise((resolve) => { dialog.addEventListener('close', () => setTimeout(resolve), { once: true }); dialog.querySelector('[data-timeline-close]').click(); });
+                    ticker.click();
+                    await settled(dialog);
+                    const openedFromBanner = dialog.open && !insight.open && ticker.getAttribute('aria-expanded') === 'true';
+                    const overview = rect(dialog);
+                    await closeDialog();
+                    const dismissesToBanner = !dialog.open && !insight.open && document.activeElement === ticker && ticker.getAttribute('aria-expanded') === 'false';
+                    const sparkle = insight.querySelector('summary');
+                    const desktopTool = sparkle.getClientRects().length > 0;
+                    if (desktopTool) sparkle.click();
+                    const opensFromSparkle = desktopTool && dialog.open && !insight.open;
+                    if (dialog.open) await closeDialog();
+                    return { roster, search: searchFacts, overview, openedFromBanner, dismissesToBanner, opensFromSparkle };
                 }.toString() + ')()');
                 let nav = null;
                 if (facts.toolbar) {
@@ -305,12 +335,12 @@ const pileOrder = (f) => f.pile.map(face => face.state || (face.guest ? 'guest' 
                     // Model a wider user/system font: use up the measured slack plus 5 px. One fewer
                     // overlapping face is sufficient. This exercises the resize/font path without changing the roster.
                     const slack = Math.max(0, facts.identity.right - facts.dot.right);
-                    const spread = facts.tracking + (slack + 5) / 'Global chat'.length;
+                    const spread = facts.tracking + (slack + 5) / facts.titleLabel.length;
                     await view("document.getElementById('oc-h').style.letterSpacing = " + JSON.stringify(spread + 'px'));
                     await b.eventually(async () => {
                         const now = await view(measure);
                         assertTitle(now, width + 'px ' + theme + ' wider font');
-                        assert.ok(now.head.height <= 60, 'wider font still fits a single toolbar row');
+                        assert.ok(now.head.height <= 104, 'wider font still fits the title and filters');
                         assert.equal(now.pile.length, facts.pile.length - 1, 'give back only one face to the wider title');
                         assert.ok(now.controls.every(r => r.width >= 44 && r.height >= 44 && r.right <= width), 'wider font leaves every 44 px tool reachable');
                         assert.equal(now.pile.at(-1).count, '+' + (6 - now.pile.length), 'overflow still counts the hidden faces');
@@ -320,6 +350,49 @@ const pileOrder = (f) => f.pile.map(face => face.state || (face.guest ? 'guest' 
                     await b.eventually(async () => assert.deepEqual(pileOrder(await view(measure)), pileOrder(facts), 'original font restores the faces'));
                     await view('document.dispatchEvent(new Event("fixture-hidden-roster"))');
                     hiddenGuest = await view('[!!document.querySelector(".oc-here-guest"),document.querySelector(".oc-here-more-n")?.textContent]');
+                }
+                if (width === 1280 && theme === 'dark') {
+                    for (const limit of [599, 600, 899, 900]) {
+                        await page.send('Emulation.setDeviceMetricsOverride', { width: limit, height: 900, deviceScaleFactor: 1, mobile: false });
+                        await b.eventually(async () => {
+                            const current = await view(measure);
+                            assert.equal(current.width, limit);
+                            assert.equal(current.titleLabel.trim(), limit < 600 ? 'Global' : 'Global chat');
+                            assert.equal(current.sparkle, limit >= 900);
+                        });
+                    }
+                }
+                if (width === 390) {
+                    // A phone held sideways (the owner, 12-28: "This interface is terrible on mobile."): the messages had 16 px of
+                    // 170 and the filters lay over the day's line. The host's own bar is 48 px here.
+                    const low = async (height, why, check) => {
+                        await page.send('Emulation.setDeviceMetricsOverride', { width: 440, height: height + 48, deviceScaleFactor: 1, mobile: false });
+                        await b.eventually(async () => {
+                            const v = await view('(' + function () {
+                                const r = (s) => { const n = document.querySelector(s); if (!n || !n.getClientRects().length) return null; const x = n.getBoundingClientRect(); return { top: x.top, bottom: x.bottom, h: x.height }; };
+                                return { vh: innerHeight, head: r('.oc-chan-head'), filters: r('#oc-global-filters'), day: r('.oc-global-dayline'), feed: r('#oc-feed'), dock: r('.oc-dock'), box: r('#oc-compose textarea') };
+                            }.toString() + ')()');
+                            const key = why + ' ' + theme + ' ' + JSON.stringify(v);
+                            assert.equal(v.vh, height, key);
+                            assert.ok(v.box && v.box.bottom <= v.vh + 1, 'the box to write in is on the screen: ' + key);
+                            assert.ok(v.feed.top >= (v.filters || v.head || { bottom: 0 }).bottom - 1 && v.feed.bottom <= v.dock.top + 1, 'no row lies over another: ' + key);
+                            check(v, key);
+                        });
+                    };
+                    await low(321, 'sideways', (v, key) => {
+                        assert.ok(v.feed.h >= v.vh * 0.55, 'the messages have most of the height: ' + key);
+                        assert.ok(v.head.h <= 46 && !v.filters && !v.day, 'one row over them: ' + key);
+                    });
+                    await view('document.querySelectorAll("#oc-global-filters button")[1].click()');
+                    await low(320, 'a filter is on', (v, key) => assert.ok(v.filters && v.feed.h >= v.vh * 0.4, 'its row stays, to see it and to take it off: ' + key));
+                    await view('document.querySelectorAll("#oc-global-filters button")[0].click()');
+                    await low(150, 'with a keyboard', (v, key) => assert.ok(!v.head && v.feed.h >= v.vh * 0.5, 'only the talk and the box: ' + key));
+                    await low(321, 'sideways again', (v, key) => assert.ok(v.head, key));
+                    await view('document.getElementById("oc-find").click()');
+                    await low(150, 'the search brings the keyboard', (v, key) => assert.ok(v.head, 'its field stays: ' + key));
+                    assert.ok(await view('(() => { const f = document.querySelector(".oc-find-pop input"), r = f.getBoundingClientRect(); return r.height >= 40 && r.top >= 0 && r.bottom <= innerHeight && document.activeElement === f; })()'), 'the search field is whole on that screen');
+                    await view('document.querySelector(".oc-find-pop").dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))');
+                    await low(150, 'the search is shut', (v, key) => assert.ok(!v.head, key));
                 }
                 observed.push({ approx: width, theme, facts, nav, popovers, resized, hiddenGuest, widerFont });
             } finally { try { if (page) await page.close(); } finally { await ctx.dispose(); } }
@@ -336,13 +409,15 @@ const pileOrder = (f) => f.pile.map(face => face.state || (face.guest ? 'guest' 
         const key = approx + 'px ' + theme;
         assert.equal(f.width, approx, key + ' exact iframe width');
         assert.equal(f.palette, palettes[theme]['--bg-secondary'], key + ' uses the host’s palette');
-        assert.ok(f.toolbar && f.head.height <= 60, key + ' compact Global toolbar');
+        assert.ok(f.toolbar && f.head.height <= (approx < 900 ? 104 : 60), key + ' compact Global toolbar');
         const fits = (r) => r.width > 0 && r.left >= -1 && r.right <= f.width + 1 && r.bottom <= f.height + 1;
         const hit = (r) => r.width >= 44 && r.height >= 44;
+        assert.equal(f.titleLabel.trim(), approx < 600 ? 'Global' : 'Global chat', key + ' responsive title');
+        assert.equal(f.sparkle, approx >= 900, key + ' desktop-only sparkle');
         assertTitle(f, key);
-        assert.ok(f.controls.every((r) => r && hit(r) && Math.abs(r.mid - f.head.mid) < 3), key + ' aligned 44 px tools');
+        assert.ok(f.controls.every((r) => r && hit(r) && Math.abs(r.mid - f.identity.mid) < 3), key + ' aligned 44 px tools');
         assert.ok(f.controls.every((r, i) => r.x >= 0 && r.right <= f.width + 1 && (i === 0 || r.x >= f.controls[i - 1].right - 1)), key + ' no clipped or overlapping tools');
-        assert.ok(f.glyphSizes.length >= 4 && f.glyphSizes.every(([w, h]) => w === 22 && h === 22), key + ' matching 22 px toolbar glyphs');
+        assert.ok(f.glyphSizes.length >= (approx >= 900 ? 4 : 3) && f.glyphSizes.every(([w, h]) => w === 22 && h === 22), key + ' matching 22 px toolbar glyphs');
         assert.equal(f.a11y.startsWith("5 here, 1 live: who's here"), true, key + ' accessible roster count');
         assert.equal(f.label, '5 here · 1 live');
         assert.equal(f.labelWidth > 1, approx === 1280, key + ' visible desktop count, mobile facepile');
@@ -368,7 +443,10 @@ const pileOrder = (f) => f.pile.map(face => face.state || (face.guest ? 'guest' 
         assert.ok(f.filters.length === 3 && f.filters.every(hit), key + ' filter targets');
         assert.ok(f.composer.length >= 3 && f.composer.every(hit), key + ' composer controls');
         assert.equal(f.placeholder, f.muted, key + ' composer inherits the host’s readable muted ink');
-        const { roster, search, overview } = popovers;
+        const { roster, search, overview, openedFromBanner, dismissesToBanner, opensFromSparkle } = popovers;
+        assert.ok(openedFromBanner, key + ' banner opens the overview & timeline dialog, not the inline panel');
+        assert.ok(dismissesToBanner, key + ' closing the dialog returns focus to the banner');
+        assert.equal(opensFromSparkle, approx >= 900, key + ' desktop sparkle opens the same dialog');
         assert.ok([roster.box, search.box, overview].every(fits), key + ' roster, search and AI menus stay inside the frame');
         assert.ok([roster.close, search.close, ...roster.links].every(hit) && search.input.height >= 44, key + ' overlay controls are reachable at 44 px');
         assert.deepEqual(roster.labels, ['Live now · 1', 'Here · 1']);

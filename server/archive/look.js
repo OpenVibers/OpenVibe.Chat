@@ -109,12 +109,18 @@ function platformMark(slug) {
     return `<span class="ov-logs-plat"${b ? ` style="--pc:${b.hex}"` : ''} title="${esc(name)}">${b ? brands.svg(s, { size: 12, title: name }) : esc(s === 'rs' ? 'RS' : name.slice(0, 2))}</span>`;
 }
 
+// A person's page. /logs/u/<name>.md is the Markdown form of /logs/u/<name> (server/web/agent-pages.js), so a name that
+// itself ends in ".md" (a YouTube handle may) keeps a slash after it: without it its own page answered another person's lines.
+function personPath(name) {
+    const seg = encodeURIComponent(String(name || ''));
+    return `/logs/u/${seg}${seg.endsWith('.md') ? '/' : ''}`;
+}
 function authorHref(a, tz = null) {
     if (String(a.name || '').includes(BAR)) return null;   // the address would be the covered name
-    if (a.kind === 'relay') return `/logs/u/${encodeURIComponent(a.name || '')}?platform=${encodeURIComponent(a.platform || '')}${tz ? `&tz=${encodeURIComponent(tz)}` : ''}`;
+    if (a.kind === 'relay') return `${personPath(a.name)}?platform=${encodeURIComponent(a.platform || '')}${tz ? `&tz=${encodeURIComponent(tz)}` : ''}`;
     // An account links by its stable subject only: old messages of a renamed account still land on the same page. Rows without
     // a subject have no durable identity (a name link could open the wrong person's history), so the name stays plain.
-    if (a.kind === 'account' && a.subjectId) return `/logs/u/${encodeURIComponent(a.subjectId)}${tzQuery(tz)}`;
+    if (a.kind === 'account' && a.subjectId) return `${personPath(a.subjectId)}${tzQuery(tz)}`;
     return null;
 }
 // Keep the archive's JSON author projection and real names intact; only the anonymous placeholder is copy.
@@ -248,5 +254,5 @@ var c=r.querySelector('[data-copy]');if(c&&navigator.clipboard){c.hidden=false;c
 
 module.exports = {
     CSS, SCRIPT, PLATFORM_NAMES, platformName, isoOf, clockOf, dayTitle, dayChip, whenWords, exactWords, tzQuery, icon,
-    platformMark, authorHref, authorLabel, placeOf, placeHtml, messageList, platformPick, zoneNote, bars, linkedTexts,
+    platformMark, personPath, authorHref, authorLabel, placeOf, placeHtml, messageList, platformPick, zoneNote, bars, linkedTexts,
 };

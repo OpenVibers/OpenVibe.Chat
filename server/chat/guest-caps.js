@@ -1,27 +1,24 @@
 'use strict';
 /**
- * Guests' chat, capped by the day (2026-11-20; the plan's §V.1 guests, the owner's register #801: "Let guests/anons use
- * OpenVibe.chat … with abuse prevention, severe rate limits, and possibly a global cap"; research guests-and-feed §6.5).
+ * Anons' chat has no daily end (the owner, 2026-12-29: "it shouldnt limit anon chats"). An anon writes in global chat and in the
+ * stream chats that allow anons as often as an account does: a line a second, the repeat guard, the filters, bans and each
+ * channel's own rules are what holds a flood back (chat-server handleChatMessage).
  *
- * A guest (no account) writes in global chat and in stream chats that allow it, as before, and now with:
- *   - 20 messages a UTC day per guest, then "sign in (free) to keep chatting";
- *   - 3 of them with a link;
- *   - 5,000 guest messages a day across Chat, then guest writing rests until tomorrow (a breaker: reading never stops,
- *     and accounts are not touched).
- * A guest is its address here, as Chat names guests (chat-server getAnonIdForConnection). Counts are in memory under
- * keyed hashes (a key made at start, never an address in the clear) and start again with the day, or a restart: caps
- * against floods, not a ledger. Settings: CHAT_GUEST_MESSAGES_PER_DAY, CHAT_GUEST_LINKS_PER_DAY,
- * CHAT_GUEST_MESSAGES_PER_DAY_ALL.
+ * What was a cap from 2026-11-20 on (20 messages and 3 links a day each, 5,000 for all of them) is a brake for a flood nothing
+ * else stops: off, and set by hand in the service's settings, a number above 0 each: CHAT_GUEST_MESSAGES_PER_DAY,
+ * CHAT_GUEST_LINKS_PER_DAY, CHAT_GUEST_MESSAGES_PER_DAY_ALL. Counts are in memory under keyed hashes (a key made at start,
+ * never an address in the clear) and start again with the day, or a restart.
  */
 const crypto = require('crypto');
 
 const LINK = /\bhttps?:\/\/|\bwww\.[a-z0-9-]+\.[a-z]/i;
-const num = (v, d) => { const n = Number(v); return Number.isFinite(n) && n >= 0 ? Math.floor(n) : d; };
+/** A number above 0 is a cap; nothing, 0 and anything else is none. */
+const cap = (v) => { const n = Math.floor(Number(v)); return Number.isFinite(n) && n > 0 ? n : Infinity; };
 
 function createGuestCaps({
-    perDay = num(process.env.CHAT_GUEST_MESSAGES_PER_DAY, 20),
-    linksPerDay = num(process.env.CHAT_GUEST_LINKS_PER_DAY, 3),
-    allPerDay = num(process.env.CHAT_GUEST_MESSAGES_PER_DAY_ALL, 5000),
+    perDay = cap(process.env.CHAT_GUEST_MESSAGES_PER_DAY),
+    linksPerDay = cap(process.env.CHAT_GUEST_LINKS_PER_DAY),
+    allPerDay = cap(process.env.CHAT_GUEST_MESSAGES_PER_DAY_ALL),
     now = Date.now,
 } = {}) {
     const secret = crypto.randomBytes(32);

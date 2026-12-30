@@ -1,6 +1,7 @@
 'use strict';
-// Guests' chat, capped by the day (server/chat/guest-caps.js; 2026-11-20, the plan's §V.1 guests, the owner's register
-// #801: "Let guests/anons use OpenVibe.chat … with abuse prevention, severe rate limits, and possibly a global cap").
+// Anons write as often as they like (server/chat/guest-caps.js; the owner, 2026-12-29: "it shouldnt limit anon chats"). The
+// caps a day are a brake for a flood, off unless the service's settings name a number:
+//   - nothing set: a thousand lines and a hundred links from one address, nothing refused;
 //   - the caps alone: a guest's messages a day, the links among them, all guests' messages a day, the next day afresh,
 //     and no address kept in the clear;
 //   - in a stream chat over a real socket: a guest's messages go out until the cap, then a system line says to sign in
@@ -12,6 +13,14 @@ const { boot, suite } = require('./helpers');
 const { createGuestCaps } = require('../server/chat/guest-caps');
 const t = suite('guest chat caps');
 let h;
+
+t('no caps unless they are set', async () => {
+    const said = (c) => Array.from({ length: 1000 }, (_, n) => c.take('203.0.113.7', n % 10 ? `line ${n}` : `https://openvibe.live/${n}`)).filter(Boolean);
+    assert.deepStrictEqual(said(createGuestCaps()), []);
+    const env = { CHAT_GUEST_MESSAGES_PER_DAY: '0', CHAT_GUEST_LINKS_PER_DAY: '', CHAT_GUEST_MESSAGES_PER_DAY_ALL: 'none' };
+    try { Object.assign(process.env, env); assert.deepStrictEqual(said(createGuestCaps()), [], '0 and no number are no cap'); process.env.CHAT_GUEST_MESSAGES_PER_DAY = '5'; assert.strictEqual(said(createGuestCaps()).length, 995, 'a number is'); }
+    finally { for (const k of Object.keys(env)) delete process.env[k]; }
+});
 
 t('the caps: per guest, its links, all guests, the next day', async () => {
     let now = Date.parse('2026-11-20T10:00:00Z');

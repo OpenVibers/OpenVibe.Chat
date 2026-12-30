@@ -54,8 +54,11 @@ function eventOf(m) {
         const name = creator || streamerOf(m, null, VOD_NAME_RE);
         return { kind: 'vod', creator, url: meta.url, thumb: ownUrl(meta.thumbnail_url), title: meta.title ? String(meta.title).slice(0, 160) : 'A saved broadcast', sub: `${name} saved a broadcast`, badge: meta.duration ? length(meta.duration) : '', action: 'Watch' };
     }
-    if (meta.kind === 'deploy' && Array.isArray(meta.commits) && meta.commits.length) {
+    // The lines are what people can use now: public-rows.js leaves out the switched-off ones before both renderings.
+    if (meta.kind === 'deploy' && Array.isArray(meta.commits)) {
         const subjects = meta.commits.map((c) => String((c && c.subject) || '').replace(/\s*\(#\d+\)\s*$/, '').replace(/\s*\((?=[^)]*[\/<>`{}=_])[^)]*\)/g, '').replace(/\s{2,}/g, ' ').trim()).filter(Boolean);
+        // None left: the card's short form, without a list.
+        if (!subjects.length) return { kind: 'deploy', url: 'https://openvibe.network/updates', title: 'Updates shipped', action: 'See what shipped' };
         return { kind: 'deploy', url: 'https://openvibe.network/updates', title: `${subjects.length} update${subjects.length === 1 ? '' : 's'} shipped`, items: subjects.slice(0, 3), more: Math.max(0, subjects.length - 3), action: 'See what shipped' };
     }
     const r = RUNDOWN_RE.exec(String(m.message || ''));

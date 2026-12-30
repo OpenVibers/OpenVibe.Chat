@@ -32,6 +32,7 @@ const ATTEMPTS_MS = [5000, 20000, 45000];        // clients reconnect with backo
 // up after a long outage): the card would sit under hours of chat with an old time.
 const RELEASE_MAX_AGE_MS = 6 * 60 * 60 * 1000;
 const HASH_RE = /^[0-9a-f]{40}$/;
+const { sanitizePublicMetadata } = require('./public-rows');
 
 // The notice for the announcing boot, kept for a while so clients that reconnect late still get it exactly once.
 const REPLAY_MS = 15 * 60 * 1000;
@@ -47,7 +48,19 @@ const cleanCommits = (commits) => (Array.isArray(commits) ? commits : []).filter
     hash: c.hash, short: String(c.short || c.hash.slice(0, 7)).slice(0, 12), date: String(c.date || ''), subject: String(c.subject || '').slice(0, 200),
 }));
 
-const plainText = (meta) => `🚀 ${meta.commits.length} update${meta.commits.length === 1 ? '' : 's'} shipped: ${meta.commits.slice(0, 3).map(c => c.subject).join(' · ')}${meta.commits.length > 3 ? ` · and ${meta.commits.length - 3} more` : ''}`;
+/**
+ * The card as people get it: public-rows.js's one rule, so the live push, the replay and the row's text list what the
+ * history API and the first page list (switched-off work left out, "(still off)", "behind CHAT_X"). The stored
+ * metadata keeps every commit.
+ */
+const publicCard = (meta) => sanitizePublicMetadata({ ...meta, kind: 'deploy' }) || { kind: 'deploy', commits: [] };
+
+/** The row's text (search and text-only surfaces), from the commits people can use now; none: the short form. */
+const plainText = (meta) => {
+    const on = publicCard(meta).commits || [];
+    if (!on.length) return '🚀 Updates shipped';
+    return `🚀 ${on.length} update${on.length === 1 ? '' : 's'} shipped: ${on.slice(0, 3).map(c => c.subject).join(' · ')}${on.length > 3 ? ` · and ${on.length - 3} more` : ''}`;
+};
 
 /**
  * The recent deploy card to fold into, or null when a person has spoken since it. The card is the
@@ -119,7 +132,9 @@ async function claimRelease(db, { head, commits, via, eventId = null, now = Date
 
 /** Push the card to every connected client (three passes: clients reconnect with backoff) and keep it for late joiners. */
 function broadcast({ chatServer, saved, list, log = console }) {
-    const payload = JSON.stringify({ type: 'update', kind: 'deploy', id: saved.id, fresh: list.map(c => c.hash), url: '/updates', timestamp: saved.meta.updated_at, ...saved.meta });
+    // The frame carries the public card, not the stored row. `fresh` stays the release's own hashes: Live's client
+    // leaves a card where it is when none of them is on it, which is right for a release of only switched-off work.
+    const payload = JSON.stringify({ type: 'update', kind: 'deploy', id: saved.id, fresh: list.map(c => c.hash), url: '/updates', timestamp: saved.meta.updated_at, ...publicCard(saved.meta) });
     const sent = new WeakSet();
     _live = { payload, until: Date.now() + REPLAY_MS, sent };
     const push = () => {

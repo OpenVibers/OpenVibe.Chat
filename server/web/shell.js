@@ -36,7 +36,7 @@ const APP_BAR = [
     { label: 'You', href: '/settings', icon: 'user', page: 'settings' },
 ];
 
-/** One icon button: 40 px on a computer, 44 px on a phone (chat-shell.css), never a bare glyph at a random size. */
+/** One icon button: 44 px at every width (chat-shell.css), never a bare glyph at a random size. */
 const iconBtn = (href, label, svg, extra = '') => `<a class="oc-icon-btn" href="${esc(href)}" aria-label="${esc(label)}" title="${esc(label)}"${extra}>${svg}</a>`;
 
 /** What the rail and a server's sheet need of each server (servers.list(me).mine). */
@@ -317,7 +317,7 @@ const toList = `<button type="button" class="oc-icon-btn oc-tolist" data-oc-pane
 function channelHeader(o = {}) {
     const kind = o.kind === 'voice' ? IC.voice : '<span class="oc-chan-hash" aria-hidden="true">#</span>';
     return `<header class="oc-chan-head">
-${toList}<h2 id="oc-chan-h" class="oc-chan-title">${kind}${esc(o.name || '')}</h2>
+${toList}<h2 id="oc-chan-h" class="oc-chan-title">${kind}<span class="oc-chan-title-text" title="${esc(o.name || '')}">${esc(o.name || '')}</span></h2>
 ${o.topic ? `<span class="oc-muted oc-chan-topic">${esc(o.topic)}</span>` : ''}
 <span class="oc-chan-tools">
 <button type="button" class="oc-icon-btn oc-members-toggle" data-oc-panel="members" aria-label="Show the people" title="People" aria-pressed="false">${IC.members}</button>

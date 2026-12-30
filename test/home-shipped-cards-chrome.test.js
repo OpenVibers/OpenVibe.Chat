@@ -19,7 +19,8 @@ const b = require('openvibe-shared/browser-harness');
 if (process.env.OV_SKIP_BROWSER === '1' || !b.findChrome()) { console.log('home-shipped-cards-chrome: skipped (no Chrome)'); process.exit(0); }
 
 const WEB = path.join(__dirname, '..', 'public', 'web');
-const { rowHtml } = require('../server/web/event-cards');
+const { rowHtml, eventOf } = require('../server/web/event-cards');
+const { publicRows } = require('../server/chat/public-rows');
 const thumb = 'data:image/gif;base64,R0lGODlhAQABAAAAACw=';
 const time = (m) => ({ iso: `2026-12-18T09:${String(m).padStart(2, '0')}:00.000Z`, text: `09:${String(m).padStart(2, '0')}` });
 const updates = Array.from({ length: 12 }, (_, i) => [
@@ -36,10 +37,14 @@ const updates = Array.from({ length: 12 }, (_, i) => [
     'Live: AI viewers follow the live count',
     'Link: release signing checks pass on macOS',
 ][i]);
+const stored = (subjects) => eventOf(publicRows([{ message_type: 'system', metadata: JSON.stringify({ kind: 'deploy', commits: subjects.map((subject) => ({ subject })) }) }])[0]);
 const FEED = [
     rowHtml({ kind: 'live', url: 'https://openvibe.live/@alex', thumb, title: 'Alex is live', sub: 'Building a tiny robot arm with a Raspberry Pi and a stack of old servos', action: 'Watch' }, 1, time(1)),
     rowHtml({ kind: 'vod', url: 'https://openvibe.live/vod/1', thumb, title: 'Building a tiny robot arm from old printer parts with servos, a Raspberry Pi and a very long late-night stream archive edition', sub: 'Alex saved a broadcast', badge: '1h 07m', action: 'Watch' }, 2, time(2)),
-    rowHtml({ kind: 'deploy', url: 'https://openvibe.network/updates', title: '12 updates shipped', items: updates.slice(0, 3), more: 9, action: 'See what shipped' }, 3, time(3)),
+    // 12-29: a stored card read as a page reads it (public-rows.js): the lines still switched off are left out, and a card
+    // whose every line is off is the short card.
+    rowHtml(stored(['Calls: screen share (still off)', 'Rooms: polls behind CHAT_POLLS', ...updates]), 3, time(3)),
+    rowHtml(stored(['Calls: new relay (still off)']), 5, time(5)),
     rowHtml({ kind: 'rundown', url: 'https://openvibe.live/rundown/e/1', title: 'Alex Decodes the Amazon Job Role Maze', sub: "From Alex's stream", action: 'Read' }, 4, time(4)),
 ].join('\n');
 const PAGE = `<!doctype html><html lang="en" data-theme="dark"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -85,15 +90,20 @@ const server = http.createServer((req, res) => {
                             whiteSpace: getComputedStyle(at).whiteSpace } : null };
                 };
                 const dep = card('deploy'), items = [...dep.querySelectorAll('.oc-ev-items li')];
+                const short = document.querySelector('.oc-feed.is-grouped > .oc-ev-row--deploy[data-id="5"] > .oc-ev');
+                const sr = short.getBoundingClientRect(), sg = short.querySelector('.oc-ev-go').getBoundingClientRect();
                 return {
                     overflow: document.documentElement.scrollWidth - innerWidth,
                     live: info('live'), vod: info('vod'), deploy: info('deploy'), rundown: info('rundown'),
                     pic: { live: pic('live'), vod: pic('vod') },
+                    short: { list: !!short.querySelector('.oc-ev-items'), title: short.querySelector('.oc-ev-title').textContent, goInside: sg.left >= sr.left - .5 && sg.right <= sr.right + .5, goH: sg.height },
                     deployItems: items.map((li) => ({ text: li.textContent, w: li.getBoundingClientRect().width, sh: li.scrollHeight, ch: li.clientHeight })),
                 };
             })()`);
             if (process.env.SHOTS) { const { data } = await pg.send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: true }); fs.writeFileSync(path.join(process.env.SHOTS, `shipped-cards-${width}.png`), Buffer.from(data, 'base64')); }
             assert.ok(s.overflow <= 0, `${width}: no sideways scroll (${s.overflow})`);
+            assert.deepStrictEqual(s.deployItems.map((it) => it.text), [...updates.slice(0, 3), 'and 9 more'], `${width}: only what people can use now`);
+            assert.ok(!s.short.list && s.short.title === 'Updates shipped' && s.short.goInside, `${width}: every line off is the short card, no empty list`);
             // The phone gives every card body room; the update card's full width lets its list read and its control sit below.
             for (const [kind, minBody] of [['live', 120], ['vod', 120], ['deploy', 230], ['rundown', 190]]) {
                 assert.ok(s[kind].body.w >= minBody, `${width}: ${kind} body is readable (${s[kind].body.w})`);

@@ -42,7 +42,7 @@ t('an open is recorded once per person and day; DMs record nothing; the page ref
 
     const first = await getPage(`/r/${room.slug}`, ann);
     assert.strictEqual(first.status, 200);
-    assert.ok(first.text.includes(`"openRef":{"service":"chat","kind":"room","id":"${room.id}","site":"chat","creator":"${ann.subject_id}"}`), 'the room ref is chat:room:<room id> site chat with the owner creator');
+    assert.ok(first.text.includes(`"openRef":{"service":"chat","kind":"room","id":"${room.id}","site":"chat"}`), 'the room ref is chat:room:<room id> site chat');
     assert.strictEqual(await rows(), 1);
     await getPage(`/r/${room.slug}`, ann);
     assert.strictEqual(await rows(), 1, 'the same person opening twice today is one person');
@@ -105,7 +105,7 @@ t('a server channel page records its room open and carries the room ref', async 
     const chan = await h.db.get("SELECT r.id FROM rooms r JOIN chat_servers s ON s.id = r.server_id WHERE s.slug = 'audience-server' AND r.channel_slug = 'general'");
     const page = await getPage('/s/audience-server/general', ann);
     assert.strictEqual(page.status, 200);
-    assert.ok(page.text.includes(`"openRef":{"service":"chat","kind":"room","id":"${chan.id}","site":"chat","creator":"${ann.subject_id}"}`), 'the channel page opens its room');
+    assert.ok(page.text.includes(`"openRef":{"service":"chat","kind":"room","id":"${chan.id}","site":"chat"}`), 'the channel page opens its room');
     const opens = Number((await h.db.get('SELECT COUNT(*) AS n FROM room_audience_opens WHERE room_key = ?', [String(chan.id)])).n);
     assert.strictEqual(opens, 1, 'the channel open was recorded for the audience');
 });

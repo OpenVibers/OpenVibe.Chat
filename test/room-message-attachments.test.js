@@ -16,7 +16,7 @@ const { ids } = require('openvibe-contracts');
 const { boot, suite } = require('./helpers');
 
 const t = suite('room-message-attachments');
-let h, ann, bob, media;
+let h, ann, bob, media, owedRoom;
 const api = (method, path, u, body) => h.http(method, `/api/chat/rooms${path}`, { token: u && u.token, body });
 const page = async (path, u) => await fetch(`${h.base}${path}`, { headers: { cookie: `ov_token=${u.token}` } }).then((r) => r.text());
 // A room of its own for every step: a room's rate limit (six messages in ten seconds) would stop the next step.
@@ -48,8 +48,10 @@ t('boot', async () => {
         if (!m) return answer(404, { detail: 'not found' });
         const one = files.get(m[1]);
         if (!one || (subject && one.subject !== subject)) return answer(404, { code: 'media.attachment.not_found', detail: 'no such attachment for this person' });
+        if (opts.method === 'DELETE' && media.down) return answer(503, { detail: 'Media is down' });
         if (opts.method === 'DELETE') { files.delete(m[1]); deletes.push(m[1]); return answer(204, {}); }
         if (opts.method === 'POST' && m[2] === '/keep') {
+            if (media.refuseKeep === m[1]) return answer(500, { detail: 'down' });
             const body = JSON.parse(opts.body || '{}');
             keeps.push({ id: m[1], subject, message_id: body.message_id });
             return answer(200, { id: m[1], message_id: body.message_id, kept_for: [body.message_id] });
@@ -204,7 +206,7 @@ t('nothing is drawn off openvibe.media', async () => {
 });
 
 t('the files go when the message is deleted', async () => {
-    const room = await newRoom('Owls Eight');
+    const room = owedRoom = await newRoom('Owls Eight');
     const id = `att_${ids.ulid()}`;
     media.add({ id, subject: ann.subject_id, kind: 'image', name: 'gone.png', mime: 'image/png', size: 3, url: `https://openvibe.media/a/${id}/gone.png` });
     const r = await api('POST', `/${room}/messages`, ann, { message: 'delete me', attachments: [{ media_attachment_id: id }] });
@@ -214,6 +216,76 @@ t('the files go when the message is deleted', async () => {
     assert.ok(media.deletes.includes(id), 'Media was asked to remove the file');
     const row = await h.db.get('SELECT * FROM room_message_attachments WHERE message_id = ?', [r.body.message.id]);
     assert.ok(!row, 'and the room keeps nothing of it');
+});
+
+t('a file Media could not delete when its message went is asked again until it is gone', async () => {
+    const room = owedRoom;   // the room above: a person creates at most ten rooms a minute
+    const id = `att_${ids.ulid()}`;
+    media.add({ id, subject: ann.subject_id, kind: 'image', name: 'later.png', mime: 'image/png', size: 3, url: `https://openvibe.media/a/${id}/later.png` });
+    const r = await api('POST', `/${room}/messages`, ann, { message: 'take it back', attachments: [{ media_attachment_id: id }] });
+    assert.strictEqual(r.status, 201, r.text);
+    media.down = true;
+    const del = await api('DELETE', `/${room}/messages/${r.body.message.id}`, ann);
+    assert.strictEqual(del.status, 200, del.text);
+    assert.ok(media.files.has(id), 'Media answered 503: the file is still there');
+    const owed = () => h.db.get('SELECT * FROM media_attachment_deletes WHERE attachment_id = ?', [id]);
+    assert.strictEqual((await owed()).owner_subject, ann.subject_id, 'it is owed to Media, as its uploader');
+    const deletes = require('../server/media/attachment-deletes');
+    await h.db.run("UPDATE media_attachment_deletes SET next_at = now() - interval '1 second' WHERE attachment_id = ?", [id]);
+    assert.strictEqual(await deletes.retry(), 0, 'still down: still owed');
+    assert.strictEqual(Number((await owed()).tries), 2);
+    media.down = false;
+    assert.strictEqual(await deletes.retry(), 0, 'not due yet: asked later each time');
+    await h.db.run("UPDATE media_attachment_deletes SET next_at = now() - interval '1 second' WHERE attachment_id = ?", [id]);
+    assert.strictEqual(await deletes.retry(), 1);
+    assert.ok(!media.files.has(id) && !(await owed()), 'gone from Media, and nothing is owed any more');
+});
+
+t('a delete whose files cannot be read deletes nothing (never "no files")', async () => {
+    const room = owedRoom;
+    const id = `att_${ids.ulid()}`;
+    media.add({ id, subject: ann.subject_id, kind: 'image', name: 'kept.png', mime: 'image/png', size: 3, url: `https://openvibe.media/a/${id}/kept.png` });
+    const r = await api('POST', `/${room}/messages`, ann, { message: 'stays', attachments: [{ media_attachment_id: id }] });
+    assert.strictEqual(r.status, 201, r.text);
+    const helper = require('../server/rooms/attachments');
+    const rowsOf = helper.rowsOf;
+    helper.rowsOf = async () => { throw new Error('the read failed'); };
+    let del;
+    try { del = await api('DELETE', `/${room}/messages/${r.body.message.id}`, ann); } finally { helper.rowsOf = rowsOf; }
+    assert.strictEqual(del.status, 500, del.text);
+    assert.strictEqual(Number((await h.db.get('SELECT is_deleted FROM room_messages WHERE id = ?', [r.body.message.id])).is_deleted), 0, 'the message stays, to be deleted again');
+    assert.ok(media.files.has(id));
+    const again = await api('DELETE', `/${room}/messages/${r.body.message.id}`, ann);
+    assert.strictEqual(again.status, 200, again.text);
+    assert.ok(!media.files.has(id));
+});
+
+t('a file two messages carry stays until the last one goes; a send Media refuses owes its files', async () => {
+    // Bob's room: Ann has made the most rooms a person may make in a minute.
+    const r0 = await h.http('POST', '/api/chat/rooms/', { token: bob.token, body: { name: 'Owls Shared' } });
+    assert.strictEqual(r0.status, 201, r0.text);
+    const room = r0.body.room.slug;
+    const shared = `att_${ids.ulid()}`;
+    media.add({ id: shared, subject: bob.subject_id, kind: 'image', name: 'twice.png', mime: 'image/png', size: 3, url: `https://openvibe.media/a/${shared}/twice.png` });
+    const one = await api('POST', `/${room}/messages`, bob, { message: 'first', attachments: [{ media_attachment_id: shared }] });
+    const two = await api('POST', `/${room}/messages`, bob, { message: 'second', attachments: [{ media_attachment_id: shared }] });
+    assert.strictEqual(one.status, 201, one.text);
+    assert.strictEqual(two.status, 201, two.text);
+    assert.strictEqual((await api('DELETE', `/${room}/messages/${one.body.message.id}`, bob)).status, 200);
+    assert.ok(!media.deletes.includes(shared) && media.files.has(shared), 'the other message still carries it');
+    assert.ok(!await h.db.get('SELECT 1 FROM media_attachment_deletes WHERE attachment_id = ?', [shared]), 'nothing is owed for it');
+    assert.strictEqual((await api('DELETE', `/${room}/messages/${two.body.message.id}`, bob)).status, 200);
+    assert.deepStrictEqual(media.deletes.filter((d) => d === shared), [shared], 'the last one takes it, asked once');
+    // The second file is refused at the keep: the message is taken back, and the file Media already kept goes too.
+    const keptFirst = `att_${ids.ulid()}`, refused = `att_${ids.ulid()}`;
+    for (const id of [keptFirst, refused]) media.add({ id, subject: bob.subject_id, kind: 'image', name: 'k.png', mime: 'image/png', size: 3, url: `https://openvibe.media/a/${id}/k.png` });
+    media.refuseKeep = refused;
+    const r = await api('POST', `/${room}/messages`, bob, { message: 'not kept', attachments: [{ media_attachment_id: keptFirst }, { media_attachment_id: refused }] });
+    media.refuseKeep = null;
+    assert.strictEqual(r.status, 502, r.text);
+    assert.ok(media.keeps.some((k) => k.id === keptFirst), 'Media had kept the first');
+    assert.deepStrictEqual(media.deletes.filter((d) => d === keptFirst || d === refused).sort(), [keptFirst, refused].sort());
+    assert.ok(!await h.db.get('SELECT 1 FROM media_attachment_deletes WHERE attachment_id = ANY(?)', [[keptFirst, refused]]));
 });
 
 t('the room hears a message with its files over the socket', async () => {

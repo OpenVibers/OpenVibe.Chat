@@ -39,6 +39,25 @@ t('new messages form one day, then week and month from the day', async () => {
     assert.strictEqual(incremented.summary, 'Alice discussed a game.', 'a capped model call does not discard earlier memory');
 });
 
+t('a line set to delete itself never goes into the notes', async () => {
+    const add = (message, at, autoDelete = null) => db.run(`INSERT INTO chat_messages (user_id, channel_user_id, username, subject_id, message, timestamp, auto_delete_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?)`, [person.id, channel.id, person.username, person.subject_id, message, at, autoDelete]);
+    const later = new Date(Date.now() + 3600e3).toISOString();
+    const before = (await memory.read(person.id, { channelId: channel.id }))[0].message_count;
+    await add('a kept line', yesterday());
+    await add('zebra words that delete themselves', yesterday(), later);
+    await memory.tick();
+    const day = (await memory.read(person.id, { channelId: channel.id, privateView: true }))[0];
+    assert.strictEqual(day.message_count, before + 1, 'only the kept line was read');
+    const twoDaysAgo = new Date(Date.now() - 2 * 86400000).toISOString().replace('T', ' ').replace('Z', '');
+    await add('zebra alone on its day', twoDaysAgo, later);
+    await memory.tick();
+    const stored = await db.all('SELECT level, period_start, summary, topics, highlights, catchphrases FROM person_chat_memory WHERE user_id = ?', [person.id]);
+    assert.ok(!stored.some((r) => r.level === 'day' && r.period_start === twoDaysAgo.slice(0, 10)), 'a day of only such lines makes no notes');
+    assert.ok(!JSON.stringify(stored).includes('zebra'), 'its words are in no note');
+    assert.strictEqual((await memory.read(person.id, { channelId: channel.id }))[0].message_count, before + 1, 'and the notes made before stay');
+});
+
 t('read exposes private fields only to the person or channel owner', async () => {
     const publicRead = await h.http('GET', `/api/v1/people/${person.username}/memory?channel=${channel.username}`);
     assert.strictEqual(publicRead.status, 200, publicRead.text);

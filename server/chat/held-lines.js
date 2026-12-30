@@ -1,24 +1,28 @@
 'use strict';
 /**
- * Rows of the history that not every reader gets: who gets a row, and with `held: { why }` or without. What is held is
- * decided by global-standard.js (heldFor and the run guard); the global room always applies it, a streamer's room unless its
- * streamer turned automod off (channel_moderation_settings.automod_off), and never to the streamer or their moderators.
+ * Lines a room holds back: who gets such a row, and with `held: { why }` or without.
+ *
+ * A streamer who turned Anti-Slur Nudge on (channel_moderation_settings.slur_filter_enabled) has lines with such words held in
+ * their room (the owner, 2026-12-29: "make this the per streamer setting", "thats how slur nudge should work instead of having
+ * the pop up"): the built-in words without the categories they switched off, their own words and patterns. The streamer and
+ * whoever moderates there have the line in red, with Show and Delete; nobody is told anything; their own lines are not judged.
+ * A line held in its room is held where Global shows the room. No other room holds anything, Global neither: only what nobody
+ * may say anywhere (moderation-utils neverAllowed) is held in every one.
  *
  * Such a row is saved with is_deleted = 1 and `held` set, so every reader of chat_messages leaves it out without knowing
- * about it. `release` puts it back: held = 'ok' (an admin: everywhere) or 'room' (a room's moderator: in that room;
- * 'room-sender' when it was held for who said it, which its words do not tell Global again).
+ * about it. `release` puts it back (held = 'ok').
  */
 const db = require('../db/database');
 const ctx = require('../live-context');
 const permissions = require('../auth/permissions');
 const standard = require('./global-standard');
+const words = require('./moderation-utils');
 
-const WHY = Object.freeze({ word: 'racist or hateful words', name: 'the name it was said under', sender: 'they kept trying' });
+const WHY = Object.freeze({ word: 'Anti-Slur Nudge', name: 'Anti-Slur Nudge, for the name it was said under', sender: 'Anti-Slur Nudge, they kept trying' });
 // What people write; a service's own lines are not judged.
 const WRITTEN = new Set(['chat', 'donation', 'command', 'tts', 'clip', 'channel-sound', 'soundboard']);
-const HELD = "cm.is_deleted = 1 AND cm.held IS NOT NULL AND cm.held NOT IN ('ok', 'room', 'room-sender')";
+const HELD = db.heldSql('cm.');
 const IN_GLOBAL = 'cm.is_global = 1 AND cm.stream_id IS NULL AND cm.channel_user_id IS NULL';
-const HELD_NOW = (held) => !!held && !['ok', 'room', 'room-sender'].includes(held);
 const MAX = 200;
 const isAdmin = (user) => permissions.isAdmin(user) || permissions.isOwner(user);
 
@@ -29,24 +33,41 @@ async function moderates(user, channelUserId) {
     const channel = await ctx.getChannelByUserId(channelUserId);
     return !!channel && await permissions.isChannelMod(user, channel.id);
 }
-/** Is automod on in this streamer's room? On unless they turned it off; a failed read counts as on. */
-async function automodOn(channelUserId) {
+/**
+ * The words this streamer's room holds: a check (text) → boolean, or null when it holds none (Anti-Slur Nudge off, a room whose
+ * streamer is not known here yet, a failed read).
+ */
+async function roomWords(channelUserId) {
+    if (!channelUserId) return null;
     try {
         const channel = await ctx.getChannelByUserId(channelUserId);
-        return !channel || !Number((await ctx.getChannelModerationSettings(channel.id)).automod_off);
-    } catch { return true; }
+        const s = channel ? await ctx.getChannelModerationSettings(channel.id) : null;
+        if (!s || !Number(s.slur_filter_enabled) || Number(s.automod_off)) return null;
+        const builtin = Number(s.slur_filter_use_builtin ?? 1) !== 0, terms = words.parseSlurFilterTerms(s.slur_filter_terms), patterns = words.parseRegexLines(s.slur_filter_regexes);
+        let off = [];
+        try { off = JSON.parse(s.slur_filter_disabled_categories || '[]'); } catch { /* none */ }
+        if (!Array.isArray(off)) off = [];
+        return (text) => !!text && ((builtin && words.hatefulExcept(text, off)) || (terms.length > 0 && words.containsConfiguredSlur(text, terms)) || (patterns.length > 0 && words.containsRegexSlur(text, patterns)));
+    } catch { return null; }
 }
-/** Does this streamer's room hold a line by this person? */
-const roomHolds = async (channelUserId, user) => !!channelUserId && await automodOn(channelUserId) && !await moderates(user, channelUserId);
+/** The same for this person: null for the streamer and whoever moderates there. */
+async function wordsOf(channelUserId, user) {
+    const hits = await roomWords(channelUserId);
+    return hits && !await moderates(user, channelUserId) ? hits : null;
+}
+/** Why this line by this person is held in this room, or null. `channelUserId`: the room's streamer; none in Global itself. */
+async function whyHeld(channelUserId, { message, username = null, display_name = null }, user = null) {
+    const never = standard.heldFor({ message, username, display_name });
+    if (never) return never;
+    const hits = await wordsOf(channelUserId, user);
+    return !hits ? null : hits(message) ? 'word' : hits(username) || hits(display_name) ? 'name' : null;
+}
 
 /** For a save nobody judged on the way (a relayed line, a sound, a tip's words): { why, hide } or null. */
-async function judge({ message, message_type, username, user_id, stream_id, channelUserId }) {
+async function judge({ message, message_type, username, user_id, channelUserId }) {
     if (!WRITTEN.has(message_type || 'chat')) return null;
-    const why = standard.heldFor({ message, username });
-    if (!why) return null;
-    if (!stream_id && !channelUserId) return { why, hide: true };
-    const user = user_id ? await ctx.getUserById(user_id).catch(() => null) : null;
-    return { why, hide: await roomHolds(channelUserId, user) };
+    const why = await whyHeld(channelUserId, { message, username }, user_id ? await ctx.getUserById(user_id).catch(() => null) : null);
+    return why ? { why, hide: true } : null;
 }
 
 /** Whose request this is: { user, admin, user_id, anon_id }. A guest is the number their address has already (never a new one). */
@@ -96,7 +117,7 @@ async function forReader(out, reader, { before = null, afterId = null, channelUs
     }
     let messages = out.messages.filter((r) => keep.has(r));
     if (!channelUsername) {
-        // Said in Global itself, and in a streamer's room that holds it too: Global shows every room's lines.
+        // Global shows every room's lines, so what a room holds is held here as well.
         const rows = await heldRows(out, reader, reader.admin, { room: `(${IN_GLOBAL} OR cm.channel_user_id IS NOT NULL)`, before, afterId });
         for (const r of rows) if (reader.admin) marks.set(Number(r.id), r.held);
         if (rows.length) own = true;
@@ -113,12 +134,6 @@ async function forRoom(out, reader, channelUserId, { before = null, afterId = nu
     const rows = await heldRows(out, reader, all, { room: 'cm.channel_user_id = ?', args: [Number(channelUserId)], before, afterId });
     if (all) for (const r of rows) marks.set(Number(r.id), r.held);
     return { messages: merge(out.messages, rows, up), marks, own: rows.length > 0 };
-}
-
-/** Global's rows without a quote that Global would hold back itself: a reply said in a room that shows the line it answers. */
-function withoutHeldQuotes(rows) {
-    for (const r of rows) if (r && r.reply_to && standard.heldFor({ message: r.reply_to.message, username: r.reply_to.username })) delete r.reply_to;
-    return rows;
 }
 
 /** After publicRows (which takes the raw column away): what who moderates is told about a held line. */
@@ -138,18 +153,15 @@ async function hold(ids, why) {
 /** May this person let this held line through or take it away? A room's line: who moderates the room. Global's: an admin. */
 const mayDecide = async (user, row) => isAdmin(user) || (!!row.channel_user_id && await moderates(user, row.channel_user_id));
 
-/** Somebody who may lets a held line through → { row (as history gives it), everywhere }, or null when it is not held. */
+/** Somebody who may lets a held line through → { row (as history gives it) }, or null when it is not held. */
 async function release(row, by) {
-    const everywhere = isAdmin(by), was = row.held;
-    if (row.is_deleted && !HELD_NOW(was)) return null;
-    if (!row.is_deleted && (!everywhere || was === 'ok' || !standard.heldFor(row))) return null;   // a room's own line that only Global holds
-    await db.releaseHeldLine(row.id, everywhere ? 'ok' : was === 'sender' ? 'room-sender' : 'room');
+    if (!db.isHeldRow(row) || !await db.releaseHeldLine(row.id, 'ok', row)) return null;   // deleted, edited or let through meanwhile
     require('./history-store').invalidate();
     try {
         await db.logModerationAction({ scope_type: row.stream_id ? 'stream' : 'site', scope_id: row.stream_id || undefined, actor_user_id: by && by.id, target_user_id: row.user_id || undefined,
             action_type: 'held_line_shown', details: { message_id: Number(row.id) } });
     } catch { /* the log is not the release */ }
-    return { row: await require('./history-store').globalRow(row.id), everywhere, wasGone: !!Number(row.is_deleted) };
+    return { row: await require('./history-store').globalRow(row.id) };
 }
 
-module.exports = { WHY, WRITTEN, HELD_NOW, withoutHeldQuotes, moderates, automodOn, roomHolds, judge, readerOf, forReader, forRoom, stamp, hold, mayDecide, release };
+module.exports = { WHY, WRITTEN, moderates, wordsOf, whyHeld, judge, readerOf, forReader, forRoom, stamp, hold, mayDecide, release };

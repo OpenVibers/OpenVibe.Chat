@@ -6,7 +6,7 @@ const FILTER = `cm.is_deleted = 0 AND cm.message_type != 'system'
     AND (cm.user_id IS NOT NULL OR cm.source_platform IS NULL OR NOT EXISTS (SELECT 1 FROM relay_log l
         WHERE (l.ai_forgotten_at IS NOT NULL OR l.archive_removed_at IS NOT NULL) AND ${COPY_OF_LOG_LINE}))
     AND COALESCE(cm.source_platform,'') != 'ai'
-    AND (cm.auto_delete_at IS NULL OR datetime(cm.auto_delete_at) > ov_now())`;
+    AND cm.auto_delete_at IS NULL`;   // a line set to delete itself is never read (server/db/database.js _CHAT_AI_WHERE)
 function legacyQuery({ threshold = 30, staleCutoffIso, sinceTs, limit = 1 } = {}) {
     return { sql: `
         SELECT cm.channel_user_id AS channel_id, MAX(cm.id) AS max_id,

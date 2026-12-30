@@ -128,7 +128,13 @@ async function ensureRoom(agentRoomId, { owner, name, subject, visibility = 'pub
     // on every read and post. A private storage room cannot leak during sync.
     const audience = 'private';
     if (existing) {
-        await db.run('UPDATE rooms SET visibility = ?, owner_id = COALESCE(NULLIF(owner_id, 0), ?), owner_subject = COALESCE(owner_subject, ?) WHERE id = ?', [audience, owner ? Number(owner.id) || 0 : 0, subject || null, existing.id]);
+        const sv = require('../web/server-views');
+        await db.tx(async () => {
+            await db.run('UPDATE rooms SET visibility = ?, owner_id = COALESCE(NULLIF(owner_id, 0), ?), owner_subject = COALESCE(owner_subject, ?) WHERE id = ?', [audience, owner ? Number(owner.id) || 0 : 0, subject || null, existing.id]);
+            // A room made public by an earlier release is bound in Media: going private ends it (queued with the change).
+            if (existing.visibility !== audience) await sv.queueOwnership(await sv.refsOfRooms([existing.id]));
+        });
+        if (existing.visibility !== audience) await sv.flushOwnershipOutbox().catch(() => false);
         await db.run('UPDATE agent_room_identities SET link_secret_hash = ? WHERE room_id = ?', [visibility === 'unlisted' ? linkSecretHash : null, existing.id]);
         if (audience === 'private') await db.run("DELETE FROM room_members WHERE room_id = ? AND role NOT IN ('owner', 'mod', 'blocked')", [existing.id]);
         if (owner) await db.run("INSERT INTO room_members (room_id, user_id, role) VALUES (?, ?, 'owner') ON CONFLICT (room_id, user_id) DO NOTHING", [existing.id, owner.id]);

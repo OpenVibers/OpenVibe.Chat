@@ -217,6 +217,26 @@ router.get('/gif/providers', optionalAuth, async (req, res) => {
     });
 });
 
+// A YouTube card's description, top comments and numbers now (youtube-data.js; the card says `details: true`). Public and
+// limited like the other public reads, and only for an address that has a card somewhere anybody may read: never a proxy.
+const linkDetailsLimit = limits('chat.link_details', { minute: 30, hour: 600 });
+router.get('/link-details', optionalAuth, linkDetailsLimit, async (req, res) => {
+    const youtube = require('./youtube-data');
+    const url = typeof req.query.url === 'string' ? req.query.url : '';
+    const id = youtube.videoIdOf(url);
+    const none = () => res.status(404).json({ error: 'No details for this address', code: 'link_details.not_found' });
+    try {
+        if (!id || !(await require('./link-previews').shownPublicly(url))) return none();
+        const out = await youtube.details(id);
+        if (!out) return none();
+        // Short: a line taken down takes its details with it within a minute (our own copy is kept an hour, youtube-data.js).
+        res.set('Cache-Control', 'public, max-age=60');
+        res.json(out);
+    } catch {
+        none();
+    }
+});
+
 router.get('/gif/trending', optionalAuth, gifLimit, async (req, res) => {
     try {
         const provider = normalizeGifProvider(req.query.provider);
@@ -329,18 +349,16 @@ router.patch('/messages/:id', requireAuth, limits('chat.message.edit', { minute:
     const id = Number(req.params.id);
     if (!Number.isSafeInteger(id) || id < 1) return res.status(404).json({ error: 'No such message' });
     try {
-        const { global_shown: shown, global_held: why, room_held: roomHeld, global_retract: retract, ...message } = await messageEdits.edit(id, req.user, req.body && req.body.message);
+        const { global_shown: shown, global_held: why, global_retract: retract, ...message } = await messageEdits.edit(id, req.user, req.body && req.body.message, { ip: req.ip });
         const frame = { type: 'chat_edited', id, message };
         const chatServer = require('./chat-server');
         const room = message.channel_user_id || message.stream_id ? { channelUserId: message.channel_user_id, streamId: message.stream_id } : null;
-        if (room && !(roomHeld && why)) await chatServer.broadcastToChannelRoom(message.channel_user_id, message.stream_id, frame);
-        // A mirrored line edited into what Global does not show stays edited in its own room and leaves Global, as a
-        // new line's run guard retracts it (chat-server): the new words never reach a Global socket. An edit that
-        // completes a slur spelled across the author's short lines takes those lines off Global with it.
-        // Racist words are held back (held-lines.js): the writer sees their edit and admins see it in red.
+        if (room && !why) await chatServer.broadcastToChannelRoom(message.channel_user_id, message.stream_id, frame);
+        // A line edited into a wall stays edited in its own room and leaves Global. Edited into what its room holds (held-lines.js)
+        // it is gone for everybody but its writer and whoever moderates there, and so is a run of short lines it completes.
         const held = why || retract.length ? { why: why || 'word', user_id: req.user.id, anon_id: null } : null;
-        if (held) await chatServer.takeOff([...retract, ...(why ? [id] : [])], held, roomHeld ? room : null);
-        if (why && roomHeld && room) await chatServer.broadcastToChannelRoom(message.channel_user_id, message.stream_id, frame, { held });
+        if (held) await chatServer.takeOff([...retract, ...(why ? [id] : [])], held, room);
+        if (why && room) await chatServer.broadcastToChannelRoom(message.channel_user_id, message.stream_id, frame, { held });
         if (why) await chatServer.broadcastGlobal(frame, { held });
         else if (!shown) await chatServer.broadcastGlobal({ type: 'delete-messages', ids: [id] });
         else await chatServer.broadcastGlobal(frame);
@@ -355,9 +373,9 @@ router.delete('/messages/:id', requireAuth, limits('chat.message.delete', { minu
     const id = Number(req.params.id);
     if (!Number.isSafeInteger(id) || id < 1) return res.status(404).json({ error: 'No such message' });
     try {
-        const row = await db.get('SELECT id, user_id, stream_id, is_deleted, held FROM chat_messages WHERE id = ?', [id]);
+        const row = await db.get('SELECT id, user_id, stream_id, is_deleted, deleted_at, held FROM chat_messages WHERE id = ?', [id]);
         // A line Global holds back is still there for its writer: deleting it works like any other.
-        if (!row || (row.is_deleted && !require('./held-lines').HELD_NOW(row.held))) return res.status(404).json({ error: 'No such message' });
+        if (!row || (row.is_deleted && !db.isHeldRow(row))) return res.status(404).json({ error: 'No such message' });
         if (!row.user_id || Number(row.user_id) !== Number(req.user.id)) return res.status(403).json({ error: 'You can delete only your own messages' });
         // Two clicks at once both read it undeleted: only the one that deleted it announces and logs it.
         if (!(await db.deleteChatMessage(id, req.user.id)).changes) return res.status(404).json({ error: 'No such message' });
@@ -719,7 +737,7 @@ router.get('/global/history', optionalAuth, async (req, res) => {
         if (!req.user && mine.own) res.set('Cache-Control', 'private, no-store');
         out.messages = await withoutBlocked(req, res, mine.messages);
         await loadDecor(out.messages);
-        out.messages = heldLines.stamp(heldLines.withoutHeldQuotes(publicRows(enrichMessagesWithCosmetics(await hydrateReplies(out.messages.map((x) => ({ ...x })), { global: true })))), mine.marks);
+        out.messages = heldLines.stamp(publicRows(enrichMessagesWithCosmetics(await hydrateReplies(out.messages.map((x) => ({ ...x })), { global: true }))), mine.marks);
         res.json(out);
     } catch (err) {
         res.status(500).json({ error: 'Failed to get global chat history' });
@@ -732,13 +750,15 @@ router.post('/held/:id', requireAuth, limits('chat.held', { minute: 60, hour: 60
     if (!Number.isSafeInteger(id) || id < 1) return res.status(404).json({ error: 'No such line' });
     if (what !== 'show' && what !== 'delete') return res.status(400).json({ error: 'do is show or delete' });
     try {
-        const row = await db.get('SELECT id, held, is_deleted, is_global, stream_id, channel_user_id, user_id, anon_id, username, message FROM chat_messages WHERE id = ?', [id]);
+        const row = await db.get('SELECT id, held, is_deleted, deleted_at, is_global, stream_id, channel_user_id, user_id, anon_id, username, message, message_type, source_platform, timestamp FROM chat_messages WHERE id = ?', [id]);
         if (!row || !await heldLines.mayDecide(req.user, row)) return res.status(row ? 403 : 404).json({ error: row ? 'Only who moderates this room can do that' : 'No such line' });
         const chatServer = require('./chat-server');
         if (what === 'show') {
             const out = await heldLines.release(row, req.user);
             if (!out) return res.status(404).json({ error: 'This line is not held' });
-            if (out.row) { await loadDecor([out.row]); await chatServer.showHeldLine(publicRows(enrichMessagesWithCosmetics([out.row]))[0], { ...out, row: undefined }); }
+            if (out.row) { await loadDecor([out.row]); await chatServer.showHeldLine(publicRows(enrichMessagesWithCosmetics([out.row]))[0]); }
+            // Its room had not read it aloud: now it does.
+            chatServer.speakShownLine(row).catch((err) => console.warn('[TTS] shown line:', err.message));
             return res.json({ id, shown: true });
         }
         if (!(await db.deleteChatMessage(id, req.user.id)).changes) return res.status(404).json({ error: 'No such line' });
@@ -758,7 +778,7 @@ router.get('/global/search', optionalAuth, searchLimit, async (req, res) => {
         const out = await historyStore.search('global', { q, before: req.query.before ? Number(req.query.before) : null, limit: 30 });
         out.messages = await withoutBlocked(req, res, require('./global-standard').filterFeed(out.messages));
         await loadDecor(out.messages);
-        out.messages = require('./held-lines').withoutHeldQuotes(publicRows(enrichMessagesWithCosmetics(await hydrateReplies(out.messages.map((x) => ({ ...x })), { global: true }))));
+        out.messages = publicRows(enrichMessagesWithCosmetics(await hydrateReplies(out.messages.map((x) => ({ ...x })), { global: true })));
         // The words are not echoed back: a body never carries what someone typed (security-private reads every body).
         res.json(out);
     } catch (err) {
@@ -826,6 +846,9 @@ router.get('/:streamId/history', optionalAuth, async (req, res) => {
         const stream = await ctx.ensureStream(streamId);
         const broadcasterId = stream ? stream.user_id : null;
         const spanStreamer = !!broadcasterId;
+        // The reader of this stream's chat: in its stream and its slot; the channel's owner, moderators and staff read every line.
+        const reader = spanStreamer ? { streamId, managedId: stream.managed_stream_id || null,
+            every: await require('./channel-history').seesEverySlot(req.user, broadcasterId) } : null;
 
         // COALESCE the channel name from the source stream's owner (live rows) OR the
         // message's channel_user_id (offline rows) so the streamer/channel tag renders
@@ -851,6 +874,10 @@ router.get('/:streamId/history', optionalAuth, async (req, res) => {
                    WHERE cm.channel_user_id = ? AND cm.is_deleted = 0 AND COALESCE(cm.is_filtered, 0) = 0
                      AND (cm.auto_delete_at IS NULL OR datetime(cm.auto_delete_at) > ov_now())`;
             params.push(broadcasterId);
+            // A line said in another stream of the channel that is unlisted stays with its link (history-store slotLines).
+            const slot = historyStore.slotLines(reader);
+            sql += slot.sql;
+            params.push(...slot.params);
         } else {
             sql = `${select}
                    FROM chat_messages cm
@@ -888,14 +915,19 @@ router.get('/:streamId/history', optionalAuth, async (req, res) => {
         rows = await relayVisibility.filter(rows, { stream, ownerId: broadcasterId, scoped: true });
         // What automod holds back in this room: its writer's own, and for who moderates it all of it (held-lines.js).
         const heldLines = require('./held-lines');
-        const deleted = afterId != null ? { deleted_ids: await historyStore.deletedIds(spanStreamer ? `channel:${broadcasterId}` : `stream:${streamId}`, afterId) } : {};
+        const deleted = afterId != null ? { deleted_ids: await historyStore.deletedIds(spanStreamer ? `channel:${broadcasterId}` : `stream:${streamId}`, afterId, { reader }) } : {};
         const answer = { messages: rows, complete, more: rows.length >= limit, ...deleted };
-        const mine = await heldLines.forRoom(answer, heldLines.readerOf(req.user, chatServerIp(req)), broadcasterId, { afterId, before: before && rows.length ? Math.max(...rows.map((r) => Number(r.id))) + 1 : null, up: true });
+        // The page's time cursor as an id: the first line said at or after it (none: every line is older).
+        const heldBefore = before && spanStreamer ? Number((await db.get('SELECT id FROM chat_messages WHERE channel_user_id = ? AND timestamp >= ? ORDER BY timestamp, id LIMIT 1', [broadcasterId, before]))?.id) || null : null;
+        const mine = await heldLines.forRoom(answer, heldLines.readerOf(req.user, chatServerIp(req)), broadcasterId, { afterId, before: heldBefore, up: true });
         if (deleted.deleted_ids) deleted.deleted_ids = answer.deleted_ids;
         if (mine.own) res.set('Cache-Control', 'private, no-store');
         rows = await withoutBlocked(req, res, mine.messages);
         await loadDecor(rows);
         const messages = heldLines.stamp(publicRows(enrichMessagesWithCosmetics(await hydrateReplies(rows))), mine.marks);
+        // The cards of the links people posted, as Global's and the channel's history have them (12-28: without this a card
+        // that came with the line was gone after a reload).
+        await require('./link-previews').attach(messages, 'chat');
 
         // Currently-live slots for this broadcaster — lets the client render a
         // "hop between live streams" affordance.
@@ -948,9 +980,11 @@ async function channelHistory(req, res) {
         const userId = linked ? linked.id : parseInt(req.params.userId);
         if (!userId) return res.status(400).json({ error: 'Bad user id' });
         const room = `channel:${userId}`;
+        // The channel page is in no stream: the lines of its unlisted streams are for who reads every line (history-store slotLines).
+        const reader = { every: await require('./channel-history').seesEverySlot(req.user, userId) };
         const out = req.query.after_id != null
-            ? await historyStore.delta(room, { afterId: req.query.after_id, limit: req.query.limit })
-            : await historyStore.page(room, { limit: req.query.limit, before: req.query.before, fresh: req.query.snapshot === '1' });
+            ? await historyStore.delta(room, { afterId: req.query.after_id, limit: req.query.limit, reader })
+            : await historyStore.page(room, { limit: req.query.limit, before: req.query.before, fresh: req.query.snapshot === '1', reader });
         if (req.user) res.set('Cache-Control', cache.htmlHeaders({ private: true }));
         // What automod holds back in this room: its writer's own, and for who moderates it all of it (held-lines.js).
         const heldLines = require('./held-lines');

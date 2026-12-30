@@ -524,7 +524,7 @@ const clickFrameAt = async (page, selector) => {
 
 function assertHeaderFits(hf, key, { expectToggle, theme, allowPanelSide = false }) {
     assert.equal(hf.head, true, key + ': Global toolbar exists');
-    assert.ok(hf.height <= 56 && hf.oneLine && hf.toolsRight && hf.titleVisible && hf.headWidth <= hf.winWidth + 1 &&
+    assert.ok(hf.height <= (hf.winWidth < 900 ? 100 : 56) && hf.oneLine && hf.toolsRight && hf.titleVisible && hf.headWidth <= hf.winWidth + 1 &&
         hf.overflow <= 1,
         key + ': Global header fits on one line with no overflow: ' + JSON.stringify(hf));
     if (allowPanelSide) return;
@@ -690,7 +690,7 @@ async function testEmbeddedFallback(browser, ctx, errors, mode) {
         await setViewport(page, 390);
         await page.goto(hostOrigin + '/host?mode=' + mode + '&theme=vibe&shell=app&session=guest', { maxMs: 500, quietMs: 40, minMs: 20 });
         let sc = await waitScene(page, (s) => s.frameReady === 'complete' && s.hostReady === 'complete' && s.framePath === '/' &&
-            s.hostOrigin === hostOrigin && s.frameOrigin === chatOrigin && s.header.head && s.header.oneLine && s.header.height <= 56 &&
+            s.hostOrigin === hostOrigin && s.frameOrigin === chatOrigin && s.header.head && s.header.oneLine && s.header.height <= (s.header.winWidth < 900 ? 100 : 56) &&
             s.header.toggleVisible && !s.header.toggleHidden && s.header.toggleRect && s.header.toggleRect.width >= 44 &&
             s.header.themeBg === THEMES.vibe['--bg-secondary'] &&
             s.hostStates && s.hostStates.length > 0 && s.hostStates[s.hostStates.length - 1].available === true,
@@ -738,7 +738,7 @@ async function testEmbeddedFallback(browser, ctx, errors, mode) {
             if (shellKind !== currentShell) {
                 await page.evaluate(`window.__setShell(${JSON.stringify(shellKind)})`);
                 sc = await waitScene(page, (s) => s.frameReady === 'complete' && s.hostReady === 'complete' && s.framePath === '/' &&
-                    s.header.head && s.header.oneLine && s.header.height <= 56 && s.header.themeBg === THEMES[currentTheme]['--bg-secondary'] &&
+                    s.header.head && s.header.oneLine && s.header.height <= (s.header.winWidth < 900 ? 100 : 56) && s.header.themeBg === THEMES[currentTheme]['--bg-secondary'] &&
                     s.shellClass.split(/\s+/).includes('oc-shell-' + shellKind) && s.handleReady &&
                     s.hostStates && s.hostStates.length > 0 && s.hostStates[s.hostStates.length - 1].available === true,
                     mode + ' host ' + currentTheme + ' shell ' + shellKind, { ms: 30000 });
@@ -748,13 +748,13 @@ async function testEmbeddedFallback(browser, ctx, errors, mode) {
                 if (theme !== currentTheme) {
                     await page.evaluate(`window.__setTheme(${JSON.stringify(theme)})`);
                     sc = await waitScene(page, (s) => s.header.themeBg === THEMES[theme]['--bg-secondary'] &&
-                        s.header.oneLine && s.header.height <= 56, mode + ' host ' + theme + ' theme', { ms: 8000 });
+                        s.header.oneLine && s.header.height <= (s.header.winWidth < 900 ? 100 : 56), mode + ' host ' + theme + ' theme', { ms: 8000 });
                     currentTheme = theme;
                 }
                 for (const width of [390, 1280]) {
                     const key = mode + ' host ' + theme + ' ' + shellKind + ' ' + width + 'px';
                     await setViewport(page, width);
-                    sc = await waitScene(page, (s) => s.header.head && s.header.oneLine && s.header.height <= 56 &&
+                    sc = await waitScene(page, (s) => s.header.head && s.header.oneLine && s.header.height <= (s.header.winWidth < 900 ? 100 : 56) &&
                         s.frameReady === 'complete', key + ' settled', { ms: 8000 });
                     assertCrossOriginBootstrap(sc, key);
                     assertHeaderFits(sc.header, key, { expectToggle: true, theme });
@@ -831,7 +831,7 @@ async function testHostTriggerHooks(browser, ctx, errors) {
         await page.goto(hostOrigin + '/host?mode=host&theme=vibe&shell=app&session=member&hold=1', { maxMs: 500, quietMs: 40, minMs: 20 });
         // Hold the host's first active acknowledgment so the in-frame fallback visibility is checked before it arrives.
         let sc = await waitScene(page, (s) => s.frameReady === 'complete' && s.hostReady === 'complete' && s.framePath === '/' &&
-            s.hostOrigin === hostOrigin && s.frameOrigin === chatOrigin && s.header.head && s.header.oneLine && s.header.height <= 56 &&
+            s.hostOrigin === hostOrigin && s.frameOrigin === chatOrigin && s.header.head && s.header.oneLine && s.header.height <= (s.header.winWidth < 900 ? 100 : 56) &&
             s.hostLead.exists && s.hostLead.visible && s.header.themeBg === THEMES.vibe['--bg-secondary'] &&
             s.hostStates && s.hostStates.length > 0 && s.hostStates[s.hostStates.length - 1].available === true &&
             s.sidebarHost && s.sidebarHost.active === false && s.sidebarHost.open === false &&
@@ -852,7 +852,7 @@ async function testHostTriggerHooks(browser, ctx, errors) {
 
         await page.evaluate('window.__releaseHostAcks()');
         sc = await waitScene(page, (s) => s.frameReady === 'complete' && s.hostReady === 'complete' && s.framePath === '/' &&
-            s.hostOrigin === hostOrigin && s.frameOrigin === chatOrigin && s.header.head && s.header.oneLine && s.header.height <= 56 &&
+            s.hostOrigin === hostOrigin && s.frameOrigin === chatOrigin && s.header.head && s.header.oneLine && s.header.height <= (s.header.winWidth < 900 ? 100 : 56) &&
             s.hostLead.exists && s.hostLead.visible && s.header.toggleHidden && s.header.themeBg === THEMES.vibe['--bg-secondary'] &&
             s.hostStates && s.hostStates.length > 0 && s.hostStates[s.hostStates.length - 1].available === true &&
             s.hostAcks && s.hostAcks.length > 0 && s.hostAcks[s.hostAcks.length - 1].active === true &&
@@ -883,16 +883,16 @@ async function testHostTriggerHooks(browser, ctx, errors) {
         // Theme/width matrix on the real cross-origin member page, with the same host bridge state.
         await setViewport(page, 1280);
         sc = await waitScene(page, (s) => s.header.themeBg === THEMES.vibe['--bg-secondary'] && s.frameOrigin === chatOrigin &&
-            s.header.head && s.header.oneLine && s.header.height <= 56 && s.header.toggleHidden, 'host member vibe 1280', { ms: 5000 });
+            s.header.head && s.header.oneLine && s.header.height <= (s.header.winWidth < 900 ? 100 : 56) && s.header.toggleHidden, 'host member vibe 1280', { ms: 5000 });
         assertHostMemberCell(sc, 'host member vibe app 1280px', { theme: 'vibe', shellKind: 'app' });
         await page.evaluate('window.__setTheme("paper")');
         sc = await waitScene(page, (s) => s.header.themeBg === THEMES.paper['--bg-secondary'] && s.header.toggleHidden &&
-            s.header.head && s.header.oneLine && s.header.height <= 56 && s.hostLead.visible &&
+            s.header.head && s.header.oneLine && s.header.height <= (s.header.winWidth < 900 ? 100 : 56) && s.hostLead.visible &&
             s.sidebarHost && s.sidebarHost.active === true && s.sidebarHost.open === false, 'host member paper theme', { ms: 5000 });
         for (const width of [390, 1280]) {
             await setViewport(page, width);
             const key = 'host member paper app ' + width + 'px';
-            sc = await waitScene(page, (s) => s.header.head && s.header.oneLine && s.header.height <= 56 &&
+            sc = await waitScene(page, (s) => s.header.head && s.header.oneLine && s.header.height <= (s.header.winWidth < 900 ? 100 : 56) &&
                 s.frameReady === 'complete' && s.header.toggleHidden, key + ' settled', { ms: 8000 });
             assertHostMemberCell(sc, key, { theme: 'paper', shellKind: 'app' });
         }
@@ -981,7 +981,7 @@ async function testHostTriggerHooks(browser, ctx, errors) {
             await page.evaluate(`window.__setShell(${JSON.stringify(shellKind)})`);
             sc = await waitScene(page, (s) => s.frameReady === 'complete' && s.hostReady === 'complete' && s.framePath === '/' &&
                 s.hostLead.exists && s.hostLead.visible && s.header.toggleHidden &&
-                s.header.oneLine && s.header.height <= 56 &&
+                s.header.oneLine && s.header.height <= (s.header.winWidth < 900 ? 100 : 56) &&
                 s.header.themeBg === THEMES[currentRestrictedTheme]['--bg-secondary'] &&
                 s.shellClass.split(/\s+/).includes('oc-shell-' + shellKind) &&
                 s.handleReady && s.hostStates && s.hostStates.length > 0 && s.hostStates[s.hostStates.length - 1].available === true &&
@@ -992,7 +992,7 @@ async function testHostTriggerHooks(browser, ctx, errors) {
                 if (theme !== currentRestrictedTheme) {
                     await page.evaluate(`window.__setTheme(${JSON.stringify(theme)})`);
                     sc = await waitScene(page, (s) => s.header.themeBg === THEMES[theme]['--bg-secondary'] && s.header.head &&
-                        s.header.oneLine && s.header.height <= 56 && s.header.toggleHidden && s.hostLead.visible &&
+                        s.header.oneLine && s.header.height <= (s.header.winWidth < 900 ? 100 : 56) && s.header.toggleHidden && s.hostLead.visible &&
                         s.sidebarHost && s.sidebarHost.active === true && s.sidebarHost.open === false &&
                         s.frameReady === 'complete', 'host member ' + shellKind + ' ' + theme + ' theme', { ms: 8000 });
                     currentRestrictedTheme = theme;
@@ -1000,7 +1000,7 @@ async function testHostTriggerHooks(browser, ctx, errors) {
                 for (const width of [390, 1280]) {
                     const key = 'host member ' + theme + ' ' + shellKind + ' ' + width + 'px';
                     await setViewport(page, width);
-                    sc = await waitScene(page, (s) => s.header.head && s.header.oneLine && s.header.height <= 56 &&
+                    sc = await waitScene(page, (s) => s.header.head && s.header.oneLine && s.header.height <= (s.header.winWidth < 900 ? 100 : 56) &&
                         s.frameReady === 'complete' && s.header.toggleHidden &&
                         s.header.themeBg === THEMES[theme]['--bg-secondary'] &&
                         s.shellClass.split(/\s+/).includes('oc-shell-' + shellKind),

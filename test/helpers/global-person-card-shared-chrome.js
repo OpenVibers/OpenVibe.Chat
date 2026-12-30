@@ -1,17 +1,25 @@
 'use strict';
-// The actual Chat feed and both of its client scripts, inside a short iframe, with the real Shared assets.
+// The actual Chat feed and both of its client scripts, inside a short iframe, with the real Shared assets: a person's
+// card for every role and scope, in both themes. One width per file (FILES) so each stays well inside the runner's 60 s:
+// all 24 cases in one file took the whole minute on CI under load (12-28, main at 2b95cb11).
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const http = require('node:http');
 const path = require('node:path');
 const chrome = require('openvibe-shared/browser-harness');
-const { globalMessage } = require('../server/web/pages');
-const WEB = path.join(__dirname, '..', 'public', 'web');
+const { globalMessage } = require('../../server/web/pages');
+const WEB = path.join(__dirname, '..', '..', 'public', 'web');
 const SHARED = path.dirname(require.resolve('openvibe-shared/package.json'));
-if (process.env.OV_SKIP_BROWSER === '1' || !chrome.findChrome()) {
-    console.log('global-person-card-shared-chrome: skipped (needs Chrome)');
-    process.exit(0);
-}
+// Which file runs which width; global-person-card-shared-split.test.js checks the files together run every case once.
+const FILES = { 'global-person-card-shared-390-chrome': 390, 'global-person-card-shared-1280-chrome': 1280 };
+const WIDTHS = [390, 1280], THEMES = ['light', 'dark'];
+// [view, viewer, the Chat actions the card offers there]
+const CASES = [
+    ['global', 'mod', ['Mention']], ['standalone', 'mod', ['Mention', 'Ban from this room', 'Delete their recent messages']],
+    ['channel', 'mod', ['Mention', 'Timeout', 'Delete their recent messages']],
+    ['standalone', 'user', ['Mention']], ['channel', 'user', ['Mention']], ['global', 'guest', []],
+];
+const casesOf = width => THEMES.flatMap(theme => CASES.map(([view, viewer]) => `${width}px ${theme} ${view} / ${viewer}`));
 const person = n => 'usr_' + String(n).padStart(26, '0');
 const VIEWER = person(1), BOB = person(2), RELAY = person(3);
 // A displayed message can be older than a username change. The card must use its retained subject.
@@ -30,7 +38,6 @@ const rows = [
 ];
 const sharedFiles = new Set(['ov-user.js', 'ov-user.css', 'user-card.js', 'ov-window.js', 'ov-window.css', 'ov-float.js', 'ov-float.css', 'ov-glyphs.js', 'ov-glyphs.css']);
 const webFiles = new Set(['chat.js', 'chat-shell.js', 'chat.css', 'chat-shell.css', 'chat-history.js']);
-const reads = [], subjectReads = [];
 function page(view, theme, viewer) {
     const account = viewer !== 'guest';
     const role = viewer === 'mod' ? 'mod' : 'member';
@@ -67,7 +74,8 @@ window.fetch = (input, init) => {
 <script src="/shared/user-card.js"></script><script src="/shared/ov-user.js"></script><script src="/shared/ov-glyphs.js"></script>
 <script src="/web/chat-history.js"></script><script src="/web/chat.js"></script><script src="/web/chat-shell.js"></script></html>`;
 }
-const server = http.createServer((req, res) => {
+// The Chat fixture and the Network card API it reads; state keeps which cards were asked for, and with which token.
+function serve({ reads, subjectReads }, req, res) {
     const url = new URL(req.url, 'http://fixture');
     const theme = url.searchParams.get('theme') === 'light' ? 'light' : 'dark';
     const viewer = url.searchParams.get('viewer');
@@ -105,7 +113,7 @@ const server = http.createServer((req, res) => {
         return res.end(JSON.stringify({ username: who, display_name: who === 'bob' ? 'Bob' : 'Viewer', subject_id: who === 'bob' ? BOB : VIEWER, actions }));
     }
     res.statusCode = 404; res.end();
-});
+}
 const inChat = expr => `(() => { const w = window, d = document; return (${expr}); })()`;
 const selector = '[data-ov-window="ov-user-card"]:not(.is-out)';
 const snapshot = inChat(`(() => {
@@ -130,7 +138,7 @@ const snapshot = inChat(`(() => {
         cardCount: d.querySelectorAll(${JSON.stringify(selector)}).length,
     };
 })()`);
-(async () => {
+const run = (label, width, { reads, subjectReads }, server) => (async () => {
     await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
     const base = 'http://127.0.0.1:' + server.address().port;
     // Separate HTTP origins: test the frame without granting the host DOM access to Chat.
@@ -145,17 +153,13 @@ const snapshot = inChat(`(() => {
     const hostBase = 'http://127.0.0.1:' + host.address().port;
     assert.notEqual(base, hostBase);
     const browser = await chrome.launch({ args: ['--no-proxy-server', '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1'] });
-    let checks = 0;
+    const ran = [];
     try {
-        for (const width of [390, 1280]) for (const theme of ['light', 'dark']) {
+        for (const theme of THEMES) {
             const ctx = await browser.newContext();
             const pg = await chrome.openPage(browser, ctx, { width, height: 844, block: ['https://*/*'] });
             try {
-                for (const [view, viewer, site] of [
-                    ['global', 'mod', ['Mention']], ['standalone', 'mod', ['Mention', 'Ban from this room', 'Delete their recent messages']],
-                    ['channel', 'mod', ['Mention', 'Timeout', 'Delete their recent messages']],
-                    ['standalone', 'user', ['Mention']], ['channel', 'user', ['Mention']], ['global', 'guest', []],
-                ]) {
+                for (const [view, viewer, site] of CASES) {
                     const scenario = `${width}px ${theme} ${view} / ${viewer}`;
                     if (process.env.OV_PERSON_CARD_TRACE) console.log(scenario);
                     await pg.goto(`${hostBase}/host?view=${view}&theme=${theme}&viewer=${viewer}`, { quietMs: 150, maxMs: 4000 });
@@ -212,7 +216,7 @@ const snapshot = inChat(`(() => {
                         await readFrame(inChat("d.querySelector('[data-id=\"11\"] button.oc-relay-name').click()"));
                         await chrome.eventually(async () => assert.equal(await readFrame(inChat("d.querySelector('.oc-pcard--relay .oc-pcard-hide')?.textContent")), 'Hide their lines'));
                     }
-                    checks++;
+                    ran.push(scenario);
                 }
             } finally { await pg.close(); await ctx.dispose(); }
         }
@@ -221,9 +225,25 @@ const snapshot = inChat(`(() => {
         assert.ok(reads.some(([who, token]) => who === 'bob' && token === 'Bearer mod-fixture'));
         assert.ok(reads.some(([who, token]) => who === 'bob' && token === 'Bearer user-fixture'));
         assert.ok(reads.some(([who, token]) => who === 'bob' && !token));
-        console.log('global-person-card-shared-chrome: ' + checks + ' framed viewport/role/scope combinations passed (no moderation or audio calls sent)');
+        assert.deepEqual(ran, casesOf(width), label + ' ran each of its planned cases');
+        console.log(label + ': ' + ran.length + ' framed ' + width + 'px theme/role/scope combinations passed (no moderation or audio calls sent)');
     } finally {
         await browser.close();
         await Promise.all([server, host].map(app => new Promise(resolve => { app.close(resolve); app.closeAllConnections(); })));
     }
 })().catch(err => { console.error(err); process.exitCode = 1; });
+
+// One test file: its width from FILES, both themes and every case.
+function runPersonCardFile(filename) {
+    const label = path.basename(filename, '.test.js');
+    const width = FILES[label];
+    assert.ok(width, label + ' is not in FILES of test/helpers/global-person-card-shared-chrome.js');
+    if (process.env.OV_SKIP_BROWSER === '1' || !chrome.findChrome()) {
+        console.log(label + ': skipped (needs Chrome)');
+        return;
+    }
+    const state = { reads: [], subjectReads: [] };
+    return run(label, width, state, http.createServer((req, res) => serve(state, req, res)));
+}
+
+module.exports = { FILES, WIDTHS, THEMES, CASES, casesOf, runPersonCardFile };

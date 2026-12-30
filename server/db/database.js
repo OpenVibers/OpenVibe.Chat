@@ -247,16 +247,25 @@ async function saveChatMessage({ stream_id, channel_user_id, user_id, anon_id, u
         );
         return Object.assign(res, { auto_delete_at: expiresAt, expired: true, first_chat: false });
     }
-    // Held back (server/chat/held-lines.js): { why, hide }. `hide` = by its own room too: kept as a deleted line, so no reader
-    // shows it by mistake, and announced to nobody. Without it only the global room holds it and `held` says why, when the
-    // words do not. A caller that did not judge the line (a relay, a sound) passes nothing and it is judged here.
-    const back = held !== undefined ? held : await require('../chat/held-lines').judge({ message, message_type, username, user_id, stream_id, channelUserId: chanUid });
+    // Held back by its room (server/chat/held-lines.js): { why, hide }. Kept as a deleted line, so no reader shows it by mistake,
+    // and announced to nobody. A caller that did not judge the line (a relay, a sound) passes nothing and it is judged here.
+    const back = held !== undefined ? held : await require('../chat/held-lines').judge({ message, message_type, username, user_id, channelUserId: chanUid });
     const hide = !!(back && back.hide);
-    return await transaction(async () => {
+    try { return await _saveChatRow(); }
+    catch (err) {
+        // A file Media would not keep took the line back: what it already kept, and the rest, are owed to Media now.
+        if (err && err.oweFiles) {
+            const deletes = require('../media/attachment-deletes');
+            try { await deletes.settle(await deletes.owe(err.oweFiles)); }
+            catch (e) { console.warn('[Chat] could not owe the files of a refused Global line:', e && e.message); }
+        }
+        throw err;
+    }
+    async function _saveChatRow() { return await transaction(async () => {
         const res = await run(
             `INSERT INTO chat_messages (stream_id, channel_user_id, user_id, anon_id, username, message, message_type, is_global, is_filtered, reply_to_id, reply_ref, source_platform, auto_delete_at, metadata, subject_id, card, mentions, held, is_deleted)
              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb, ?, ?, ?, ?, ?, ?::jsonb, ?, ?)`,
-            [stream_id, chanUid, user_id || null, anon_id || null, username, message, message_type || 'chat', is_global ? 1 : 0, filteredFlag, reply_to_id || null, replyIdentity ? JSON.stringify(replyIdentity) : null, source_platform || null, expiresAt, metaStr, subject, cardStr, mentions?.length ? JSON.stringify(mentions) : null, hide || (back && back.why === 'sender') ? back.why : null, hide ? 1 : 0]
+            [stream_id, chanUid, user_id || null, anon_id || null, username, message, message_type || 'chat', is_global ? 1 : 0, filteredFlag, reply_to_id || null, replyIdentity ? JSON.stringify(replyIdentity) : null, source_platform || null, expiresAt, metaStr, subject, cardStr, mentions?.length ? JSON.stringify(mentions) : null, hide ? back.why : null, hide ? 1 : 0]
         );
         if (channelSendId) {
             // A losing simultaneous retry rolls its message back with the receipt; the original
@@ -274,7 +283,7 @@ async function saveChatMessage({ stream_id, channel_user_id, user_id, anon_id, u
         if (hide) return res;
         await _announceCreated({ id: res.lastInsertRowid, stream_id, channel_user_id: chanUid, message_type, user_id, subject, anon_id, username, message, source_platform, reply_to_id });
         return res;
-    });
+    }); }
 }
 
 async function searchChatMessages({ query, userId, anonId, username, streamId, limit = 50, offset = 0 }) {
@@ -404,26 +413,50 @@ async function holdLines(ids, why) {
         return gone;
     });
 }
-/** A held line is let through: 'ok' everywhere, 'room' or 'room-sender' in its own room. One nobody had yet is announced now. */
-async function releaseHeldLine(id, as) {
-    await transaction(async () => {
-        const was = await get('SELECT is_deleted FROM chat_messages WHERE id = ?', [id]);
-        await run('UPDATE chat_messages SET held = ?, is_deleted = 0 WHERE id = ?', [as, id]);
-        if (!was || !Number(was.is_deleted)) return;
-        const row = await get('SELECT * FROM chat_messages WHERE id = ?', [id]);
-        await _announceCreated({ ...row, subject: row.subject_id || await subjectFor(row.user_id) });
+/**
+ * A held line is let through ('ok'). Only while it is as it was read
+ * (`was`: held, is_deleted, message): one deleted, edited or let through by a second click meanwhile is left alone.
+ * One nobody had yet is announced now. → true when this call let it through.
+ */
+async function releaseHeldLine(id, as, was) {
+    return await transaction(async () => {
+        const row = (await all(`UPDATE chat_messages SET held = ?, is_deleted = 0
+            WHERE id = ? AND held IS NOT DISTINCT FROM ? AND COALESCE(is_deleted, 0) = ? AND deleted_at IS NULL AND message IS NOT DISTINCT FROM ? RETURNING *`,
+            [as, id, was.held == null ? null : String(was.held), Number(was.is_deleted) ? 1 : 0, was.message == null ? null : String(was.message)]))[0];
+        if (!row) return false;
+        if (Number(was.is_deleted)) await _announceCreated({ ...row, subject: row.subject_id || await subjectFor(row.user_id) });
+        return true;
     });
 }
 
-// What its writer still sees: a live line, and one the global room holds back (server/chat/held-lines.js).
-const LIVE_OR_HELD = "(is_deleted = 0 OR (held IS NOT NULL AND held NOT IN ('ok', 'room', 'room-sender')))";
+// A line automod holds back (server/chat/held-lines.js): deleted for every other reader, `held` says why, and deleted by
+// nobody. Every delete sets deleted_at, the previous release's too, which knows nothing of `held` and leaves it there.
+const LET_THROUGH = "('ok', 'room', 'room-sender')";
+const heldSql = (a = '') => `(${a}is_deleted = 1 AND ${a}held IS NOT NULL AND ${a}held NOT IN ${LET_THROUGH} AND ${a}deleted_at IS NULL)`;
+const isHeldRow = (r) => !!r && Number(r.is_deleted) === 1 && !!r.held && !['ok', 'room', 'room-sender'].includes(r.held) && r.deleted_at == null;
+// What its writer still sees: a live line, and one the global room holds back.
+const LIVE_OR_HELD = `(is_deleted = 0 OR ${heldSql()})`;
+/**
+ * The Global files of lines gone for good (every delete below and the expiry sweep), owed to Media in the delete's
+ * transaction and asked once it commits (server/media/attachment-deletes.js). Called after the write, so the lines going
+ * no longer count as carrying them; a file another standing line carries stays. Holding a line back owes nothing.
+ */
+async function _oweGlobalFiles(ids) {
+    const list = [...new Set((ids || []).map(Number).filter((n) => Number.isSafeInteger(n) && n > 0))];
+    if (!list.length) return;
+    const rows = await all('SELECT attachment_id, owner_subject FROM global_message_attachments WHERE message_id = ANY(?) ORDER BY message_id, position', [list]);
+    if (rows.length) await require('../media/attachment-deletes').oweAfterCommit(rows);
+}
 async function deleteChatMessage(id, deletedBy = null) {
     return await transaction(async () => {
         const res = await run(
-            "UPDATE chat_messages SET is_deleted = 1, held = NULL, deleted_by = ?, deleted_at = ov_now() WHERE id = ? AND (COALESCE(is_deleted, 0) = 0 OR (held IS NOT NULL AND held NOT IN ('ok', 'room', 'room-sender')))",
+            `UPDATE chat_messages SET is_deleted = 1, held = NULL, deleted_by = ?, deleted_at = ov_now() WHERE id = ? AND (COALESCE(is_deleted, 0) = 0 OR ${heldSql()})`,
             [deletedBy, id]
         );
-        if (res.changes) await _announceDeleted([id]);
+        if (res.changes) {
+            await _oweGlobalFiles([id]);
+            await _announceDeleted([id]);
+        }
         return res;
     });
 }
@@ -466,8 +499,8 @@ async function deleteAnonChatMessages(anonId, { streamId = null, deletedBy = nul
  */
 async function deleteRelayUserMessages(username, { streamId = null, deletedBy = null } = {}) {
     const condition = streamId
-        ? 'username = ? AND stream_id = ? AND is_deleted = 0'
-        : 'username = ? AND is_deleted = 0';
+        ? `username = ? AND stream_id = ? AND ${LIVE_OR_HELD}`
+        : `username = ? AND ${LIVE_OR_HELD}`;
     const params = streamId ? [username, streamId] : [username];
     return await transaction(async () => {
         const ids = (await all(`SELECT id FROM chat_messages WHERE ${condition} ORDER BY id`, params)).map(m => m.id);
@@ -486,6 +519,7 @@ async function _softDeleteIds(ids, deletedBy) {
             [deletedBy, ...part]
         );
     }
+    await _oweGlobalFiles(ids);
     await _announceDeleted(ids);
 }
 
@@ -493,7 +527,7 @@ async function _softDeleteIds(ids, deletedBy) {
 // sweep keeps only what the settlement and the delete fanout need: the id (an ingress retry answers it, a reply
 // and a history tombstone point at it), the room (stream_id, channel_user_id, is_global), message_type, timestamp,
 // auto_delete_at and the deletion itself. Everything that says who said what is cleared, and the line's Global
-// files (global_message_attachments) go with it.
+// files (global_message_attachments) go with it: their rows here, and the files in Media (owed, then asked).
 const RETIRED_SCRUB = "message = '', username = NULL, user_id = NULL, anon_id = NULL, subject_id = NULL, metadata = NULL, "
     + "card = NULL, mentions = NULL, edit_history = '[]'::jsonb, edited_at = NULL, reply_to_id = NULL, reply_ref = NULL, source_platform = NULL, deleted_by = NULL";
 
@@ -501,7 +535,7 @@ async function deleteExpiredChatMessages(limit = 500) {
     const rows = await all(
         `SELECT id, stream_id
          FROM chat_messages
-         WHERE is_deleted = 0
+         WHERE ${LIVE_OR_HELD}
            AND auto_delete_at IS NOT NULL
            -- The raw comparison keeps the index on auto_delete_at usable (this sweep runs every
            -- 30 seconds against the biggest table on the site). Expiries are stored as the UTC ISO
@@ -522,10 +556,11 @@ async function deleteExpiredChatMessages(limit = 500) {
     await transaction(async () => {
         await run(
             `UPDATE chat_messages
-             SET is_deleted = 1, deleted_at = ov_now(), ${RETIRED_SCRUB}
+             SET is_deleted = 1, held = NULL, deleted_at = ov_now(), ${RETIRED_SCRUB}
              WHERE id IN (${placeholders})`,
             ids
         );
+        await _oweGlobalFiles(ids);
         await run(`DELETE FROM global_message_attachments WHERE message_id IN (${placeholders})`, ids);
         await _announceDeleted(ids);
     });
@@ -547,6 +582,7 @@ async function deleteChatMessagesByTimeRange(streamId, fromTime, toTime, deleted
             `UPDATE chat_messages SET is_deleted = 1, held = NULL, deleted_by = ?, deleted_at = ov_now() WHERE ${where}`,
             [deletedBy, ...params]
         );
+        await _oweGlobalFiles(ids);
         await _announceDeleted(ids);
         // The ids too, so the purge reaches every surface that showed them (not only the stream's sockets).
         return Object.assign(res, { ids });
@@ -1525,7 +1561,7 @@ const _CHAT_AI_NOT_FORGOTTEN = `cm.ai_forgotten_at IS NULL
 const _CHAT_AI_WHERE = `cm.is_deleted = 0 AND cm.message_type != 'system'
     AND cm.archive_removed_at IS NULL AND ${_CHAT_AI_NOT_FORGOTTEN}
     AND COALESCE(cm.source_platform,'') != 'ai'
-    AND (cm.auto_delete_at IS NULL OR datetime(cm.auto_delete_at) > ov_now())`;
+    AND cm.auto_delete_at IS NULL`;   // a line set to delete itself never goes to AI, as the archive leaves it out
 
 async function getChatAiSummary(scope, subjectId, window) {
     return await get('SELECT * FROM chat_ai_summaries WHERE scope = ? AND subject_id = ? AND "window" = ?',
@@ -1754,14 +1790,31 @@ async function getUsersNeedingChatAi({ threshold = 15, staleCutoffIso, sinceTs, 
         LEFT JOIN chat_ai_summaries cs
           ON cs.scope = 'user' AND cs.subject_id = cm.user_id AND cs."window" = 'rolling'
         LEFT JOIN person_chat_memory_settings ps ON ps.user_id = cm.user_id
+        LEFT JOIN chat_ai_user_checks ck ON ck.user_id = cm.user_id
         WHERE ${_CHAT_AI_WHERE} AND cm.user_id IS NOT NULL AND cm.timestamp >= ?
           AND COALESCE(ps.opted_out, 0) = 0 AND cm.id > COALESCE(ps.resume_after_id, 0)
-        GROUP BY cm.user_id, cs.last_message_id, cs.updated_at
+        GROUP BY cm.user_id, cs.last_message_id, cs.updated_at, ck.checked_upto_id, ck.checked_at
         HAVING SUM(CASE WHEN cm.id > COALESCE(cs.last_message_id, 0) THEN 1 ELSE 0 END) > 0
            AND ( SUM(CASE WHEN cm.id > COALESCE(cs.last_message_id, 0) THEN 1 ELSE 0 END) >= ? OR cs.last_message_id IS NULL OR cs.updated_at IS NULL OR cs.updated_at < ? )
+           -- Read up to their last line and found nothing the profile may use: not again until a newer line or a day later.
+           AND ( ck.checked_upto_id IS NULL OR MAX(cm.id) > ck.checked_upto_id OR ck.checked_at < ? )
         ORDER BY (cs.updated_at IS NULL) DESC, new_msgs DESC
         LIMIT ?`;
-    return await all(sql, [sinceTs, threshold, staleCutoffIso, Math.max(1, limit)]);
+    return await all(sql, [sinceTs, threshold, staleCutoffIso, staleCutoffIso, Math.max(1, limit)]);
+}
+
+// The profile job read this chatter up to uptoId and found nothing it may use (server/ai/chat-ai.js): getUsersNeedingChatAi
+// leaves them out until a newer line or a day later. The line never moves back. Only while they still have a line up to it:
+// an account deleted after the pass picked them (the deletion takes their lines, then this table) leaves no row behind. The
+// line is locked (FOR KEY SHARE), so a deletion in flight is waited for and then finds nothing, or runs after and erases it.
+async function markChatAiUserChecked(userId, uptoId) {
+    const id = Number(userId), upto = Number(uptoId);
+    if (!Number.isSafeInteger(id) || id <= 0 || !Number.isSafeInteger(upto) || upto <= 0) return false;
+    const r = await run(`INSERT INTO chat_ai_user_checks (user_id, checked_upto_id, checked_at)
+        SELECT ?, ?, ov_now() WHERE EXISTS (SELECT 1 FROM chat_messages WHERE user_id = ? AND id <= ? LIMIT 1 FOR KEY SHARE)
+        ON CONFLICT (user_id) DO UPDATE SET checked_upto_id = GREATEST(chat_ai_user_checks.checked_upto_id, excluded.checked_upto_id),
+            checked_at = excluded.checked_at`, [id, upto, id, upto]);
+    return !!(r && r.changes > 0);
 }
 
 // Relay messages for AI batching (mirrors getChatMessagesForAi).
@@ -1878,6 +1931,8 @@ module.exports = {
     deleteChatMessage,
     holdLines,
     releaseHeldLine,
+    heldSql,
+    isHeldRow,
     deleteUserChatMessages,
     deleteAnonChatMessages,
     deleteRelayUserMessages,
@@ -1973,6 +2028,7 @@ module.exports = {
     getChannelsNeedingInsight,
     channelInsightQuery,
     getUsersNeedingChatAi,
+    markChatAiUserChecked,
     getRelayChatMessagesForAi,
     getRelayUsersNeedingChatAi,
     getAnonChatMessagesForAi,

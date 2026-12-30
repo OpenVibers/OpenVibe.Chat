@@ -12,7 +12,7 @@ const os = require('node:os');
 const path = require('node:path');
 const express = require('express');
 const h = require('openvibe-shared/browser-harness');
-const shared = require('openvibe-shared/files');
+const serve = require('openvibe-shared/serve');
 const { KEYS } = require('openvibe-shared/look-boot');
 const { BUILTIN_THEMES } = require('openvibe-shared/builtin-themes');
 const { renderPage, legalPages } = require('../../server/web/layout');
@@ -28,7 +28,7 @@ function run(label, targets) {
     const app = express();
     app.use((req, res, next) => { if (req.path.endsWith('/theme-loader.js')) loaderHits++; next(); });
     app.use('/web', express.static(path.join(__dirname, '../../public/web')));
-    app.get('/shared/:file', (req, res) => shared.isBrowserFile(req.params.file) ? res.sendFile(shared.path(req.params.file)) : res.sendStatus(404));
+    app.use('/shared', serve.handler());  // includes the generated season stylesheet, not a static file
     app.get('/', (req, res) => res.type('html').send(page()));
     // The legal pages (Shared's page, server/web/pages.js mounts the same handler) carry it too.
     app.get(require('openvibe-shared/legal').PATHS, legalPages());

@@ -5,22 +5,55 @@
   'use strict';
   var cfg = (window.__OV_PAGE && window.__OV_PAGE.chat) || null;
   if (!cfg) return;
-  // Room view counts (12-16, Task 20): OpenVibeViews is openvibe-shared 4.457.0's views client (layout.js loads it once
-  // the shared pin has it; guarded so this ships before the pin). The page's server passes the ref to open:
-  // chat:room:<room id> with site 'chat' for Global (id 'global'), a server's channel and a public room, with the
-  // room owner's subject as creator when known. A DM never gets a ref here: a DM is private to its two people.
-  (function openRoomView() {
-    var ref = cfg.openRef;
-    if (!ref || !window.OpenVibeViews || typeof window.OpenVibeViews.open !== 'function') return;
-    try { window.OpenVibeViews.open(ref); } catch (e) { /* view counting is optional */ }
-  })();
-  // A post in this room (12-16, views in Chat): the poster is a chatter in it, not a lurker. Guarded like the
-  // open above (older shared pins have no chat()); a DM never reaches here because its page carries no
-  // openRef - a DM is recorded for nobody, ever.
+  // Room and server opens (12-26): the page's <main data-ov-view-open="chat:room:<id>"> (and, for a public server's
+  // channel with CHAT_VIEWS_SERVER_OPENS on, a hidden data-ov-view-open="chat:server:<slug>" marker) are opened by
+  // openvibe-shared's ov-views.js by itself, once each, and stopped when the page is left; nothing here calls
+  // OpenVibeViews.open. A room's or channel's page carries them as data-oc-view-wait until its socket confirms a
+  // public join (startViewOpens below). A private room and a private server's page carry neither. A DM never gets a ref here: a DM
+  // is private to its two people.
+  // A post in this room (12-16, views in Chat): the poster is a chatter in it, not a lurker. Guarded (older shared
+  // pins have no chat()); a DM, a private room and a private server's channel never reach here because their pages
+  // carry no openRef - a DM is recorded for nobody, ever.
   function recordChatView() {
     var ref = cfg.openRef;
-    if (!ref || !window.OpenVibeViews || typeof window.OpenVibeViews.chat !== 'function') return;
+    // A room's page records a post only while its socket has confirmed a public join (viewsLive, below).
+    if (!ref || (!viewsLive && viewMarks('data-oc-view-wait').length) || !window.OpenVibeViews || typeof window.OpenVibeViews.chat !== 'function') return;
     try { window.OpenVibeViews.chat(ref); } catch (e) { /* view counting is optional */ }
+  }
+  // A room's, a channel's or a forum's page (server/web/layout.js viewOpensAfterJoin) carries its markers as
+  // data-oc-view-wait, which ov-views.js does not read: they open only once this page's room socket has confirmed a
+  // public join (room_joined counted: true), and pause when that socket closes, so a tab whose socket never joins, or is
+  // cut off while the owner makes the room or server private, sends Media no further open time (review of #942,
+  // 12-28, point 1). A rejoin that is confirmed public opens them again.
+  function viewMarks(attr) { return document.querySelectorAll ? document.querySelectorAll('[' + attr + ']') : []; }
+  var viewsLive = false, viewsDone = false;
+  function startViewOpens() {
+    if (viewsDone || viewsLive) return;
+    var waiting = viewMarks('data-oc-view-wait');
+    viewsLive = true;
+    for (var i = 0; i < waiting.length; i++) waiting[i].setAttribute('data-ov-view-open', waiting[i].getAttribute('data-oc-view-wait'));
+  }
+  // The socket closed: ov-views stops each open (one last sample of the time seen while it was confirmed public).
+  function pauseViewOpens() {
+    viewsLive = false;
+    var waiting = viewMarks('data-oc-view-wait');
+    for (var i = 0; i < waiting.length; i++) waiting[i].removeAttribute('data-ov-view-open');
+  }
+  // The room or its server was made private while this page is open (the room socket's counted: false, on joining and
+  // on every access change): the page's opens stop at once, for good. Without its data-ov-view-open markers ov-views.js
+  // stops the room's and the server's opens (one last sample of the time seen so far), and a post records no chatter
+  // either. A member keeps their role, so nothing else reloads the page; a private room's page never reports again.
+  function stopViewOpens() {
+    viewsDone = true; viewsLive = false;
+    cfg.openRef = null;
+    var marked = viewMarks('data-ov-view-open'), waiting = viewMarks('data-oc-view-wait'), all = [], i;
+    for (i = 0; i < marked.length; i++) all.push(marked[i]);
+    for (i = 0; i < waiting.length; i++) all.push(waiting[i]);
+    for (i = 0; i < all.length; i++) {
+      all[i].removeAttribute('data-oc-view-wait');
+      all[i].removeAttribute('data-ov-view-site');
+      all[i].removeAttribute('data-ov-view-open');
+    }
   }
   // With this file running, a message's delete button waits for a tap on the message on a touch screen (chat.css).
   if (document.documentElement && document.documentElement.classList) document.documentElement.classList.add('oc-js');
@@ -158,13 +191,87 @@
     if (e.key !== 'Escape') return;
     var d = document.querySelector('details.oc-conv-more[open]'); if (d) { d.removeAttribute('open'); var s = d.querySelector('summary'); if (s) s.focus(); }
   });
-  // The overview line under the head opens the whole overview (12-12).
-  document.addEventListener('click', function (e) {
-    var t = e.target && e.target.closest ? e.target.closest('[data-oc-ticker]') : null;
-    if (!t) return;
-    var d = document.querySelector('details.oc-insight');
-    if (d) { d.open = true; var s = d.querySelector('summary'); if (s) s.focus(); }
-  });
+  // The banner (a room's ticker; on Global the quiet line) and the toolbar button share the same overview.
+  var insight = document.querySelector('details.oc-insight');
+  var ticker = document.querySelector('[data-oc-ticker]');
+  if (insight) {
+    var insightButton = insight.querySelector('summary');
+    var globalInsight = insight.classList.contains('oc-insight--spark');
+    var insightOpener = insightButton;
+    var insightPanel = insight.querySelector('.oc-insight-pop');
+    // Where the Global overview & timeline dialog is mounted (global-timeline.js), both openers open that dialog: it
+    // owns the opening, the modal focus, Escape and the return of focus, so the inline panel's own handling stays off.
+    var timelineDialog = globalInsight ? document.getElementById('oc-global-timeline') : null;
+    var dialogOwns = Boolean(timelineDialog && typeof timelineDialog.showModal === 'function');
+    var shown = function (el) { return Boolean(el && el.getClientRects().length); };
+    if (dialogOwns && ticker && insightButton) {
+      var syncDialog = function () { ticker.setAttribute('aria-expanded', String(timelineDialog.open)); };
+      new MutationObserver(syncDialog).observe(timelineDialog, { attributes: true, attributeFilter: ['open'] });
+      syncDialog();
+      // The dialog gives focus back to its opener only while that is visible: an opener a resize hid (the sparkle
+      // below 900px) hands it to the banner instead of leaving it nowhere.
+      timelineDialog.addEventListener('close', function () {
+        var active = document.activeElement;
+        if (!timelineDialog.open && (!active || active === document.body || !shown(active)) && shown(ticker)) ticker.focus();
+      });
+      // Only trade the narrow native summary for a working, focusable banner (Global's quiet line, insight-block dayStrip).
+      insight.classList.add('oc-insight--ticker-bound');
+    } else if (ticker && insightPanel && insightButton) {
+      ticker.addEventListener('click', function () {
+        insightOpener = ticker;
+        // On Global the banner is a disclosure button: activating it again closes the overview it opened.
+        if (globalInsight && insight.open) { insight.open = false; ticker.focus(); return; }
+        insight.open = true;
+        (globalInsight ? insightPanel : insightButton).focus();
+      });
+      // Only trade the narrow native summary for a working, focusable banner.
+      if (globalInsight) {
+        var syncExpanded = function () { ticker.setAttribute('aria-expanded', String(insight.open)); };
+        insight.addEventListener('toggle', syncExpanded);
+        syncExpanded();
+        if (insightPanel.id) ticker.setAttribute('aria-controls', insightPanel.id);
+        insight.classList.add('oc-insight--ticker-bound');
+      }
+    }
+    if (globalInsight && !dialogOwns) {
+      // One contract for both openers, signed in or out, in the app shell or the plain page: either button toggles the
+      // same overview; Escape, a tap on the dim and Tab out of the overview close it and put focus back on a visible
+      // opener; a tap or focus anywhere else closes it; an opener a resize hides hands focus to the open overview.
+      var ownsFocus = function (el) { return Boolean(el && (insight.contains(el) || (ticker && ticker.contains(el)))); };
+      var overviewHadFocus = false;
+      insightButton.addEventListener('click', function () { insightOpener = insightButton; });
+      function dismissInsight() {
+        insight.open = false;
+        var target = shown(insightOpener) ? insightOpener : (shown(ticker) ? ticker : insightButton);
+        if (target) target.focus();
+      }
+      document.addEventListener('click', function (e) {
+        if (!insight.open) return;
+        if (e.target === insight) dismissInsight();
+        else if (!ownsFocus(e.target)) insight.open = false;
+      });
+      document.addEventListener('keydown', function (e) {
+        if (!insight.open) return;
+        if (e.key === 'Escape') { dismissInsight(); return; }
+        if (e.key !== 'Tab' || !insightPanel || !insightPanel.contains(document.activeElement)) return;
+        var stops = Array.prototype.filter.call(insightPanel.querySelectorAll('a[href], button, input, select, textarea, [tabindex]:not([tabindex="-1"])'), shown);
+        var edge = e.shiftKey ? stops[0] : stops[stops.length - 1];
+        var leaving = document.activeElement === insightPanel ? (e.shiftKey || !stops.length) : document.activeElement === edge;
+        if (leaving) { e.preventDefault(); dismissInsight(); }
+      });
+      document.addEventListener('focusin', function (e) {
+        overviewHadFocus = ownsFocus(e.target);
+        if (insight.open && !overviewHadFocus) insight.open = false;
+      });
+      window.addEventListener('resize', function () {
+        if (!insight.open || !overviewHadFocus) return;
+        var active = document.activeElement;
+        if (active && active !== document.body && shown(active)) return;
+        if (!shown(insightOpener) && ticker) insightOpener = ticker;
+        if (insightPanel && shown(insightPanel)) insightPanel.focus();
+      });
+    }
+  }
   var viewToggle = document.getElementById('oc-view-toggle');
   if (viewToggle && cfg.conversation) viewToggle.addEventListener('click', function () {
     var next = viewToggle.dataset.view === 'bubbles' ? 'room' : 'bubbles';
@@ -954,7 +1061,8 @@
     if (cfg.view === 'global') {
       rebuildHiddenRows(); eventReplyCounts();
       // A line folded away (a hidden author, a room only AI viewers talk in) is not news.
-      if (li.classList.contains('oc-hidden-line') || (roomFeed && roomFeed.isFolded(li))) { if (stick) toBottom(); }
+      if (li.classList.contains('oc-hidden-line') || (li.classList.contains('oc-held') && document.documentElement.classList.contains('oc-admin-rows-off'))
+        || (roomFeed && roomFeed.isFolded(li))) { if (stick) toBottom(); }
       else if (stick) { clearNewPill(); toBottom(); }
       else showNewPill(newCount + 1);
     } else { eventReplyCounts(); if (stick) toBottom(); }
@@ -1182,8 +1290,10 @@
     }
     var name = said(/^\u{1F4FC}\s*(.{1,80}?) saved a broadcast\b/u);
     if (meta.kind === 'vod_link' && httpsUrl(meta.url)) return { kind: 'vod', url: meta.url, thumb: ownUrl(meta.thumbnail_url), title: meta.title ? String(meta.title).slice(0, 160) : 'A saved broadcast', sub: name + ' saved a broadcast', badge: meta.duration ? lengthOf(meta.duration) : '', action: 'Watch' };
-    if (meta.kind === 'deploy' && Array.isArray(meta.commits) && meta.commits.length) {
+    // The server already left out the lines still switched off (public-rows.js); none left = the short form.
+    if (meta.kind === 'deploy' && Array.isArray(meta.commits)) {
       var subjects = meta.commits.map(function (c) { return String((c && c.subject) || '').replace(/\s*\(#\d+\)\s*$/, '').replace(/\s*\((?=[^)]*[\/<>`{}=_])[^)]*\)/g, '').replace(/\s{2,}/g, ' ').trim(); }).filter(Boolean);
+      if (!subjects.length) return { kind: 'deploy', url: 'https://openvibe.network/updates', title: 'Updates shipped', action: 'See what shipped' };
       return { kind: 'deploy', url: 'https://openvibe.network/updates', title: subjects.length + ' update' + (subjects.length === 1 ? '' : 's') + ' shipped', items: subjects.slice(0, 3), more: Math.max(0, subjects.length - 3), action: 'See what shipped' };
     }
     var r = /^📰\s*([^:]{1,60}):\s*[“"](.{1,200})[”"]\s*at\s*(https:\/\/\S+)\s*$/.exec(String(m.message || ''));
@@ -1194,7 +1304,8 @@
     if (ev.kind === 'quest') {
       var host = el('div'); host.setAttribute('data-ov-achievement-card', JSON.stringify(ev.card));
       var fallback = el('a', '', (ev.card.actor && ev.card.actor.name || 'A member') + ' ' + ev.card.title.toLowerCase()); fallback.href = ev.card.url; host.appendChild(fallback);
-      setTimeout(function () { if (window.OpenVibeHome) window.OpenVibeHome.enhanceAchievements(host.parentNode || document); }, 0);
+      // Shared draws it from 4.550.0 on; an older Shared (or none) leaves the link above, and nothing throws.
+      setTimeout(function () { var H = window.OpenVibeHome; if (H && typeof H.enhanceAchievements === 'function') H.enhanceAchievements(host.parentNode || document); }, 0);
       return host;
     }
     var a = el('a', 'oc-ev oc-ev--' + ev.kind + (ev.ended ? ' oc-ev--ended' : '') + (ev.thumb ? '' : ' oc-ev--nopic')); a.href = ev.url; a.target = '_blank'; a.rel = 'noopener';
@@ -1304,13 +1415,14 @@
     if (/^[a-z]{2}(-[A-Za-z]{2,4})?$/.test(String(tr.to || ''))) box.lang = tr.to;
     box.title = 'Translated' + (tr.from ? ' from ' + String(tr.from).slice(0, 8) : '');
   }
-  // ── What the global room holds back (server/chat/held-lines.js) ── only an admin's page ever gets `held`: the line in
+  // ── What a room with Anti-Slur Nudge holds back (server/chat/held-lines.js) ── only an admin's page ever gets `held`: the line in
   // red, why, and the two things to do with it. For everybody else such a line is not there at all.
-  var HELD_WHY = { word: 'racist or hateful words', name: 'the name it was said under', sender: 'they kept trying' };
+  var HELD_WHY = { word: 'Anti-Slur Nudge', name: 'Anti-Slur Nudge, for the name it was said under', sender: 'Anti-Slur Nudge, they kept trying' };
   function markHeld(li, why) {
     if (!li || !li.classList) return li;
     var bar = li.querySelector('.oc-held-bar'); if (bar) bar.remove();
     li.classList.toggle('oc-held', !!why);
+    if (li.isConnected && document.documentElement.classList.contains('oc-admin-rows-off')) document.dispatchEvent(new Event('oc-admin-rows'));
     if (!why) return li;
     bar = el('div', 'oc-held-bar'); bar.appendChild(el('span', '', 'Hidden from everyone else: ' + (HELD_WHY[why] || HELD_WHY.word)));
     [['show', 'Show to everyone'], ['delete', 'Delete']].forEach(function (x) {
@@ -1877,21 +1989,51 @@
       reads.seen();
     }
     // A quest card that grew (quest-notice.js folds a later completion into the person's row for that hour).
+    // A drawn row of Shared's card says which completion it is (data-ov-achievement-id, ov-home.js itemRow). A row of a
+    // Shared before 4.552 has no id: its key is everything drawn for it (the title, every reward, the link), so two
+    // completions of one quest with other rewards are two keys (#1189 review).
+    function questKey(title, rewards, url) {
+      return JSON.stringify([String(title || '').slice(0, 200), rewards.slice(0, 8).map(function (r) { return String(r).slice(0, 160); }), String(url || '')]);
+    }
+    function questHref(u) { try { return new URL(String(u)).href; } catch (e) { return ''; } }
+    function questItemKey(a) { return questKey(a && a.title, a && Array.isArray(a.rewards) ? a.rewards : [], a && questHref(a.url)); }
+    function questRowKey(row) {
+      var b = row.querySelector('.ovfd-achievement-info > b'), link = row.querySelector('.ovfd-achievement-try');
+      var li = row.querySelectorAll('.ovfd-achievement-rewards > li'), rewards = [];
+      for (var j = 0; j < li.length; j++) rewards.push(li[j].textContent);
+      return questKey(b && b.textContent, rewards, link && link.getAttribute('href'));
+    }
     function applyQuestCard(m) {
       var prior = feed.querySelector('[data-id="' + Number(m.id) + '"]');
       var next = m.metadata && m.metadata.card;
       if (!prior || !next || !Array.isArray(next.achievements)) return;
-      // A card only grows (quest-notice.js appends), so its length orders the copies. A fold that waited in the
-      // replay, or was broadcast behind a later one, may be older than the row on screen: it must not shrink it.
+      // A card only grows (quest-notice.js appends), so its length orders Chat's copies. A fold that waited in the
+      // replay, or was broadcast behind a later one, may be older than the copy this row was given: it must not shrink it.
       var host = prior.querySelector('[data-ov-achievement-card]');
-      var shown = null;
-      try { shown = host && JSON.parse(host.getAttribute('data-ov-achievement-card')); } catch (e) { shown = null; }
-      if (shown && Array.isArray(shown.achievements) && shown.achievements.length >= next.achievements.length) return;
+      var given = null;
+      try { given = host && JSON.parse(host.getAttribute('data-ov-achievement-card')); } catch (e) { given = null; }
+      if (given && Array.isArray(given.achievements) && given.achievements.length >= next.achievements.length) return;
+      // By identity: a copy that lacks a completion the row was given is not a later fold of it.
+      var has = {};
+      next.achievements.forEach(function (a) { if (a && a.id) has[a.id] = true; });
+      if (given && Array.isArray(given.achievements) && given.achievements.some(function (a) { return !(a && a.id && has[a.id]); })) return;
       var card = host && host.querySelector('.ovfd-post');
-      if (card) {
-        host.setAttribute('data-ov-achievement-card', JSON.stringify(next));
-        card.dispatchEvent(new CustomEvent('ov-achievement-data', { detail: next }));
-      } else prior.replaceWith(globalItem(m));
+      if (!card) { prior.replaceWith(globalItem(m)); return; }
+      // Once drawn, Shared also grows the card itself (its event stream, Network's read), so it can show more than Chat
+      // gave it, and ov-achievement-data replaces its list. Send only a copy that has every row on screen and more.
+      var want = {};
+      next.achievements.forEach(function (a) { var k = questItemKey(a); want[k] = (want[k] || 0) + 1; });
+      var rows = card.querySelectorAll('.ovfd-achievement-item');
+      if (rows.length >= next.achievements.length) return;
+      for (var i = 0; i < rows.length; i++) {
+        var id = rows[i].getAttribute('data-ov-achievement-id');
+        if (id) { if (!has[id]) return; continue; }
+        var k = questRowKey(rows[i]);
+        if (!want[k]) return;   // Shared shows a completion this copy lacks: Chat's later fold has it
+        want[k] -= 1;
+      }
+      host.setAttribute('data-ov-achievement-card', JSON.stringify(next));
+      card.dispatchEvent(new CustomEvent('ov-achievement-data', { detail: next }));
     }
     function receive(m) {
       if (forGlobal(m)) {
@@ -1919,10 +2061,8 @@
       } else if (m.type === 'live-card' && m.message) {
         liveCardNews(m.message);
         if (Array.isArray(m.joined)) removeIds(m.joined, false); // folded into a live card, not deleted
-      } else if (saidToMe(m)) {
-        showError(m.message);
-      } else if (m.type === 'error' && m.message) {
-        showError(m.message);
+      } else if (saidToMe(m) || (m.type === 'error' && m.message)) {
+        refused(m.ref, String(m.message));
       } else if (m.type === 'auth_revoked') {
         setBox(false, 'You were signed out. Reload the page to keep chatting.');   // the next socket is a guest's, not this page's
       }
@@ -2028,12 +2168,46 @@
       receiveOverflow(pending, m);
       pending.again = true;
     }
+    // CHAT-UX-01: each line this box sends carries a short ref, and its words (and what it answered) are kept for a
+    // minute. A refusal (too fast, said already, a wall, the guest limit, banned, not saved: nothing was stored) names
+    // that ref: the reason shows, and the words go back in the box with focus. If something was typed since, or a reply
+    // was picked since (the box is then someone's next line too), it stays and the refused words show with the reason
+    // instead, so two lines never merge and a line never moves under another reply. Each ref is answered once: a second
+    // frame naming a ref already answered leaves the box and the notice as they are.
+    var sent = {};
+    function withRef(frame) {
+      var now = Date.now(), ref = 'g' + now.toString(36) + Math.random().toString(36).slice(2, 8);
+      Object.keys(sent).forEach(function (k) { if (now - sent[k].at > 60000) delete sent[k]; });
+      sent[ref] = { text: frame.message, reply: frame.reply_ref && replying ? Object.assign({}, replying) : frame.reply_to_id ? { id: frame.reply_to_id } : null, at: now };
+      frame.ref = ref;
+      return frame;
+    }
+    function refused(ref, why) {
+      var line = typeof ref === 'string' && Object.prototype.hasOwnProperty.call(sent, ref) ? sent[ref] : null;
+      if (line && line.answered) return;
+      if (line) line.answered = true;   // kept until the minute is out, so a repeat is known as one
+      if (!line || !input || Date.now() - line.at > 60000) { showError(why); return; }
+      if (input.value.trim() || replying) { showError(why + ' Not sent: ' + line.text); return; }
+      showError(why);
+      input.value = line.text;
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      // The reply comes back only while what it answers is still on the page: a card, an update or an event by its ref.
+      if (line.reply && line.reply.ref) {
+        var ev = Array.prototype.find.call(feed.querySelectorAll('[data-event-ref]'), function (r) { return r.dataset.eventRef === line.reply.ref.id; });
+        if (ev) paintReply(line.reply);
+      } else {
+        var to = line.reply && feed.querySelector('[data-id="' + Number(line.reply.id) + '"]');
+        if (to) startReply(to, { id: line.reply.id });
+      }
+      input.focus();
+    }
     function connect() {
       var socket = ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws/chat');
       socket.onopen = function () {
         delay = 1000;
         socket.send(JSON.stringify({ type: 'join', token: sessionToken() }));
-        if (live) live.hidden = false;
+        // The live dot waits for the server's auth frame below: until it comes the box keeps the words and says
+        // "Connecting", so a dot shown at open said live while a line could not go out yet.
         // Who is here: asked now, again every 30 s while the page is in view, and whenever the list is opened.
         var askUsers = function () { try { if (ws && ws.readyState === 1 && !document.hidden) ws.send(JSON.stringify({ type: 'get-users' })); } catch (e) { /* the socket closed */ } };
         here.ask(askUsers);
@@ -2047,6 +2221,7 @@
         if (!m || typeof m !== 'object') return;
         if (m.type === 'auth' && !joined) {
           joined = true;
+          if (live) live.hidden = false;
           confirmIdentity(m);
           if (opened || replay) catchUp();
           opened = true;
@@ -2098,7 +2273,7 @@
         if ((!ws || ws.readyState !== 1) && !form.hasAttribute('data-oc-guest')) return;
         e.preventDefault();
         if (!ws || ws.readyState !== 1) { showError('Connecting. Try again in a moment.'); return; }
-        ws.send(JSON.stringify(Object.assign({ type: 'chat', message: text }, replying && replyFields(replying))));
+        ws.send(JSON.stringify(withRef(Object.assign({ type: 'chat', message: text }, replying && replyFields(replying)))));
         recordChatView();
         stopReply();
         input.value = ''; input.dispatchEvent(new Event('input', { bubbles: true }));
@@ -2590,6 +2765,8 @@
         var m; try { m = JSON.parse(ev.data); } catch (e) { return; }
         if (m.type === 'room_joined') {
           if (live) live.hidden = false;
+          // Only a join the server confirms as counted opens the page's markers; anything else leaves them waiting.
+          if (m.counted === true) startViewOpens(); else if (m.counted === false) stopViewOpens();
           // A server that does not answer sends by their ref (the previous release, during a deploy or after a
           // rollback) would never settle one: they are not kept for it, or each stored one would be listed as not confirmed.
           answered = !!m.answers_by_ref;
@@ -2617,11 +2794,15 @@
           // Stored, though the room's broadcast may not have come (a read failed after it was stored): fetch it by id.
           recoverRoomMessage(Number(m.id));
         } else if (m.type === 'room_error' && m.message) {
+          // The room is gone or private to this reader (joining again after it changed): its opens stop as on room_left.
+          if (m.code === 'rooms.not_found') stopViewOpens();
           settle(m.ref, m);
           showError(m.message);
         } else if (m.type === 'room_left') {
+          stopViewOpens();
           showError('You can no longer read this room.'); setTimeout(function () { location.href = cfg.back || '/rooms'; }, 1500);
         } else if (m.type === 'room_access' && m.room === cfg.room && m.can) {
+          if (m.counted === false) stopViewOpens();
           // Your role changed (a moderator made you a member, a speaker, a viewer…): the page shows what you may do now.
           if (!!m.can.post !== !!cfg.post || !!m.can.moderate !== !!cfg.moderate || (m.role || null) !== (cfg.role || null)) {
             cfg.moderate = !!m.can.moderate; cfg.post = !!m.can.post;
@@ -2633,6 +2814,7 @@
       };
       ws.onclose = function () {
         if (live) live.hidden = true;
+        pauseViewOpens();
         // A send this socket carried and never heard back about may or may not be stored: it is listed as not
         // confirmed, never left waiting unseen (the answer would come on this socket, which is gone). The catch-up
         // when the socket opens again reads from its cursor, so a stored one shows even behind a newer message.
@@ -2760,6 +2942,28 @@
     if (unread) { var dot = el('span', 'oc-dot', unread > 9 ? '9+' : String(unread)); dot.setAttribute('aria-label', unread + ' new'); sub.appendChild(dot); }
     main.appendChild(top); main.appendChild(sub); a.appendChild(main); li.appendChild(a);
     return li;
+  }
+  // A forum channel's page (server/web/server-pages.js) has no room feed but carries the room's and the server's view
+  // markers: a socket that only follows the room's access stops them when the room or its server is made private,
+  // or when this reader may no longer read it (review of #942, point 2).
+  function watchRoomViews() {
+    var delay = 1000, done = false;
+    function connect() {
+      if (done || typeof WebSocket !== 'function') return;
+      var ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws/chat');
+      ws.onopen = function () { delay = 1000; ws.send(JSON.stringify({ type: 'join_room', room: cfg.watch, token: sessionToken() })); };
+      ws.onmessage = function (ev) {
+        var m; try { m = JSON.parse(ev.data); } catch (e) { return; }
+        if (m.type === 'room_joined' && m.room === cfg.watch && m.counted === true) { startViewOpens(); return; }
+        var stop = ((m.type === 'room_joined' || m.type === 'room_access') && m.room === cfg.watch && m.counted === false)
+          || m.type === 'room_left' || (m.type === 'room_error' && m.code === 'rooms.not_found');
+        if (!stop) return;
+        done = true; stopViewOpens();
+        try { ws.close(); } catch (e) { /* closing */ }
+      };
+      ws.onclose = function () { pauseViewOpens(); if (!done) { setTimeout(connect, delay); delay = Math.min(delay * 2, 30000); } };
+    }
+    connect();
   }
   function startInbox() {
     var list = document.getElementById('oc-convs');
@@ -3125,4 +3329,5 @@
   else if (cfg.view === 'dm') startDm();
   else if (cfg.view === 'room') { startRoom(); startPictureForm(); }
   else if (cfg.view === 'inbox') startInbox();
+  else if (cfg.watch) watchRoomViews();
 })();

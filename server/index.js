@@ -110,6 +110,8 @@ async function start() {
     // OpenVibe's own computers for parties (server/rooms/party-pool.js): release holds that went idle and seat the
     // line once a minute. The owner switch is read at each placement, so this is safe while it is off.
     require('./rooms/party-pool').start({ intervalMs: 60_000 });
+    // The files of deleted messages that Media did not confirm gone, asked again each minute (server/media/attachment-deletes.js).
+    require('./media/attachment-deletes').start({ intervalMs: 60_000 });
 
     // Zero-downtime restarts (as OpenVibe.Live): when systemd owns the listener (deploy/systemd/openvibe-chat.socket) it
     // hands it over as file descriptor 3, and connections that arrive during a restart wait in the kernel's accept queue
@@ -119,6 +121,12 @@ async function start() {
     if (socketActivated) console.log('[Server] socket-activated: listening on the socket systemd handed over (fd 3)');
     await new Promise((resolve) => server.listen(...(socketActivated ? [{ fd: 3 }] : [config.port, config.host]), resolve));
     console.log(`[Chat] listening on http://${config.host}:${server.address().port} (ws /ws/chat${config.calls.enabled ? ', /ws/call' : ''})`);
+    // Revocations Media did not take (a withdrawal, an archive, an erasure) go first, then every minute until it does;
+    // then the backfill of trusted Chat view ownership in Media for existing public servers/rooms (best effort; new page
+    // renders also bind their owner before the browser beacon can arrive).
+    const serverViews = require('./web/server-views');
+    serverViews.startOwnershipOutbox();
+    void serverViews.flushOwnershipOutbox().then(() => serverViews.backfillOwnership()).catch(() => {});
     const subs = subscriptions.startAtBoot({ config, port: server.address().port });
     // Request telemetry (openvibe-sdk/service, plan T1): one aggregated sample per route template, method and status
     // class each minute, stored in this service's telemetry_samples table; rows older than 14 days go daily.
@@ -149,6 +157,8 @@ async function start() {
             () => require('./rooms/workspace').stop(),
             () => require('./rooms/party-pool').stop(),
             () => require('./rooms/audience').stop(),
+            () => require('./web/server-views').stopOwnershipOutbox(),
+            () => require('./media/attachment-deletes').stop(),
             () => subs.stop(),
             () => { if (valkey) return valkey.close(); },
             () => app.locals.chatApps.stop(),

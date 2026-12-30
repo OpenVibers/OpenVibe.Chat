@@ -288,6 +288,10 @@ function createApp({ chatServer, relay, events = null, callServer = null, settin
             // 12-16 (the owner: "all the same emotes shared across all sites"): the cached 7TV, BTTV and FFZ sets too, for
             // every site's emoji panel and its people's words (Shared ov-emotes.js).
             || req.path === '/api/emotes/7tv' || req.path === '/api/emotes/bttv' || req.path === '/api/emotes/ffz');
+    // The voice list and the voices' samples are public reads every OpenVibe site may make without cookies (a voice is
+    // heard before it is picked, wherever it is picked).
+    const publicVoiceRead = (req) => (req.method === 'GET' || req.method === 'HEAD' || req.method === 'OPTIONS')
+        && (req.path === '/api/tts/voices' || /^\/api\/tts\/voices\/[^/]+\/sample$/.test(req.path));
     // Extension pages get no CORS grant (no echoed Origin, no credentials) and are not refused for the
     // origin alone. Only a Bearer may act there; auth/auth.js refuses the cookie separately.
     const extensionCors = (req, res, next) => {
@@ -305,6 +309,7 @@ function createApp({ chatServer, relay, events = null, callServer = null, settin
         if (isExtensionOrigin(req.headers.origin)) return extensionCors(req, res, next);
         if (openPath(req.path)) return openCors(req, res, next);
         if (req.headers.origin && !isAllowedOrigin(req.headers.origin) && publicEmoteRead(req)) return openCors(req, res, next);
+        if (req.headers.origin && !isAllowedOrigin(req.headers.origin) && FIRST_PARTY.has(req.headers.origin) && publicVoiceRead(req)) return openCors(req, res, next);
         // An OpenVibe site outside the credentialed list gets the non-credentialed grant on the DM paths: the origin is
         // echoed with no Allow-Credentials, so the Bearer is the whole key, a browser refuses a credentialed read or
         // preflight, and a foreign web origin is still refused.
@@ -435,6 +440,51 @@ function createApp({ chatServer, relay, events = null, callServer = null, settin
     // openvibe.party, Watch Together's host: its pages, sign-in and assets (server/web/party-pages.js). Its own host
     // only; every other request falls through to openvibe.chat's site below.
     const party = require('./web/party-pages').createPartyRoutes({ config });
+    // openvibe.party's own agent layer, in front of its pages: the Markdown twin of its home page and its own
+    // /.well-known/agent.json (the layer below answers for openvibe.chat). A page request falls through to the router.
+    // Every request here is openvibe.party's (the gate below): its twin is drawn by the party router under the party's own
+    // name. The pinned layer gives render() no host, so without this the party's render answered nothing and the twin came
+    // only from the layer's second read of the page over HTTP.
+    const partyLayer = express.Router();
+    const partyAgents = require('openvibe-shared/agent-layer');
+    const partyDescriptor = require('./party-descriptor');
+    const partyPages = require('./web/agent-pages').createAgentPages({ party });
+    // Its agent.json names only what this host answers: no /llms-full.txt (the pinned manifest builder names one for every
+    // site, whatever the descriptor says) and no search. Answered here, before the layer's own.
+    const partyCard = partyAgents.agentManifest(partyDescriptor, { search: false });
+    if (partyDescriptor.llmsFull === false) delete partyCard.llmsFull;
+    const partyCardJson = JSON.stringify(partyCard);
+    partyLayer.get('/.well-known/agent.json', (req, res) => {
+        res.setHeader('Content-Type', 'application/json; charset=utf-8');
+        res.setHeader('Cache-Control', 'public, max-age=3600');
+        res.end(req.method === 'HEAD' ? undefined : partyCardJson);
+    });
+    partyAgents.mount(partyLayer, {
+        descriptor: partyDescriptor,
+        // No /.well-known/search on openvibe.party: the descriptor has none, and the layer mounts its facade unless told.
+        search: partyDescriptor.search === false ? false : null,
+        render: (path, opts = {}) => partyPages.renderPublicPage(path, { ...opts, host: party.host }),
+    });
+    // Only an agent's request reaches the layer: agent.json, the MCP card, a named twin (.md, ?format=markdown) and a page
+    // asked for with Markdown first in Accept, as openvibe.chat's router sends them (server/web/pages.js). Given a render(),
+    // the layer answers a plain page read itself, with the anonymous page under a public cache: a signed-in person's GET /
+    // lost the start form, Your parties, ?error and the party's CSP. Everything else is the party router's.
+    const partyAgentPath = (p) => p === '/.well-known/agent.json' || p === '/.well-known/mcp.json' || p === '/.well-known/mcp';
+    const partyFilePath = (p) => { const f = p.replace(/\/+$/, ''); return /\.[a-z0-9]{1,12}$/i.test(f) || /^\/\.well-known\//i.test(f); };
+    const partyAsksAgent = (req) => {
+        const p = String(req.path || '');
+        if (partyAgentPath(p) || p.endsWith('.md') || (req.query && req.query.format === 'markdown')) return true;
+        return !partyFilePath(p) && req.accepts(['html', 'text/markdown']) === 'text/markdown';
+    };
+    app.use((req, res, next) => {
+        if (!party.isPartyHost(req)) return next();
+        // openvibe.party has no search (its agent.json names none): a QUERY or POST to /.well-known/search is not handed on
+        // to openvibe.chat's search facade below. GET and HEAD get the party's own 404 page.
+        if (/^\/\.well-known\/search\/*$/i.test(String(req.path || '')) && req.method !== 'GET' && req.method !== 'HEAD') {
+            return res.status(404).json({ error: 'Not found' });
+        }
+        return partyAsksAgent(req) ? partyLayer(req, res, next) : next();
+    });
     app.use((req, res, next) => (party.isPartyHost(req) ? party.router(req, res, next) : next()));
 
     // openvibe.chat, the site: pages, sign-in, the Frame's /shared/ files (server/web/).
@@ -460,6 +510,13 @@ function createApp({ chatServer, relay, events = null, callServer = null, settin
     require('openvibe-shared/agent-layer').mount(app, {
         descriptor: require('./agent-descriptor'),
         render: require('./web/agent-pages').createAgentPages({ router: webRoutes, logs: logRoutes }).renderPublicPage,
+    });
+    // A log address that has no Markdown form (a line that is not there, a private room, search) says so at once: a 404 in
+    // Markdown, as the layer answers one. A request that only preferred Markdown goes on to the page.
+    app.use((err, req, res, next) => {
+        if (!err || err.code !== require('./web/agent-pages').NO_TWIN) return next(err);
+        if (!(req.path.endsWith('.md') || req.query.format === 'markdown')) return next();
+        return res.status(404).type('text/markdown; charset=utf-8').send('# Not found\n');
     });
     // A page asked for with Markdown first in Accept that has no twin (a signed-in person's /messages) is the page itself.
     app.use(webRoutes.pagesAfterTwin);
