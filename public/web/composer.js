@@ -37,7 +37,15 @@
       if (!t || t.tagName !== 'TEXTAREA' || t.form !== form) return;
       if (t.getAttribute('aria-expanded') === 'true') return;
       e.preventDefault();
-      if (form.requestSubmit) form.requestSubmit(); else form.submit();
+      // Enter is Send, so it waits while Send is closed: a conversation closes it while its last line is on its way
+      // (two quick Enters stored the line twice), the shared box while the box is empty or a file uploads. requestSubmit()
+      // alone does not ask the button.
+      var send = form.querySelector('[data-ovt-send]') || form.querySelector('.oc-send') || form.querySelector('button[type="submit"]');
+      if (send && send.disabled) return;
+      if (form.requestSubmit) { form.requestSubmit(); return; }
+      // Without requestSubmit (Safari before 16) the page still decides by its submit handlers: form.submit() alone skips
+      // them, and a stream's chat, which sends over its socket, has no page to post to.
+      if (form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))) form.submit();
     });
   }
   function upgrade(form) {
