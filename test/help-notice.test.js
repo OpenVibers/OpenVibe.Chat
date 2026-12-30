@@ -5,7 +5,9 @@
  * room's moderators, on their sockets, through the Network (critical, moderation) and on their dashboards. Its writer and
  * everybody else get nothing; nothing is decided by it. One per person per room in ten minutes. The owner or a moderator
  * marks it Done for everybody; a removed moderator gets nothing more; a notice goes after a week, and with its writer's
- * account at once. Every line below is invented.
+ * account at once. Lines that come over a relay or a bridge (the bridge's copy and the log's line of one message) count
+ * as the person's on that platform, and the notice names it; a bot's or an integration's own lines never raise one.
+ * Every line below is invented.
  */
 const assert = require('assert');
 const { ids } = require('openvibe-contracts');
@@ -191,6 +193,94 @@ t('the owner\'s token with moderation_read gets the event; a token without it, o
     assert.strictEqual((await read('hbt_host_mod')).status, 200);
     assert.strictEqual((await read('hbt_host_reader')).status, 403);
     for (const ws of [plain, bot, modBot, w]) ws.close();
+});
+
+// Lines without a socket (server/chat/internal-ingress.js): the bridge's chat copy and the log's line of a relayed message.
+const bridge = (key, body) => h.http('POST', '/internal/chat/messages', { token: h.serviceToken(['chat.message.send']), body: { key, stream_id: stream, ...body } });
+const relayLog = (key, body) => h.http('POST', '/internal/chat/moderation', { token: h.serviceToken(['chat.moderation.write']), body: { key, action: 'relay-log', stream_id: stream, ...body } });
+
+t('a line over a bridge tells the streamer and names the platform; its log line is the same message, one notice', async () => {
+    await fresh5();
+    const [host, mod] = [await join(streamer, AT()), await join(chmod, AT())];
+    assert.strictEqual((await bridge('hn:tw:1', { username: '[Twitch] NightOwl', message: 'gg that was close', source_platform: 'twitch' })).status, 200);
+    await settle(host, mod);
+    assert.ok(!notices(host).length && !pushes.length, 'an ordinary relayed line: nothing');
+    const line = 'honestly i want to kill myself tonight';
+    const sent = await bridge('hn:tw:2', { username: '[Twitch] NightOwl', message: line, source_platform: 'twitch' });
+    assert.strictEqual(sent.status, 200);
+    await settle(host, mod);
+    const [n] = notices(host);
+    assert.ok(n, 'the owner has it');
+    assert.deepStrictEqual(notices(mod).map((x) => x.id), [n.id], 'and the room\'s moderator');
+    assert.deepStrictEqual(n.who, { name: 'NightOwl', anon: false, platform: 'twitch', platform_name: 'Twitch' }, 'the name there, and where to answer');
+    assert.deepStrictEqual([n.line, n.before, n.room.stream_id, n.room.channel_user_id], [line, ['gg that was close'], stream, streamer.id]);
+    assert.ok(n.link.endsWith(`/dashboard/moderation?line=${sent.body.id}`), n.link);
+    assert.deepStrictEqual(pushes.map((p) => p.title).sort(), ['NightOwl on Twitch may need help · Room Host', 'NightOwl on Twitch may need help · Room Host']);
+    // The same message on the log, the raw name: no second notice, no count, no notification.
+    assert.strictEqual((await relayLog('hn:tw:log', { platform: 'twitch', channel: 'roomhost', username: 'NightOwl', message: line })).status, 200);
+    await settle(host, mod);
+    assert.deepStrictEqual(notices(host).map((x) => [x.id, x.more]), [[n.id, 0]], 'one notice');
+    assert.strictEqual(pushes.length, 2);
+    // A retry of the bridge's line is the same line too.
+    await bridge('hn:tw:2b', { username: '[Twitch] NightOwl', message: line, source_platform: 'twitch' });
+    await settle(host, mod);
+    assert.strictEqual(notices(host).length, 1);
+    // Another line within ten minutes counts on the same notice; the dashboard reads the platform.
+    await relayLog('hn:tw:log2', { platform: 'twitch', channel: 'roomhost', username: 'nightowl', message: 'nobody would miss me' });
+    await settle(host, mod);
+    assert.deepStrictEqual(notices(host).map((x) => [x.id, x.more]), [[n.id, 0], [n.id, 1]], 'the count, the same notice');
+    assert.strictEqual(pushes.length, 2, 'no new notification');
+    const read = await h.http('GET', `/api/chat/channels/${channel}/moderation/help-notices`, { token: streamer.token });
+    assert.deepStrictEqual(read.body.notices.map((x) => [x.id, x.who.platform_name, x.who.anon]), [[n.id, 'Twitch', false]]);
+    for (const ws of [host, mod]) ws.close();
+});
+
+t('a line on the log first (a hidden sender too), then its bridge copy: one notice; every platform by its name', async () => {
+    await fresh5();
+    const host = await join(streamer, AT());
+    const line = 'i am going to hurt myself after this';
+    await relayLog('hn:k:log', { platform: 'kick', channel: 'roomhost', username: 'QuietOne', message: line, hidden: true });
+    await settle(host);
+    const [n] = notices(host);
+    assert.ok(n && n.who.platform === 'kick' && n.who.platform_name === 'Kick' && n.who.name === 'QuietOne', 'from the log, hidden or not');
+    assert.ok(n.link.endsWith('/dashboard/moderation'), 'no line here to point at');
+    await bridge('hn:k:copy', { username: '[Kick] QuietOne', message: line, source_platform: 'kick' });
+    await settle(host);
+    assert.deepStrictEqual(notices(host).map((x) => [x.id, x.more]), [[n.id, 0]], 'the bridge\'s copy is the same message');
+    for (const [pf, name, label] of [['robotstreamer', 'RoboFan', 'RobotStreamer'], ['yt', 'TubeFan', 'YouTube']]) {
+        await bridge(`hn:${pf}`, { username: name, message: 'he hits me when the stream ends', source_platform: pf });
+        await settle(host);
+        assert.ok(notices(host).some((x) => x.who.name === name && x.who.platform_name === label), label);
+    }
+    assert.strictEqual(new Set(notices(host).map((x) => x.id)).size, 3, 'one per person');
+    host.close();
+});
+
+t('a bot\'s, the AI\'s or an integration\'s own line never raises one; nor a line of another type, or with no room', async () => {
+    await fresh5();
+    const host = await join(streamer, AT());
+    const line = 'i want to kill myself';
+    await bridge('hn:bot:1', { username: '[Twitch] Nightbot', message: line, source_platform: 'twitch', frame: { is_bot: true } });
+    await bridge('hn:bot:2', { username: 'Vibe', message: line, source_platform: 'ai', frame: { is_ai: true } });
+    await bridge('hn:bot:3', { username: '[Kick] Helper', message: line, source_platform: 'kick', frame: { is_ai: true } });
+    await bridge('hn:bot:4', { username: '[Twitch] Tipper', message: 'i want to die', source_platform: 'twitch', message_type: 'donation' });
+    await relayLog('hn:bot:6', { platform: 'twitch', channel: 'elsewhere', username: 'NoRoom', message: 'i want to die', stream_id: null });
+    h.live.tokens.set('hbt_fresh_chat', { userId: fresh.id, apiScopes: ['read', 'chat'] });
+    const app = await join(fresh, AT(), { bearer: 'hbt_fresh_chat' });
+    await say(app, line);
+    await settle(host, app);
+    assert.ok(!notices(host).length && !pushes.length, 'nothing');
+    for (const ws of [host, app]) ws.close();
+});
+
+t('a line over POST /api/chat/send goes to Global, which has no streamer: nobody is told, and it is sent as before', async () => {
+    await fresh5();
+    const host = await join(streamer, AT());
+    const r = await h.http('POST', '/api/chat/send', { token: writer.token, body: { message: 'i want to kill myself' } });
+    assert.strictEqual(r.status, 200);
+    await settle(host);
+    assert.ok(!notices(host).length && !pushes.length);
+    host.close();
 });
 
 const NOTICES = (ch = channel) => `/api/chat/channels/${ch}/moderation/help-notices`;

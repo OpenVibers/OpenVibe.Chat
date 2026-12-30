@@ -11,6 +11,7 @@ CREATE TABLE IF NOT EXISTS chat_help_notices (
     writer_user_id bigint,
     writer_name text NOT NULL,
     writer_anon boolean NOT NULL DEFAULT false,
+    writer_platform text,   -- the platform a relayed line came from (rs, twitch, kick, youtube); null: written here
     line text NOT NULL,
     before_lines jsonb NOT NULL DEFAULT '[]'::jsonb,
     link text NOT NULL,

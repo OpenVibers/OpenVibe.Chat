@@ -26,12 +26,19 @@
  * to the moderation view and one row of help numbers to pass on. Nothing is decided by it: no line is let through or taken
  * away, nobody is looked up, no account changes. Nothing of it is logged, counted, put in an AI note or on a public page.
  * The owner can switch it off in the room's moderation settings (help_notice_enabled, on from the start).
+ *
+ * Lines that come over a relay or a bridge (RobotStreamer, Twitch, Kick, YouTube: server/chat/internal-ingress.js) have no
+ * socket: relayed() takes the room (the stream's owner) and the person (the platform and the name) from the line, and the
+ * notice names the platform, so the streamer knows where to answer. One message reaches Chat twice (the bridge's chat copy
+ * and the log's line, or two listeners): the same text from the same person in a minute is one line. A bot's or an
+ * integration's own lines (an API token's socket, a relayed line marked as a bot's or the AI's) never raise one.
  */
 const hard = require('../ai/hard-moments');
 const config = require('../config');
 const ctx = require('../live-context');
 const db = require('../db/database');
 const { isApiTokenUser } = require('../auth/auth');
+const { platformOf, relaySender, senderKeyOf } = require('../archive/claims');
 const guestLabels = require('./guest-labels');
 
 const QUIET_MS = 10 * 60 * 1000;          // one notice per person per room in this time
@@ -40,6 +47,8 @@ const KEEP_NOTICES = 20;                  // a room's open notices on the dashbo
 const KEEP_MS = 7 * 24 * 3600 * 1000;     // a notice goes by itself after a week
 const ID_RE = /^hn_[0-9]{1,15}_[0-9a-z]{1,12}_[0-9a-z]{1,8}$/;
 const MAX_PEOPLE = 5000;
+const TWICE_MS = 60 * 1000;               // a relayed message seen again (bridge and log, two listeners, a retry)
+const PLATFORMS = Object.freeze({ rs: 'RobotStreamer', twitch: 'Twitch', kick: 'Kick', youtube: 'YouTube' });
 const SCOPE = 'moderation_read';          // the integration token scope that gets the event
 const HELP = Object.freeze({
     text: 'Help lines to pass on: findahelpline.com · US 988 · Australia 000 or 13 11 14 · 112',
@@ -52,7 +61,7 @@ const byMsg = new WeakMap(); // the frame a line came in → its hit, so the sen
 const pending = new Set();
 
 const roomOf = (c) => (c.channelUserId ? `c${c.channelUserId}` : c.streamId ? `s${c.streamId}` : null);
-const personOf = (c) => (c.user && c.user.id ? `u${c.user.id}` : c.anonId ? `a${c.anonId}` : null);
+const personOf = (c) => (c.relay ? `r${c.relay.platform}:${c.relay.key}` : c.user && c.user.id ? `u${c.user.id}` : c.anonId ? `a${c.anonId}` : null);
 function keep(map, key, value) {
     map.delete(key);
     map.set(key, value);
@@ -63,9 +72,10 @@ function keep(map, key, value) {
 function arrived(client, text, msg = null, at = Date.now()) {
     const room = client && roomOf(client), who = client && personOf(client);
     const line = typeof text === 'string' ? text.trim() : '';
-    if (!room || !who || !line || line.length > 6000) return null;
+    if (!room || !who || !line || line.length > 6000 || isApiTokenUser(client.user)) return null;   // an integration's own line: never
     const key = `${room}|${who}`;
     const before = (lines.get(key) || []).filter((l) => at - l.at <= hard.WINDOW_MS);
+    if (client.relay && before.some((l) => l.text === line && at - l.at < TWICE_MS)) return null;   // the same message again
     keep(lines, key, [...before, { text: line, at }].slice(-KEEP_LINES));
     if (!hard.hardAmong(line, before.map((l) => l.text))) return null;
     let last = quiet.get(key);
@@ -74,10 +84,27 @@ function arrived(client, text, msg = null, at = Date.now()) {
     else keep(quiet, key, last = { at, more: 0, notice: null });
     const hit = {
         key, at, line, follows, last, before: before.slice(-2).map((l) => l.text),
-        userId: client.user ? Number(client.user.id) : null, name: client.user ? client.user.display_name || client.user.username : guestLabels.nameOf(client),
+        userId: client.user ? Number(client.user.id) : null, platform: client.relay ? client.relay.platform : null,
+        name: client.relay ? client.relay.name : client.user ? client.user.display_name || client.user.username : guestLabels.nameOf(client),
         streamId: Number(client.streamId) || null, channelUserId: Number(client.channelUserId) || null, lineId: null, pendingId: null,
     };
     if (msg && typeof msg === 'object') byMsg.set(msg, hit);
+    return hit;
+}
+
+/**
+ * A line that came over a relay or a bridge: { platform, username, text, streamId, channelUserId, lineId, bot }. The room is
+ * the stream's owner's; the person is the platform and the name (Live's own "[Label] " off). → the hit for tell(), or null.
+ */
+async function relayed({ platform, username, text, streamId = null, channelUserId = null, lineId = null, bot = false } = {}, at = Date.now()) {
+    const pf = platformOf(platform);
+    if (!pf || !PLATFORMS[pf] || bot || typeof text !== 'string' || !text.trim()) return null;
+    const name = relaySender(pf, username).name.trim().slice(0, 80), key = senderKeyOf(pf, username);
+    if (!name || !key) return null;
+    const owner = Number(channelUserId) || Number((streamId && (await ctx.getStreamById(Number(streamId)).catch(() => null)) || {}).user_id) || 0;
+    if (!owner) return null;
+    const hit = arrived({ channelUserId: owner, streamId: Number(streamId) || null, user: null, relay: { platform: pf, key, name } }, text, null, at);
+    if (hit && lineId) hit.lineId = Number(lineId);
     return hit;
 }
 
@@ -117,7 +144,7 @@ function push(notice, people) {
                 if (!subjectId) continue;
                 await notify.pushOne({
                     subjectId, type: 'CHAT_HELP_NOTICE', category: 'moderation', service: 'chat', priority: 'critical', icon: '🛟',
-                    title: `${notice.who.name} may need help · ${notice.room.name}`.slice(0, 160),
+                    title: `${notice.who.name}${notice.who.platform ? ` on ${notice.who.platform_name}` : ''} may need help · ${notice.room.name}`.slice(0, 160),
                     message: `${notice.line}\n${HELP.text}`, url: notice.link, sender_name: notice.who.name,
                 });
             } catch { console.warn('[HelpNotice] a notification was not sent'); }
@@ -145,15 +172,15 @@ async function tell(server, hit) {
         const where = hit.lineId ? `?line=${hit.lineId}` : hit.pendingId ? `?pending=${hit.pendingId}` : '';
         notice = hit.last.notice = {
             id: `hn_${owner}_${hit.at.toString(36)}_${Math.random().toString(36).slice(2, 8)}`, at: new Date(hit.at).toISOString(),
-            who: { name: hit.name, anon: !hit.userId }, line: hit.line, before: hit.before,
+            who: whoOf(hit.name, !hit.userId && !hit.platform, hit.platform), line: hit.line, before: hit.before,
             room: { channel_id: channel ? Number(channel.id) : null, channel_user_id: owner, stream_id: hit.streamId, name: (host && (host.display_name || host.username)) || (channel && channel.title) || 'your chat' },
             link: `${base}/dashboard/moderation${where}`, help: HELP, more: hit.last.more, done_at: null, done_by: null,
         };
         // Kept for the dashboards; a store that fails still lets the notice go out now.
         await db.run(`INSERT INTO chat_help_notices (id, channel_user_id, channel_id, stream_id, room_name, writer_user_id, writer_name,
-            writer_anon, line, before_lines, link, more, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb, ?, ?, ?)`,
-        [notice.id, owner, notice.room.channel_id, hit.streamId, notice.room.name, hit.userId, String(hit.name || 'Somebody'), !hit.userId,
-            hit.line, JSON.stringify(hit.before), notice.link, notice.more, notice.at]).catch(() => console.warn('[HelpNotice] not kept'));
+            writer_anon, writer_platform, line, before_lines, link, more, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb, ?, ?, ?)`,
+        [notice.id, owner, notice.room.channel_id, hit.streamId, notice.room.name, hit.userId, String(hit.name || 'Somebody'), notice.who.anon,
+            hit.platform, hit.line, JSON.stringify(hit.before), notice.link, notice.more, notice.at]).catch(() => console.warn('[HelpNotice] not kept'));
     }
     const to = await recipients(server, hit.userId, owner, channel ? Number(channel.id) : null);
     const frame = { type: 'help_notice', notice };
@@ -162,12 +189,18 @@ async function tell(server, hit) {
     return notice;
 }
 
+/** Who wrote it: the name, a guest of the chat (anon), and the platform it came from (null: here). */
+function whoOf(name, anon, platform) {
+    const pf = PLATFORMS[platform] ? platform : null;
+    return { name, anon: !!anon, platform: pf, platform_name: pf ? PLATFORMS[pf] : null };
+}
+
 const iso = (v) => (v == null ? null : new Date(v).toISOString());
 function fromRow(r, doneBy = null) {
     let before = r.before_lines;
     if (typeof before === 'string') { try { before = JSON.parse(before); } catch { before = []; } }
     return {
-        id: r.id, at: iso(r.created_at), who: { name: r.writer_name, anon: !!r.writer_anon }, line: r.line, before: Array.isArray(before) ? before : [],
+        id: r.id, at: iso(r.created_at), who: whoOf(r.writer_name, r.writer_anon, r.writer_platform), line: r.line, before: Array.isArray(before) ? before : [],
         room: { channel_id: r.channel_id == null ? null : Number(r.channel_id), channel_user_id: Number(r.channel_user_id), stream_id: r.stream_id == null ? null : Number(r.stream_id), name: r.room_name },
         link: r.link, help: HELP, more: Number(r.more) || 0, done_at: iso(r.done_at), done_by: r.done_at ? { name: doneBy || 'A moderator' } : null,
     };
@@ -238,4 +271,4 @@ function stop() { clearInterval(timer); timer = null; }
 async function settled() { while (pending.size) await Promise.all([...pending]); }
 async function _reset() { lines.clear(); quiet.clear(); await db.run('DELETE FROM chat_help_notices'); }
 
-module.exports = { arrived, saw, tell, recent, mayAct, done, prune, forget, start, stop, settled, _reset, HELP, SCOPE, QUIET_MS, KEEP_MS };
+module.exports = { arrived, relayed, saw, tell, recent, mayAct, done, prune, forget, start, stop, settled, _reset, HELP, SCOPE, QUIET_MS, KEEP_MS };

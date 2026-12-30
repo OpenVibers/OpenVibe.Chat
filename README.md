@@ -191,7 +191,11 @@ before changing behaviour.** Browser JavaScript does not change; nginx routes th
     `node scripts/forget-hard-moments.js --since 2026-12-01` counts them (ids and scopes, no text), `--apply` takes them out.
     The person whose room it is hears it at once (`server/chat/help-notice.js`): every line typed in a stream's or a
     channel's chat goes past the same text check on arrival, whatever becomes of the line, with the pair rule over the same
-    person's last lines. A hit makes one private `help_notice` frame to the room's owner and the room's moderators (on
+    person's last lines. Lines that come over a relay or a bridge (RobotStreamer, Twitch, Kick, YouTube: the bridge's copy
+    on `/internal/chat/messages` and the log's line on `relay-log`) count too, as the person's on that platform in the
+    stream's owner's room; the notice names the platform (`who.platform`, `who.platform_name`), and the same message seen
+    twice (bridge and log) is one line. A bot's, the AI's or an integration's (API token) own lines never raise one. A line
+    on `POST /api/chat/send` goes to Global, which has no streamer. A hit makes one private `help_notice` frame to the room's owner and the room's moderators (on
     every socket of theirs signed in with a session, their dashboard's too; a moderator who was removed gets nothing from
     then on), a critical moderation notification to them through the Network, and an entry both read on their dashboard
     (`GET /api/chat/channels/:channelId/moderation/help-notices`, the open ones): who, the line, the two lines before it,
