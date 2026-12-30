@@ -59,6 +59,7 @@ const ROOM_KINDS = "('community', 'party')";
 
 const PUBLIC_DAYS_MAX = 10000;
 const LIST_PAGE_MAX = 100;
+const PLACES_DAYS = 7, PLACES_MAX = 500;   // places(): the /logs rooms list's window (this week) and the most of each kind
 // LOG_OFF_SETTLE_MIN (server/archive/chat-eligibility.js): how long a relayed name's chat copies stay out after its log is back on.
 
 // after/before (chat.archive-request@1): an ISO date or instant, read inclusively. A bare date as the
@@ -210,14 +211,15 @@ function createChatArchive(db, { pageQuery = archivePageQuery, readNeighbours = 
             cm.source_platform AS _platform, (cm.anon_id IS NOT NULL) AS _is_anon,
             cm.is_global AS _is_global,
             cm.message AS text, cm.reply_to_id AS reply_to_id, cm.edited_at AS edited_at,
-            NULL AS _relay_channel, NULL AS _relay_channel_name`;
+            NULL AS _relay_channel, NULL AS _relay_channel_name,
+            CASE WHEN cm.is_global = 1 THEN NULL ELSE (SELECT u2.username FROM ctx_users u2 WHERE u2.id = ${STREAM_OWNER}) END AS _channel`;
     const ROOM_COLS = `SELECT 'r' || rm.id AS ref, rm.id AS numeric_id, 'room' AS source, rm.created_at AS ts,
             NULL::bigint AS stream_id, NULL::bigint AS channel_user_id, rm.room_id AS room_id, r.server_id AS server_id,
             rm.user_id AS _uid, rm.subject_id AS _subject, NULL AS _snap_name,
             cu.username AS _ctx_username, cu.display_name AS _ctx_display, cu.subject_id AS _ctx_subject,
             NULL AS _platform, false AS _is_anon, NULL AS _is_global,
             rm.message AS text, NULL::bigint AS reply_to_id, rm.edited_at AS edited_at,
-            NULL AS _relay_channel, NULL AS _relay_channel_name`;
+            NULL AS _relay_channel, NULL AS _relay_channel_name, NULL AS _channel`;
 
     const LOG_COLS = `SELECT 'l' || rl.id AS ref, rl.id AS numeric_id, 'log' AS source, rl.sent_at AS ts,
             rl.via_stream_id AS stream_id, NULL::bigint AS channel_user_id, NULL::bigint AS room_id, NULL::bigint AS server_id,
@@ -225,7 +227,7 @@ function createChatArchive(db, { pageQuery = archivePageQuery, readNeighbours = 
             NULL AS _ctx_username, NULL AS _ctx_display, NULL AS _ctx_subject,
             rl.platform AS _platform, false AS _is_anon, NULL AS _is_global,
             rl.message AS text, NULL::bigint AS reply_to_id, NULL AS edited_at,
-            rl.external_channel AS _relay_channel, rl.external_channel_name AS _relay_channel_name`;
+            rl.external_channel AS _relay_channel, rl.external_channel_name AS _relay_channel_name, NULL AS _channel`;
     const LOG_FROM = 'relay_log rl';
     // A relay log row whose name's log was not off when it was sent or logged.
     const LOG_ON = `NOT EXISTS (SELECT 1 FROM archive_name_offs nf WHERE nf.platform = rl.platform AND nf.name_key = COALESCE(rl.sender_key, rl.username_key)
@@ -245,7 +247,7 @@ function createChatArchive(db, { pageQuery = archivePageQuery, readNeighbours = 
     function shape(row, cover) {
         if (!row) return null;
         const author = authorOf(row);
-        return {
+        const out = {
             ref: row.ref,
             source: row.source,
             scope: row.source === 'room' ? 'room' : row.source === 'log' ? 'relay' : (row._is_global ? 'global' : 'channel'),
@@ -258,6 +260,10 @@ function createChatArchive(db, { pageQuery = archivePageQuery, readNeighbours = 
             editedAt: row.edited_at || null,
             replyToRef: row.reply_to_id != null ? `c${row.reply_to_id}` : null,
         };
+        // A stream's chat line: whose channel it was said in, for the pages' place headings (look.js placeOf). Not enumerable,
+        // so the JSON API (chat.archive-message@1) answers exactly as before.
+        if (row._channel) Object.defineProperty(out, 'channel', { value: { username: String(row._channel), name: cover(String(row._channel)) } });
+        return out;
     }
 
     // One listing over the three archive sources. Each branch carries the full public rules for
@@ -267,7 +273,9 @@ function createChatArchive(db, { pageQuery = archivePageQuery, readNeighbours = 
         const dir = opts.order === 'desc' ? 'DESC' : 'ASC';
         const limit = clampLimit(opts.limit, 50, opts.limitMax || LIST_PAGE_MAX);
         const black = await blackouts.load();
-        const platform = opts.platform ? (platformOf(opts.platform) || String(opts.platform)) : null;
+        // native: only what was said on OpenVibe itself (the start page's "OpenVibe" chip): no relayed copy, no relay log.
+        const native = !!opts.native;
+        const platform = !native && opts.platform ? (platformOf(opts.platform) || String(opts.platform)) : null;
         const personP = opts.person != null && opts.person !== '' ? await personPredicates(opts.person, { platform, relayOnly: scope === 'relay', labels: opts.personLabels }) : null;
         // Channel/stream scope: only streams Live confirms public (CHAT_SCOPED, in
         // CHAT_PUBLIC) -- a channel id alone proves no visibility.
@@ -290,7 +298,7 @@ function createChatArchive(db, { pageQuery = archivePageQuery, readNeighbours = 
         const channelName = opts.channel != null && opts.channel !== '' ? String(opts.channel).toLowerCase() : null;
         const wantChat = !roomFilter && (!scope || scope === 'global' || channelScope);
         const wantRoom = !platform && (!scope || scope === 'room');
-        const wantLog = opts.includeRelay !== false && (!scope || scope === 'relay') && !roomFilter;
+        const wantLog = !native && opts.includeRelay !== false && (!scope || scope === 'relay') && !roomFilter;
         if (wantChat) {
             const params = [];
             const parts = [CHAT_PUBLIC];
@@ -303,6 +311,7 @@ function createChatArchive(db, { pageQuery = archivePageQuery, readNeighbours = 
             }
             if (personP) { if (personP.chatSql) { parts.push(personP.chatSql); params.push(...personP.chatParams); } else parts.push('1 = 0'); }
             if (platform) platformFilter(platform, parts, params);
+            if (native) parts.push(`${sourcePlatform} IS NULL`);
             parts.push(...searchPred('cm.message', params));
             branches.push({ cols: CHAT_COLS, from: 'chat_messages cm LEFT JOIN ctx_users cu ON cu.id = cm.user_id', parts, params, tsExpr: 'cm.timestamp', idExpr: 'cm.id', srcLit: `'chat'` });
         }
@@ -662,33 +671,65 @@ function createChatArchive(db, { pageQuery = archivePageQuery, readNeighbours = 
         return { global, rooms, channels, relays, truncated };
     }
 
-    // The rooms and server channels with the most public messages in the recent window,
-    // with their newest day. The /logs directory may advertise current public
-    // labels only; the independent archive readers still show eligible older text.
-    async function busiestRooms({ since, limit = 12 } = {}) {
-        const n = Math.max(1, Math.min(24, Number.isSafeInteger(Number(limit)) ? Number(limit) : 12));
-        const rows = await db.all(`SELECT r.slug AS room_slug, r.channel_slug AS channel_slug, r.name AS room_name,
-                s.slug AS server_slug, s.name AS server_name,
-                MAX(substr(rm.created_at, 1, 10)) AS day, COUNT(*) AS message_count
-            FROM room_messages rm JOIN rooms r ON r.id = rm.room_id
-            LEFT JOIN chat_servers s ON s.id = r.server_id
-            LEFT JOIN ctx_users cu ON cu.id = rm.user_id
-            WHERE ${ROOM_PUBLIC} AND rm.created_at >= ?
-              AND r.visibility = 'public'
-              AND (r.server_id IS NULL OR (s.visibility = 'public' AND s.archived_at IS NULL))
-            GROUP BY r.id, r.slug, r.channel_slug, r.name, s.id, s.slug, s.name
-            ORDER BY message_count DESC, day DESC, r.id ASC LIMIT ?`, [String(since || ''), n]);
-        return rows.map((r) => ({
-            slug: String(r.server_slug ? (r.channel_slug || r.room_slug) : r.room_slug),
-            name: String(r.room_name || ''),
-            serverSlug: r.server_slug ? String(r.server_slug) : null,
-            serverName: r.server_name ? String(r.server_name) : null,
-            day: String(r.day || ''),
-            messages: Number(r.message_count) || 0,
-        })).filter((r) => r.slug && r.day && r.messages > 0);
+    // Every place with public lines in the last PLACES_DAYS UTC days (today and the six before), newest first, with its lines
+    // today and in those days: Global, a stream's chat by its streamer, a public room or server channel, a channel on an outside
+    // platform. Each count is read under the same public rules as the lines, so a place that is not public is not listed, not
+    // even by its number. `base` is the place's day pages without the day; null when a bar covers a word of that address.
+    async function places({ now = Date.now() } = {}) {
+        const dayAt = (n) => new Date(Math.floor(now / 86400000) * 86400000 + n * 86400000).toISOString();
+        const from = dayAt(1 - PLACES_DAYS), until = dayAt(1), today = dayAt(0), week = dayAt(-6);
+        const { cover } = await blackouts.load();
+        // Each line's time is read once: ov_ts is a function call, and OFFSET 0 keeps the planner from reading it again for every
+        // use. The time indexes (archive_sort_ts, migrations 0146-0148) find the window's lines; the exact UTC bounds apply to that
+        // time, so a line stored in an unusual form (no index key) is read and counted too.
+        const lines = (cols, tables, where, ts) => `SELECT ${cols}, ov_ts(${ts}) AS t FROM ${tables}
+            WHERE ${where} AND (archive_sort_ts(${ts}) >= ?::timestamp OR archive_sort_ts(${ts}) IS NULL) OFFSET 0`;
+        const sums = `to_char(MAX(t), 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS newest, COUNT(*) FILTER (WHERE t >= ?::timestamp) AS today, COUNT(*) FILTER (WHERE t >= ?::timestamp) AS week`;
+        const exact = 't >= ?::timestamp AND t < ?::timestamp';
+        const bind = [today, week, from, from, until];
+        const [chat, rooms, relays] = await Promise.all([
+            // Grouped by the plain columns first; the streamer behind a stream is looked up once per stream, not per line.
+            db.all(`SELECT g.is_global, CASE WHEN g.is_global = 1 THEN '' ELSE lower(COALESCE((SELECT u2.username FROM ctx_users u2
+                    WHERE u2.id = COALESCE((SELECT s2.user_id FROM ctx_streams s2 WHERE s2.id = g.stream_id), g.channel_user_id)), '')) END AS handle,
+                    MAX(g.newest) AS newest, SUM(g.today) AS today, SUM(g.week) AS week
+                FROM (SELECT is_global, stream_id, channel_user_id, ${sums} FROM (${lines('cm.is_global, cm.stream_id, cm.channel_user_id',
+                    'chat_messages cm LEFT JOIN ctx_users cu ON cu.id = cm.user_id', CHAT_PUBLIC, 'cm.timestamp')}) l WHERE ${exact} GROUP BY 1, 2, 3) g
+                GROUP BY 1, 2 LIMIT ${PLACES_MAX}`, bind),
+            db.all(`SELECT room_slug, channel_slug, room_name, server_slug, server_name, ${sums} FROM (${lines(
+                'r.id AS room_id, r.slug AS room_slug, r.channel_slug AS channel_slug, r.name AS room_name, s.slug AS server_slug, s.name AS server_name',
+                'room_messages rm JOIN rooms r ON r.id = rm.room_id LEFT JOIN chat_servers s ON s.id = r.server_id LEFT JOIN ctx_users cu ON cu.id = rm.user_id',
+                `${ROOM_PUBLIC} AND r.visibility = 'public' AND (r.server_id IS NULL OR (s.visibility = 'public' AND s.archived_at IS NULL))`, 'rm.created_at')}) l
+                WHERE ${exact} GROUP BY room_id, room_slug, channel_slug, room_name, server_slug, server_name LIMIT ${PLACES_MAX}`, bind),
+            db.all(`SELECT platform, channel, (array_agg(channel_name ORDER BY id DESC))[1] AS channel_name, ${sums} FROM (${lines(
+                'rl.id AS id, rl.platform AS platform, rl.external_channel AS channel, rl.external_channel_name AS channel_name', LOG_FROM, LOG_PUBLIC, 'rl.sent_at')}) l
+                WHERE ${exact} GROUP BY platform, channel LIMIT ${PLACES_MAX}`, bind),
+        ]);
+        const handles = chat.filter((r) => Number(r.is_global) !== 1 && r.handle).map((r) => String(r.handle));
+        const owners = handles.length ? await db.all('SELECT lower(username) AS handle, username, display_name FROM ctx_users WHERE lower(username) = ANY(?::text[])', [handles]) : [];
+        const ownerOf = new Map(owners.map((u) => [String(u.handle), u]));
+        const seg = (v) => (cover(String(v)) === String(v) ? encodeURIComponent(String(v)) : null);
+        const at = (base, parts) => (parts.every((p) => p != null) ? `${base}/${parts.join('/')}` : null);
+        const out = [];
+        for (const r of chat) {
+            if (Number(r.is_global) === 1) { out.push({ kind: 'global', name: 'Global chat', base: '/logs/global', ...r }); continue; }
+            if (!r.handle) continue;   // a stream with no known owner has no channel page
+            const u = ownerOf.get(String(r.handle));
+            out.push({ kind: 'channel', name: (u && (u.display_name || u.username)) || r.handle, base: at('/logs', [seg(r.handle) && `@${seg(r.handle)}`]), ...r });
+        }
+        for (const r of rooms) {
+            if (r.server_slug && !r.channel_slug) continue;   // a server channel is named by its channel slug
+            const name = r.server_slug ? `${r.server_name || r.server_slug} · ${r.room_name || r.channel_slug}` : (r.room_name || r.room_slug);
+            out.push({ kind: 'room', name, base: at('/logs/rooms', r.server_slug ? [seg(r.server_slug), seg(r.channel_slug)] : [seg(r.room_slug)]), ...r });
+        }
+        for (const r of relays) {
+            out.push({ kind: 'relay', platform: r.platform, name: r.channel_name || (r.channel ? `channel ${r.channel}` : null), base: at(`/logs/relay/${r.platform}`, r.channel ? [seg(r.channel)] : []), ...r });
+        }
+        return out.filter((p) => p.newest).map((p) => ({ kind: p.kind, platform: p.platform || null, name: p.name == null ? null : cover(String(p.name)), base: p.base,
+            newest: p.newest, today: Number(p.today) || 0, week: Number(p.week) || 0 }))
+            .sort((a, b) => (a.newest < b.newest ? 1 : a.newest > b.newest ? -1 : b.week - a.week));
     }
 
-    return { messages, search, range, message, removed, person, personPage, relayDays, publicDays, busiestRooms, keysetCursor };
+    return { messages, search, range, message, removed, person, personPage, relayDays, publicDays, places, keysetCursor };
 }
 
 module.exports = { createChatArchive, timeBound, PUBLIC_DAYS_MAX, LOG_OFF_SETTLE_MIN };

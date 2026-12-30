@@ -82,11 +82,11 @@ t('boot', async () => {
     await cm([9010, null, 9105, null, 'legacyzed', 'legacyorchid visible', 'chat', 1, 0, 0, null, null, null, T(13), null]);
 });
 
-t('/logs index: search forms and the recent global day', async () => {
+t('/logs index: one search box and the recent global day', async () => {
     const r = await req('/logs');
     assert.strictEqual(r.status, 200);
     assert.ok(r.text.includes('action="/logs/search"'), 'search form');
-    assert.ok(r.text.includes('action="/logs/u"'), 'person form');
+    assert.ok(r.text.includes('data-ov-searchbox="/logs/suggest"') && !r.text.includes('action="/logs/u"'), 'one box takes names too: no second person form');
     assert.ok(r.text.includes(`/logs/global/${TODAY}`), 'today listed (it has a visible message)');
     assert.ok(!r.text.includes('deletedorchid') && !r.text.includes('optoutorchid'), 'index leaks nothing');
 });
