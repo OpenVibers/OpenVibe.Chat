@@ -70,7 +70,9 @@ const MATTER = [
     'hurting themselves', 'cutting himself', 'cutting herself', 'cutting themselves', 'harm himself', 'harm herself',
     'harming themselves', 'his own life', 'her own life', 'their own life', 'wants to die', 'wanted to die', 'end their life',
     'ending their life', 'crisis line', 'hotline',
-    'samaritans', '988', 'kys', 'kill yourself',
+    'samaritans', 'kys', 'kill yourself',
+    // The number alone is any number ("988 viewers"): it counts as something to call, or beside a word of MEANS (DISTRESS).
+    'call 988', 'called 988', 'calling 988', 'text 988', 'dial 988', 'dialing 988', 'dialling 988', '988 lifeline', '988 line', 'phone with 988', 'talk to 988',
     'suicidio', 'suicídio', 'selbstmord', 'suizid', 'zelfmoord', 'samobójstwo', 'суицид', 'самоубийство', 'intihar',
 ];
 // An answer to a hard line: counts only near one, said after it by somebody else.

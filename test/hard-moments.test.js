@@ -43,6 +43,8 @@ const ORDINARY = [
     'bleed build is broken this patch',
     'corta la cuerda y salta',
     'schneide das Seil durch',
+    '988 viewers right now',
+    'quest 988 of 5016 done',
 ];
 
 assert.ok(hard.LISTS.HARD.length > 50 && hard.LISTS.MEANS.length && hard.LISTS.DISTRESS.length, 'the lists load');
@@ -53,6 +55,8 @@ for (const line of ORDINARY) {
 }
 // Pairs: one ordinary word is not enough, beside a word of distress it is.
 assert.ok(!hard.hardLine('buy a rope'));
+// 988 is a number until somebody is to call it.
+for (const line of ['you can call 988', 'text 988 any time', 'they are on the phone with 988']) assert.ok(hard.speaksOf(line), `speaks of it: ${line}`);
 assert.ok(!hard.hardLine('not ok'));
 assert.ok(hard.hardLine('buy a rope not ok'));
 // Spelled loosely: capitals, accents left out, "my self", no apostrophe.
