@@ -1167,8 +1167,10 @@
     }
     var name = said(/^\u{1F4FC}\s*(.{1,80}?) saved a broadcast\b/u);
     if (meta.kind === 'vod_link' && httpsUrl(meta.url)) return { kind: 'vod', url: meta.url, thumb: ownUrl(meta.thumbnail_url), title: meta.title ? String(meta.title).slice(0, 160) : 'A saved broadcast', sub: name + ' saved a broadcast', badge: meta.duration ? lengthOf(meta.duration) : '', action: 'Watch' };
-    if (meta.kind === 'deploy' && Array.isArray(meta.commits) && meta.commits.length) {
+    // The server already left out the lines still switched off (public-rows.js); none left = the short form.
+    if (meta.kind === 'deploy' && Array.isArray(meta.commits)) {
       var subjects = meta.commits.map(function (c) { return String((c && c.subject) || '').replace(/\s*\(#\d+\)\s*$/, '').replace(/\s*\((?=[^)]*[\/<>`{}=_])[^)]*\)/g, '').replace(/\s{2,}/g, ' ').trim(); }).filter(Boolean);
+      if (!subjects.length) return { kind: 'deploy', url: 'https://openvibe.network/updates', title: 'Updates shipped', action: 'See what shipped' };
       return { kind: 'deploy', url: 'https://openvibe.network/updates', title: subjects.length + ' update' + (subjects.length === 1 ? '' : 's') + ' shipped', items: subjects.slice(0, 3), more: Math.max(0, subjects.length - 3), action: 'See what shipped' };
     }
     var r = /^📰\s*([^:]{1,60}):\s*[“"](.{1,200})[”"]\s*at\s*(https:\/\/\S+)\s*$/.exec(String(m.message || ''));

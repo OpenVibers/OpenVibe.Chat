@@ -14,6 +14,7 @@
  */
 
 const { publicGuest } = require('./guest-labels');
+const { isSwitchedOff } = require('openvibe-shared/shipped');
 
 const MAX_METADATA_TEXT = 2048;
 
@@ -208,15 +209,21 @@ function sanitizePublicMetadataObject(meta) {
         out.kind = 'deploy';
         if (Array.isArray(meta.commits)) {
             const commits = [];
+            let left = false;
             for (const commit of meta.commits.slice(0, 40)) {
                 if (!isObject(commit)) continue;
                 const c = {};
                 const hash = text(commit.hash, 64);
                 if (hash && /^[0-9a-f]{40}$/.test(hash)) c.hash = hash;
                 copyStrings(commit, c, ['short', 'date', 'subject'], { short: 16, date: 64, subject: 200 });
+                // Built but not turned on yet ("(still off)", "behind CHAT_X"): not news for people. Shared's one rule,
+                // asked on every read, so stored cards are drawn by it too; the stored row keeps every commit.
+                if (c.subject && isSwitchedOff(c.subject)) { left = true; continue; }
                 if (Object.keys(c).length) commits.push(c);
             }
-            if (commits.length) out.commits = commits;
+            // Every line left out: an empty list, so the card takes its short form (event-cards.js), not the plain line.
+            // An empty list stays empty when a route sanitizes the row once more.
+            if (commits.length || left || !meta.commits.length) out.commits = commits;
         }
         for (const key of ['deploys']) {
             if (!has(meta, key)) continue;
