@@ -1249,6 +1249,8 @@ html[data-ov-motion="off"] .oc-msg.oc-was-new { transition: none; }
   border-bottom: 1px solid var(--oc-line, rgba(148,163,184,.16)); color: var(--oc-muted, #94a3b8); font-size: .82rem; }
 .oc-ticker > svg { flex: none; width: 18px; height: 18px; color: var(--oc-accent, #2dd4bf); }
 .oc-ticker-win { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; -webkit-mask-image: linear-gradient(90deg, transparent, #000 16px, #000 calc(100% - 24px), transparent); mask-image: linear-gradient(90deg, transparent, #000 16px, #000 calc(100% - 24px), transparent); }
+/* The floating Chat frame has no outer gutter. Keep both ends of Today inset like the topic ticker. */
+.oc-embedded :is(.oc-ticker, .oc-global-dayline) { padding-inline: 12px; }
 .oc-ticker-run { display: inline-block; padding-left: 100%; animation: oc-ticker var(--oc-tick-dur, 40s) linear infinite; will-change: transform; }
 @keyframes oc-ticker { to { transform: translateX(-100%); } }
 .oc-ticker:hover .oc-ticker-run, .oc-ticker:focus-visible .oc-ticker-run { animation-play-state: paused; }
@@ -1733,6 +1735,37 @@ summary:is(.oc-global-room-toggle, .oc-global-ai-fold-toggle) { list-style-posit
 html[data-ov-motion=calm] .oc-timeline-dialog[open] { animation-duration: .1s; }
 html[data-ov-motion=off] .oc-timeline-dialog[open] { animation: none; }
 @media (prefers-reduced-motion: reduce) { .oc-timeline-dialog[open] { animation: none; } }
+
+/* The same row action cluster for typed events and ordinary messages. It is out of flow. */
+.oc-msg[data-event-ref] { position: relative; }
+.oc-feed .oc-msg[data-event-ref] > .ovm-actions { bottom: auto; top: 0; }
+.oc-msg:focus-visible { outline: 2px solid var(--oc-accent); outline-offset: -2px; }
+.oc-replying-x, .oc-card-reply, .oc-event-replies summary, .oc-event-reply-line { min-height: 44px; min-width: 44px; box-sizing: border-box; }
+.oc-card-reply { display: inline-flex; align-items: center; justify-content: center; background: transparent; border: 0; border-radius: 8px; color: var(--oc-muted); font: inherit; cursor: pointer; padding: 0 8px; }
+/* Shared's address card is one link (.ovlc-title::after covers it): the reply button sits above that cover. */
+.ovlc .oc-card-reply { position: relative; z-index: 1; align-self: center; }
+/* A live preview's caption stays in the last grid row; the reply control is a separate overlay. */
+.oc-card-reply > :is(.oc-card-reply-label, .oc-card-reply-icon) { pointer-events: none; }
+.oc-card-reply-icon { display: none; }
+.ovlc[data-kind="live"]:has(.ovlc-live):not(.ovlc-plain) { container: oc-live-preview / inline-size; }
+.ovlc[data-kind="live"]:has(.ovlc-live):not(.ovlc-plain) > .oc-card-reply { position: absolute; top: 8px; left: 8px; z-index: 4; color: #fff; background: rgb(0 0 0 / .72); }
+.ovlc[data-kind="live"]:has(.ovlc-live):not(.ovlc-plain) > .oc-card-reply:hover,
+.ovlc[data-kind="live"]:has(.ovlc-live):not(.ovlc-plain) > .oc-card-reply:focus-visible { background: rgb(0 0 0 / .88); }
+/* The container's query uses its content width: 300px less 24px padding and 2px border. Keep the 44px
+   reply target above the caption, out of the picture/grid's flow, without hiding its accessible name. */
+@container oc-live-preview (width < 274px) {
+  .ovlc[data-kind="live"]:has(.ovlc-live):not(.ovlc-plain) > .oc-card-reply { top: 0; left: 6px; width: 44px; height: 44px; padding: 0; }
+  .oc-card-reply > .oc-card-reply-label { display: none; }
+  .oc-card-reply > .oc-card-reply-icon { display: block; width: 22px; height: 22px; }
+}
+.oc-card-reply:hover, .oc-card-reply:focus-visible { color: var(--oc-text); background: var(--oc-panel-2); }
+.oc-reply-glyph { flex: none; font-weight: 700; color: var(--oc-accent); }
+.oc-event-replies { flex: 1 0 100%; order: 4; max-width: 560px; min-width: 0; margin-top: 3px; }
+.oc-event-replies summary { display: flex; align-items: center; cursor: pointer; color: var(--oc-muted); font-size: .85rem; width: max-content; max-width: 100%; }
+.oc-event-reply-list { display: grid; gap: 4px; border-left: 2px solid var(--oc-accent); padding-left: 8px; }
+.oc-event-reply-line { display: block; width: 100%; min-width: 0; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; border: 0; background: var(--oc-panel-2); color: var(--oc-text); padding: 0 8px; border-radius: 8px; cursor: pointer; }
+@media (pointer: coarse) { .oc-feed .ovm-act { width: 44px; height: 44px; } }
+@media (pointer: coarse) { .oc-feed .oc-msg.ovm-has-actions { touch-action: pan-y; } }
 
 /* The trail a public page below the home shows (12-27): where it sits, on the page and in its structured data. */
 .oc-crumbs { font-size: .9rem; margin: 0 0 1rem; color: var(--oc-muted, inherit); }

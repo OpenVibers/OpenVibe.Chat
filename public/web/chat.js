@@ -532,6 +532,7 @@
     return box;
   }
   function addCard(li, m) {
+    markCardReply(li,m);
     var mayHide = mayHideCards(li ? li.dataset.user : 0);
     if (m && Array.isArray(m.embeds) && m.embeds.length) {
       var mid = Number(m.id || (li && li.dataset.id) || 0);
@@ -539,11 +540,46 @@
         var c = embedCard(e, mayHide, mid);
         if (c) li.appendChild(c);
       });
-      mountRunCards(li);
+      mountRunCards(li); offerCardReply(li);
       return;
     }
     var c = m && m.card && m.card.kind === 'agent-run' ? embedCard(m.card) : linkCard(m && m.card); if (c) li.appendChild(c);
-    mountRunCards(li);
+    mountRunCards(li); offerCardReply(li);
+  }
+  function offerCardReply(li) {
+    if (!li || !li.dataset.cardRef || !li.dataset.eventTitle || !cfg.me || !document.getElementById('oc-input')) return;
+    // Chat's own card or Shared's (ov-linkcard.js draws an address preview as .ovlc).
+    var card=li.querySelector('.oc-card, .ovlc'), title=card&&card.querySelector('.oc-card-title, .ovlc-title');
+    var same=function(a){return String(a||'').replace(/\s+/g,' ').trim();};
+    if(!title || same(title.textContent)!==same(li.dataset.eventTitle) || card.querySelector('.oc-card-reply'))return;
+    var b=el('button','oc-card-reply');b.type='button';b.setAttribute('aria-label','Reply to card');b.title='Reply to card';
+    // The shared reply drawing, hidden beside the text until a live preview is too narrow for its words.
+    b.innerHTML='<svg class="oc-i oc-card-reply-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M9.2 5.8L4 11l5.1 5.1M4 11h10.3a6.2 6.2 0 0 1 6.2 6.2v1"/></svg>';
+    b.appendChild(el('span','oc-card-reply-label','Reply to card'));
+    b.addEventListener('click',function(e){e.stopPropagation();var ref={kind:'event',id:li.dataset.eventRef,title:Array.from(li.dataset.eventTitle).slice(0,140).join(''),...(li.dataset.eventUrl?{url:li.dataset.eventUrl}:{})};paintReply({ref:ref,name:ref.title,text:''});});
+    card.appendChild(b);
+  }
+  // The card a reply names is the one the row shows first: its first address preview (also one that landed after the
+  // message: room_message_embeds, chat_embeds), else the card stored when it was sent (server/chat/reply-ref.js cardOf).
+  function cardOfMessage(m) {
+    if (!m || m.embeds_hidden) return null;
+    if (Array.isArray(m.embeds) && m.embeds.length) {
+      var e = m.embeds[0];
+      return e && e.kind !== 'agent-run' && typeof e.title === 'string' && e.title ? { title: e.title, url: e.url } : null;
+    }
+    var c = m.card;
+    return c && c.kind !== 'agent-run' && typeof c.title === 'string' && c.title ? { title: c.title, url: c.url || c.href } : null;
+  }
+  function markCardReply(li, m) {
+    // Only Global and a room's rows answer a card (a DM sends no reply_ref).
+    if (!li || li.classList.contains('oc-ev-row') || (cfg.view !== 'global' && cfg.view !== 'room')) return;
+    var card = m && Number(m.id) ? cardOfMessage(m) : null;
+    if (!card) {
+      if (li.dataset.cardRef) { delete li.dataset.cardRef; delete li.dataset.eventRef; delete li.dataset.eventTitle; delete li.dataset.eventUrl; var box = li.querySelector('.oc-event-replies'); if (box) box.remove(); }
+      return;
+    }
+    li.dataset.cardRef='1';li.dataset.eventRef=(cfg.view==='room'?'room:':'chat:')+Number(m.id);li.dataset.eventTitle=card.title;
+    if(typeof card.url==='string'&&card.url)li.dataset.eventUrl=card.url; else delete li.dataset.eventUrl;
   }
   // A preview that landed after its message: replace the line's cards with the finished list. A message whose
   // cards were taken back shows the note instead, and the ones who may put them back get the button.
@@ -554,7 +590,7 @@
     Array.prototype.forEach.call(li.querySelectorAll('.oc-card, .ovlc, .oc-agent-run'), function (c) { c.remove(); });
     var note = li.querySelector('.oc-card-hidden-note');
     if (note) note.remove();
-    if (hidden) { li.appendChild(hiddenNote(li, Number(id))); return; }
+    if (hidden) { if (li.dataset.cardRef) { delete li.dataset.cardRef; delete li.dataset.eventRef; delete li.dataset.eventTitle; delete li.dataset.eventUrl; } li.querySelector('.oc-event-replies')?.remove(); li.appendChild(hiddenNote(li, Number(id))); return; }
     addCard(li, { embeds: embeds, id: Number(id) });
   }
   // The note under a message whose cards were taken back.
@@ -599,11 +635,15 @@
   // openvibe.design rule 138: one cluster at the row's corner, never in its words (shared messages.js).
   function offerActions(li, m, mine) {
     if (!li || !m || !m.id || !window.OVMessages) return;
-    // Global (12-16, Codex's comparison with Live's old global chat: no Reply, no actions on others' lines): Reply and Copy
-    // on every line for someone signed in, Edit on their own.
-    if (cfg.view === 'global' && cfg.me && !li.classList.contains('oc-ev-row')) {
-      window.OVMessages.actions(li, mine ? ['reply', 'edit', 'copy'] : ['reply', 'copy'], { message: m, mine: !!mine, onAction: onMessageAction });
+    // The same shared row cluster for messages and events. A read-only room has no composer.
+    if ((cfg.view === 'global' || cfg.view === 'room') && cfg.me && document.getElementById('oc-input')) {
+      var event = li.dataset.eventRef && !li.dataset.cardRef;
+      var ids = event ? ['reply'] : (mine ? ['reply', 'edit', 'copy'] : ['reply', 'copy']);
+      if (mine && !event && cfg.view === 'room') ids.push('delete');
+      window.OVMessages.actions(li, ids, { message: m, mine: !!mine && !event, onAction: onMessageAction });
       li.__ovm = m;
+      li.tabIndex = 0;
+      if (mine && cfg.view === 'room') { var old = li.querySelector('.oc-del'); if (old) old.hidden = true; }
       return;
     }
     if (!mine) return;
@@ -626,8 +666,12 @@
     li.__ovm = mm;
     if (rowMine(li)) offerActions(li, mm, true);
     Array.prototype.forEach.call(li.querySelectorAll('.oc-card'), function (c) { c.remove(); });
-    addCard(li, m);
+    if(li.dataset.cardRef){delete li.dataset.cardRef;delete li.dataset.eventRef;delete li.dataset.eventTitle;delete li.dataset.eventUrl;li.querySelector('.oc-event-replies')?.remove();}
+    markCardReply(li,m);addCard(li, m);
+    typedQuote(li,m.reply_to);resolveReplies();
     if (roomFeed) roomFeed.refresh();
+    // An edited reply to a card is read again under its card: never its old words.
+    if (cfg.view === 'global' || cfg.view === 'room') eventReplyCounts();
   }
   function editBase() {
     if (cfg.view === 'dm') return '/api/dm/conversations/' + encodeURIComponent(cfg.conversation);
@@ -695,23 +739,45 @@
   }
   // ── Replies on Global (the chat server keeps reply_to_id and sends the parent's words with a new line) ──
   var replying = null;   // { id, name, text }
+  // This page has been told these source rows were deleted. An unloaded row is not a deletion, but a
+  // late frame or history response must never restore the quote of a known-deleted row.
+  var deletedReplyTargets = new Set();
+  function replyTarget(ref) { return ref.eventId || (ref.id ? (cfg.view === 'room' ? 'room:' : 'chat:') + String(ref.id) : null); }
+  function removeReplyQuotes(ids) {
+    var scope = cfg.view === 'room' ? 'room:' : 'chat:';
+    ids.forEach(function(id) { if (/^[1-9][0-9]*$/.test(String(id))) deletedReplyTargets.add(scope + String(id)); });
+    feed.querySelectorAll('[data-reply-event], [data-reply-to]').forEach(function(li) {
+      var ref = { eventId: li.dataset.replyEvent, id: li.dataset.replyTo };
+      if (deletedReplyTargets.has(replyTarget(ref))) quoteFor(li, ref);
+    });
+    if (replying && deletedReplyTargets.has(replyTarget({ eventId: replying.ref && replying.ref.id, id: replying.id }))) {
+      stopReply(); var bar = document.getElementById('oc-replying'); if (bar) bar.replaceChildren();
+    }
+  }
   function nameOf(li) { var n = li && li.querySelector('.oc-name'); return n ? String(n.textContent || '').trim() : 'someone'; }
   function hideReplySource(li) {
     return roomCards && li && li.hasAttribute('data-ai');
   }
-  function startReply(li, m) {
+  function eventRef(li) {
+    if (!li || li.dataset.cardRef || !li.dataset.eventRef || !li.dataset.eventTitle) return null;
+    return { kind: 'event', id: li.dataset.eventRef, title: Array.from(li.dataset.eventTitle).slice(0, 140).join(''), ...(li.dataset.eventUrl ? { url: li.dataset.eventUrl } : {}) };
+  }
+  function replyFields(reply) {
+    if (!reply) return {};
+    return reply.ref ? { reply_ref: reply.ref } : (reply.id ? { reply_to_id: reply.id } : {});
+  }
+  function paintReply(reply) {
     var input = document.getElementById('oc-input') || document.querySelector('#oc-compose textarea, #oc-compose input[type="text"]');
     var form = input && input.form;
-    if (!form) return;
-    var hidden = hideReplySource(li);
-    var t = !hidden && rowText(li);
-    replying = { id: Number(m && m.id) || Number(li.dataset.id) || 0, name: hidden ? 'an earlier message' : nameOf(li), text: t ? String(t.textContent || '').trim().slice(0, 100) : '' };
+    if (!form || !reply) return;
+    replying = reply;
     var bar = document.getElementById('oc-replying');
     if (!bar) {
       bar = el('div', 'oc-replying'); bar.id = 'oc-replying'; bar.setAttribute('role', 'status');
       form.parentNode.insertBefore(bar, form);
     }
     bar.textContent = '';
+    if (replying.ref) { var glyph = el('span','oc-reply-glyph','↪'); glyph.setAttribute('aria-hidden','true'); bar.appendChild(glyph); }
     var words = el('span', 'oc-replying-words');
     words.appendChild(document.createTextNode('Replying to '));
     words.appendChild(el('b', null, replying.name));
@@ -723,6 +789,14 @@
     bar.hidden = false;
     input.focus();
   }
+  function startReply(li, m) {
+    var hidden = hideReplySource(li);
+    if (hidden) return;
+    var ref = eventRef(li);
+    var t = rowText(li);
+    var reply = ref ? { ref: ref, name: ref.title, text: '' } : { id: Number(m && m.id) || Number(li.dataset.id) || 0, name: nameOf(li), text: t ? String(t.textContent || '').trim().slice(0, 100) : '' };
+    if (reply.id || reply.ref) paintReply(reply);
+  }
   function stopReply() { replying = null; var bar = document.getElementById('oc-replying'); if (bar) bar.hidden = true; }
   function copyRow(li) {
     var t = rowText(li); var words = t ? String(t.textContent || '').trim() : '';
@@ -731,16 +805,30 @@
     try { navigator.clipboard.writeText(words).then(done, function () {}); } catch (e) { /* no clipboard here */ }
   }
   // A reply shows the line it answers: from the message (a new line carries reply_to), or from that line in the feed.
+  // What it answered was deleted (the server's title 'Removed item'): it says so, and quotes nothing.
+  var GONE = 'The original was removed';
   function quoteFor(li, ref) {
-    if (!li || li.querySelector('.oc-reply-to')) return;
+    if (!li) return;
+    var removed = ref.removed || deletedReplyTargets.has(replyTarget(ref));
+    var old = li.querySelector('.oc-reply-to');
+    if (removed) {
+      if (ref.eventId) { li.dataset.replyTitle = 'Removed item'; delete li.dataset.replyUrl; }
+      delete li.dataset.replyText;
+      li.classList.add('oc-has-quote');
+      if (old && old.dataset.replyRemoved) return;
+      if (old) old.remove();
+      ref = { eventId: ref.eventId, id: ref.id, name: '', text: GONE };
+    } else if (old) return;
     var q = el('button', 'oc-reply-to'); q.type = 'button';
     q.innerHTML = '<svg viewBox="0 0 24 24" width="12" height="12" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 14 4 9l5-5"/><path d="M4 9h10a6 6 0 0 1 6 6v5"/></svg>';
-    q.appendChild(el('b', null, ref.name || 'someone'));
+    // A message's quote names who said it; a card, an update or a line of a stream is quoted by its own words alone.
+    if (!removed && !ref.eventId) q.appendChild(el('b', null, ref.name || 'someone'));
     q.appendChild(el('span', null, ref.text || 'an earlier message'));
-    q.title = 'Show the message this answers';
-    q.addEventListener('click', function () {
-      var p = feed && feed.querySelector('[data-id="' + Number(ref.id) + '"]');
-      if (!p) return;
+    q.title = removed ? GONE : ref.eventId ? 'Show what this answers' : 'Show the message this answers';
+    if (removed) { q.dataset.replyRemoved = '1'; q.disabled = true; }
+    else q.addEventListener('click', function () {
+      var p = ref.eventId ? findEventRow(ref.eventId) : feed && feed.querySelector('[data-id="' + Number(ref.id) + '"]');
+      if (!p) { if (ref.eventId && typeof ref.url === 'string' && /^https:\/\/[^\s]+$/.test(ref.url)) window.open(ref.url, '_blank', 'noopener,noreferrer'); return; }
       if (roomFeed) roomFeed.reveal(p);
       p.scrollIntoView({ block: 'center', behavior: document.documentElement.getAttribute('data-ov-motion') === 'off' ? 'auto' : 'smooth' });
       p.classList.remove('oc-flash'); void p.offsetWidth; p.classList.add('oc-flash');
@@ -748,8 +836,43 @@
     // Above the line, as a reference to what it answers (the line's own words keep their place).
     li.insertBefore(q, li.firstChild);
   }
+  function findEventRow(id) {
+    if (!feed || !id) return null;
+    return Array.prototype.find.call(feed.querySelectorAll('[data-event-ref]'), function(row) { return row.dataset.eventRef === id; }) || null;
+  }
+  function typedQuote(li, reply) {
+    if (!reply || !reply.ref || reply.ref.kind !== 'event' || typeof reply.ref.id !== 'string' || typeof reply.title !== 'string') return;
+    // The reply's own edit time is unrelated to the target's visibility. Replace a changed quote and
+    // its old click handler; a neutral authoritative quote never retains a previous destination.
+    var changed = li.dataset.replyEvent !== reply.ref.id || li.dataset.replyTitle !== reply.title || (li.dataset.replyUrl || '') !== (reply.url || '');
+    if (changed) li.querySelector('.oc-reply-to')?.remove();
+    li.dataset.replyEvent = reply.ref.id; li.dataset.replyTitle = reply.title;
+    if (reply.url) li.dataset.replyUrl = reply.url; else delete li.dataset.replyUrl;
+    li.classList.add('oc-has-quote');
+    quoteFor(li, { eventId: reply.ref.id, name: '', text: reply.title, url: reply.url, removed: reply.title === 'Removed item' && !reply.url });
+  }
+  // Counts and unfolding use only the loaded, visible reply rows. Never move or duplicate the originals.
+  function eventReplyCounts() {
+    if (!feed) return;
+    Array.prototype.forEach.call(feed.querySelectorAll('[data-event-ref]'), function(parent) {
+      var id=parent.dataset.eventRef;
+      var children=Array.prototype.filter.call(feed.querySelectorAll('[data-reply-event]'),function(row){return row.dataset.replyEvent===id && !row.hidden && !row.classList.contains('oc-hidden-line') && !(roomFeed && roomFeed.isFolded(row));});
+      var box=parent.querySelector(':scope > .oc-event-replies');
+      if (!children.length) { if(box)box.remove();return; }
+      var open=box && box.open;
+      if(!box){box=el('details','oc-event-replies');parent.appendChild(box);}
+      var summary=box.querySelector('summary');
+      if (!summary) { summary=el('summary');box.appendChild(summary); }
+      summary.textContent=children.length+' '+(children.length===1?'reply':'replies');
+      var list=box.querySelector('.oc-event-reply-list');
+      if(!list){list=el('div','oc-event-reply-list');box.appendChild(list);} list.replaceChildren();
+      children.forEach(function(row){var text=rowText(row), b=el('button','oc-event-reply-line',nameOf(row)+': '+String(text?text.textContent:'').trim().slice(0,140));b.type='button';b.addEventListener('click',function(){if(roomFeed)roomFeed.reveal(row);row.scrollIntoView({block:'center',behavior:'auto'});row.classList.add('oc-flash');});list.appendChild(b);});
+      box.open=!!open;
+    });
+  }
   function resolveReplies() {
     if (!feed) return;
+    Array.prototype.forEach.call(feed.querySelectorAll('li[data-reply-event]:not(.oc-has-quote)'), function(li){typedQuote(li,{ref:{kind:'event',id:li.dataset.replyEvent},title:li.dataset.replyTitle,url:li.dataset.replyUrl});});
     Array.prototype.forEach.call(feed.querySelectorAll('li[data-reply-to]:not(.oc-has-quote)'), function (li) {
       var id = Number(li.dataset.replyTo); if (!id) return;
       var p = feed.querySelector('[data-id="' + id + '"]');
@@ -773,10 +896,11 @@
         if (at && t) window.OVMessages.edited(t, at);
       }
       if (rowMine(li)) { m.user_id = Number(cfg.me); offerActions(li, m, true); }
-      else if (cfg.view === 'global') offerActions(li, m, false);
+      else if (cfg.view === 'global' || cfg.view === 'room') offerActions(li, m, false);
       if (cfg.view === 'global' && t) emotify(t, li.dataset.stream);
+      offerCardReply(li);
     });
-    if (cfg.view === 'global') resolveReplies();
+    if (cfg.view === 'global' || cfg.view === 'room') { resolveReplies(); eventReplyCounts(); }
   }
   // The moderators' Earlier versions, in a small sheet (never window.alert).
   function showEditions(versions) {
@@ -868,6 +992,7 @@
       Array.prototype.forEach.call(feed.querySelectorAll('.oc-global-room-lines'), rebuildHiddenIn);
       roomFeed.refresh();
     }
+    eventReplyCounts();
   }
   function rebuildHiddenIn(list) {
     Array.prototype.forEach.call(list.querySelectorAll(':scope > .oc-hidden-row'), function (n) { n.remove(); });
@@ -935,14 +1060,15 @@
       }
     }
     applyKnownDecorRow(li);
+    resolveReplies();
     if (cfg.view === 'global') {
-      rebuildHiddenRows();
+      rebuildHiddenRows(); eventReplyCounts();
       // A line folded away (a hidden author, a room only AI viewers talk in) is not news.
       if (li.classList.contains('oc-hidden-line') || (li.classList.contains('oc-held') && document.documentElement.classList.contains('oc-admin-rows-off'))
         || (roomFeed && roomFeed.isFolded(li))) { if (stick) toBottom(); }
       else if (stick) { clearNewPill(); toBottom(); }
       else showNewPill(newCount + 1);
-    } else if (stick) toBottom();
+    } else { eventReplyCounts(); if (stick) toBottom(); }
   }
   function showError(text) {
     var p = document.querySelector('.oc-live-error');
@@ -1153,7 +1279,8 @@
     if (!m || (m.message_type || 'chat') !== 'system') return null;
     var meta = m.metadata; if (typeof meta === 'string') { try { meta = JSON.parse(meta); } catch (e) { meta = null; } }
     meta = meta || {};
-    if (meta.kind === 'quest' && meta.card && meta.card.achievements) return { kind: 'quest', card: meta.card };
+    // A reply quotes a quest card as its row's link says it (event-cards.js questTitle).
+    if (meta.kind === 'quest' && meta.card && meta.card.achievements) return { kind: 'quest', card: meta.card, title: ((meta.card.actor && meta.card.actor.name || 'A member') + ' ' + String(meta.card.title || 'finished a quest').toLowerCase()).replace(/\s+/g, ' ').trim().slice(0, 160), url: httpsUrl(meta.card.url) };
     // 12-16: the streamer, never the poster (OpenVibe.Live): the metadata's name, else the name the line says (event-cards.js).
     var said = function (re) { return String(meta.name || (re.exec(String(m.message || '')) || [])[1] || m.display_name || m.username || 'Someone').trim().slice(0, 80); };
     if (meta.kind === 'live_link' && httpsUrl(meta.url)) {
@@ -1326,7 +1453,9 @@
       var f = EV_FROM[ev.kind] || ['OpenVibe', ''];
       var from = el('span', 'oc-ev-from', f[0]); if (f[1]) { from.appendChild(el('span', 'oc-ev-dot', '.')); from.appendChild(el('span', 'oc-ev-tld', f[1])); }
       row.appendChild(from); row.appendChild(document.createTextNode(' '));
-      row.appendChild(clock(m.timestamp)); row.appendChild(document.createTextNode(' ')); row.appendChild(cardFor(ev)); return row;
+      row.appendChild(clock(m.timestamp)); row.appendChild(document.createTextNode(' ')); row.appendChild(cardFor(ev));
+      if(m.id){row.dataset.eventRef='chat:'+m.id;row.dataset.eventTitle=ev.title;row.dataset.eventUrl=ev.url||'';offerActions(row,m,false);}
+      return row;
     }
     var li = el('li', 'oc-msg'); li.dataset.id = m.id || ''; li.dataset.user = m.user_id || '';
     // The picture the message names (12-18): Media pictures at 80 px WebP (an item SVG at its raw address never draws).
@@ -1372,7 +1501,8 @@
     var attached = mediaAttachments(m.media_attachments); if (attached) li.appendChild(attached);
     addCard(li, m);
     offerActions(li, { id: m.id, user_id: m.user_id, message: m.message, edited_at: m.edited_at }, Number(m.user_id) === Number(cfg.me));
-    if (m.reply_to && m.reply_to.id) {
+    if (m.reply_to && m.reply_to.ref) typedQuote(li,m.reply_to);
+    else if (m.reply_to && m.reply_to.id) {
       li.classList.add('oc-has-quote'); li.dataset.replyTo = m.reply_to.id;
       var hiddenAi = roomCards && isAiMessage(m.reply_to);
       quoteFor(li, { id: m.reply_to.id, name: hiddenAi ? '' : m.reply_to.username, text: hiddenAi ? '' : m.reply_to.message });
@@ -1385,10 +1515,12 @@
     if (m.held && m.held.why) markHeld(li, m.held.why);
     return li;
   }
-  function removeIds(ids) {
+  function removeIds(ids, withdrawQuotes = true) {
     if (!feed || !Array.isArray(ids)) return;
     ids.forEach(function (id) { var x = feed.querySelector('[data-id="' + Number(id) + '"]'); if (x) x.remove(); });
+    if (withdrawQuotes) removeReplyQuotes(ids);
     if (roomFeed) rebuildHiddenRows();
+    if (cfg.view === 'global' || cfg.view === 'room') eventReplyCounts();
   }
   // ── Where you stopped reading Global (the owner, 11-17: "remember where you were in the chat last … save it
   // locally and on the server … new messages … wherever you last read"): the same mark as the menu's Global on every
@@ -1932,7 +2064,7 @@
         applyDecorUpdate(m);
       } else if (m.type === 'live-card' && m.message) {
         liveCardNews(m.message);
-        if (Array.isArray(m.joined)) removeIds(m.joined);
+        if (Array.isArray(m.joined)) removeIds(m.joined, false); // folded into a live card, not deleted
       } else if (saidToMe(m) || (m.type === 'error' && m.message)) {
         refused(m.ref, String(m.message));
       } else if (m.type === 'auth_revoked') {
@@ -2050,7 +2182,7 @@
     function withRef(frame) {
       var now = Date.now(), ref = 'g' + now.toString(36) + Math.random().toString(36).slice(2, 8);
       Object.keys(sent).forEach(function (k) { if (now - sent[k].at > 60000) delete sent[k]; });
-      sent[ref] = { text: frame.message, reply: frame.reply_to_id ? { id: frame.reply_to_id } : null, at: now };
+      sent[ref] = { text: frame.message, reply: frame.reply_ref && replying ? Object.assign({}, replying) : frame.reply_to_id ? { id: frame.reply_to_id } : null, at: now };
       frame.ref = ref;
       return frame;
     }
@@ -2063,8 +2195,14 @@
       showError(why);
       input.value = line.text;
       input.dispatchEvent(new Event('input', { bubbles: true }));
-      var to = line.reply && feed.querySelector('[data-id="' + Number(line.reply.id) + '"]');
-      if (to) startReply(to, { id: line.reply.id });
+      // The reply comes back only while what it answers is still on the page: a card, an update or an event by its ref.
+      if (line.reply && line.reply.ref) {
+        var ev = Array.prototype.find.call(feed.querySelectorAll('[data-event-ref]'), function (r) { return r.dataset.eventRef === line.reply.ref.id; });
+        if (ev) paintReply(line.reply);
+      } else {
+        var to = line.reply && feed.querySelector('[data-id="' + Number(line.reply.id) + '"]');
+        if (to) startReply(to, { id: line.reply.id });
+      }
       input.focus();
     }
     function connect() {
@@ -2123,7 +2261,7 @@
           if (button && button.disabled) return;
           if (button) button.disabled = true;
           posting = true;
-          fetch('/send', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ message: text, attachments: ids, reply_to_id: replying && replying.id }) })
+          fetch('/send', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(Object.assign({ message: text, attachments: ids }, replying ? replyFields(replying) : { reply_to_id: null })) })
             .then(function (r) { return r.json().then(function (d) { if (!r.ok) throw new Error(d.error || 'That did not send.'); }); })
             .then(function () {
               var c = form.__ovcComposer; if (c && typeof c.clearFiles === 'function') c.clearFiles();
@@ -2139,7 +2277,7 @@
         if ((!ws || ws.readyState !== 1) && !form.hasAttribute('data-oc-guest')) return;
         e.preventDefault();
         if (!ws || ws.readyState !== 1) { showError('Connecting. Try again in a moment.'); return; }
-        ws.send(JSON.stringify(withRef(replying ? { type: 'chat', message: text, reply_to_id: replying.id } : { type: 'chat', message: text })));
+        ws.send(JSON.stringify(withRef(Object.assign({ type: 'chat', message: text }, replying && replyFields(replying)))));
         recordChatView();
         stopReply();
         input.value = ''; input.dispatchEvent(new Event('input', { bubbles: true }));
@@ -2491,6 +2629,8 @@
       f.appendChild(x); li.appendChild(f);
     }
     offerActions(li, { id: m.id, user_id: m.user_id, message: m.message, edited_at: m.edited_at }, mine);
+    if(m.reply_to && m.reply_to.ref) typedQuote(li,m.reply_to);
+    else if(m.reply_to_id) li.dataset.replyTo=m.reply_to_id;
     applyKnownDecorRow(li);
     return li;
   }
@@ -2650,7 +2790,7 @@
           applyEdit(m.message.id, m.message);
         } else if (m.type === 'room_message_deleted' && m.room === cfg.room) {
           gone[Number(m.id)] = true;
-          var x = feed.querySelector('[data-id="' + m.id + '"]'); if (x) x.remove();
+          removeIds([m.id]);
         } else if (m.type === 'decor-updated') {
           applyDecorUpdate(m);
         } else if (m.type === 'room_sent') {
@@ -2702,7 +2842,7 @@
       // Its id will be above every id the page has now: a lost answer is looked for from here (lookBack).
       send.after = latest;
       if (answered !== false) pending[ref] = send;
-      ws.send(JSON.stringify({ type: 'room_message', message: send.text, attachments: send.files, ref: ref }));
+      ws.send(JSON.stringify(Object.assign({ type: 'room_message', message: send.text, attachments: send.files, ref: ref }, replyFields(send.reply))));
       recordChatView();
     }
     function settle(ref, err) {
@@ -2711,8 +2851,9 @@
       if (!send || !err || !input) return;
       var refused = err.outcome === 'refused';
       if (!refused) { markBehind(send.after); catchUpRoom(); }
-      if (refused && send.text && !send.files.length && boxEmpty()) {
+      if (refused && send.text && !send.files.length && boxEmpty() && !replying) {
         input.value = send.text;
+        if(send.reply)paintReply(send.reply);
         input.dispatchEvent(new Event('input', { bubbles: true }));
         input.focus();
         return;
@@ -2750,7 +2891,8 @@
         if (!text && !files.length) { e.preventDefault(); return; }
         if (!ws || ws.readyState !== 1) return;
         e.preventDefault();
-        sendRoom({ text: text, files: files });
+        sendRoom({ text: text, files: files, reply: replying });
+        stopReply();
         input.value = ''; input.dispatchEvent(new Event('input', { bubbles: true })); input.focus();
         clearPickedFiles(form);
       });
@@ -3169,7 +3311,7 @@
     rebuildHiddenRows();
     feed.addEventListener('scroll', function () { if (newCount && nearBottom()) clearNewPill(); }, { passive: true });
     // Older lines loaded into the feed (chat-history.js) are collapsed too.
-    if (window.MutationObserver) new MutationObserver(function (list) {
+    if (typeof MutationObserver === 'function') new MutationObserver(function (list) {
       var added = list.some(function (m) {
         return Array.prototype.some.call(m.addedNodes, function (n) {
           return n.nodeType === 1 && ((n.matches && n.matches('.oc-msg[data-relay-id]')) || (n.querySelector && n.querySelector('.oc-msg[data-relay-id]')));
@@ -3179,6 +3321,25 @@
     }).observe(feed, { childList: true, subtree: true });
   })();
 
+  if(feed && (cfg.view==='global'||cfg.view==='room')) {
+    feed.addEventListener('keydown',function(e){if(e.key.toLowerCase()==='r'&&!e.ctrlKey&&!e.altKey&&!e.metaKey){var row=e.target.closest('.oc-msg.ovm-has-actions');if(row&&e.target===row){e.preventDefault();startReply(row,row.__ovm||rowMessage(row));}}});
+    var start=null, timer=0;
+    feed.addEventListener('pointerdown',function(e){if(e.pointerType!=='touch')return;var row=e.target.closest('.oc-msg.ovm-has-actions');if(!row||e.target.closest('button,input,textarea'))return;start={row:row,x:e.clientX,y:e.clientY,id:e.pointerId};clearTimeout(timer);timer=setTimeout(function(){if(start&&start.row===row){start.held=true;row.classList.add('is-acting');}},500);},{passive:true});
+    feed.addEventListener('pointermove',function(e){if(start&&start.id===e.pointerId&&(Math.abs(e.clientY-start.y)>20||Math.abs(e.clientX-start.x)>20))clearTimeout(timer);},{passive:true});
+    feed.addEventListener('pointercancel',function(){clearTimeout(timer);start=null;});
+    feed.addEventListener('pointerup',function(e){clearTimeout(timer);var saved=start;start=null;if(!saved||saved.id!==e.pointerId)return;var swipe=e.clientX-saved.x>55&&Math.abs(e.clientY-saved.y)<26;if(swipe||saved.held){e.preventDefault();var suppress=function(ev){ev.preventDefault();ev.stopPropagation();};saved.row.addEventListener('click',suppress,{capture:true,once:true});setTimeout(function(){saved.row.removeEventListener('click',suppress,true);},350);}if(swipe)startReply(saved.row,saved.row.__ovm||rowMessage(saved.row));});
+    document.addEventListener('keydown',function(e){if(e.key==='Escape'&&replying)stopReply();});
+    // A reply to a card taken away (a moderator's delete, its writer's, a held line dropped, Global's purge): its words
+    // leave the card's unfolded list too, whichever path removed the row.
+    if (typeof MutationObserver === 'function') new MutationObserver(function (list) {
+      var gone = list.some(function (m) {
+        return Array.prototype.some.call(m.removedNodes || [], function (n) {
+          return n.nodeType === 1 && ((n.matches && n.matches('[data-reply-event]')) || (n.querySelector && n.querySelector('[data-reply-event]')));
+        });
+      });
+      if (gone) eventReplyCounts();
+    }).observe(feed, { childList: true, subtree: true });
+  }
   hydrateFeed();
   toBottom();
   if (cfg.view === 'global') startGlobal();

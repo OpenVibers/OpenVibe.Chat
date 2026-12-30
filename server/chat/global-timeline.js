@@ -404,6 +404,7 @@ async function browse({ limit = 25, offset = 0, cursor, legacy = false, paginate
     return result;
 }
 
+async function eventById(id) { return (await readEvents([id], { withReplies: false })).get(id) || null; }
 // Internal server-rendered day view only. The public browse options cannot
 // request grouping keys, nor does the browser receive those keys as markup.
 async function dayEvents({ since, before, limit = 60 }) {
@@ -413,4 +414,4 @@ async function dayEvents({ since, before, limit = 60 }) {
     return result.events;
 }
 
-module.exports = { options, browse, legacyOptions, browseLegacy, sourceOk, savedBroadcast, sourceContext, dayEvents };
+module.exports = { options, browse, legacyOptions, browseLegacy, sourceOk, savedBroadcast, sourceContext, dayEvents, eventById };

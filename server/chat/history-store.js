@@ -173,6 +173,7 @@ async function page(room, { limit, before, channelUsername, decorate, fresh, rea
     await linkCards.hydrate(messages, 'chat_messages');
     await linkPreviews.attach(messages, 'chat');
     for (const message of messages) delete message.edit_history;
+    await require('./reply-ref').hydrateRows(messages, { global: r.kind === 'global' });
     (r.kind === 'global' ? publicKeepingHeld : publicRows)(messages);
     return { messages, latest_id: latestIdOf(rows), more: page.more,
         ...(r.kind === 'global' && rows.length ? { next_before: rows.at(-1).id } : {}) };
@@ -197,6 +198,7 @@ async function delta(room, { afterId, limit, channelUsername, decorate, withLive
     await linkCards.hydrate(messages, 'chat_messages');
     await linkPreviews.attach(messages, 'chat');
     for (const message of messages) delete message.edit_history;
+    await require('./reply-ref').hydrateRows(messages, { global: r.kind === 'global' });
     (r.kind === 'global' ? publicKeepingHeld : publicRows)(messages);
     const out = { messages, latest_id: latestIdOf(rows) || after, complete, deleted_ids: await deletedIds(room, after, { reader }) };
     // And the recent cards' states: a reader whose socket was away when a stream ended hears it here.
@@ -244,7 +246,7 @@ async function deletedIds(room, afterId, { reader } = {}) {
  * sender's lines). Answers the row (the columns the quote needs) or null.
  */
 const NEIGHBOURS = 24;   // global-standard's run guard keeps a sender's last 24 short lines
-const FEED_COLUMNS = 'id, held, user_id, anon_id, username, message, message_type, metadata, source_platform, timestamp, stream_id, channel_user_id, is_global';
+const FEED_COLUMNS = 'id, held, user_id, anon_id, username, message, message_type, metadata, source_platform, timestamp, stream_id, channel_user_id, is_global, card, is_filtered';
 const FEED_LIVE = `is_deleted = 0 AND message_type IN ${GLOBAL_TYPES}
          AND (auto_delete_at IS NULL OR datetime(auto_delete_at) > datetime('now'))`;
 async function shownInGlobal(id) {
@@ -387,7 +389,7 @@ async function search(room, { q, before, limit = 30 } = {}) {
     s += ' ORDER BY cm.id DESC LIMIT ?'; params.push(n + 1);
     const rows = await db.all(s, params);
     const scanned = rows.slice(0, n);
-    return { messages: publicKeepingHeld(await relayVisibility.filter(scanned)), more: rows.length > n,
+    return { messages: publicKeepingHeld(await require('./reply-ref').hydrateRows(await relayVisibility.filter(scanned), { global: r.kind === 'global' })), more: rows.length > n,
         ...(scanned.length ? { next_before: scanned.at(-1).id } : {}) };
 }
 
@@ -398,7 +400,7 @@ async function finished(rows) {
     await linkCards.hydrate(messages, 'chat_messages');
     await linkPreviews.attach(messages, 'chat');
     for (const message of messages) delete message.edit_history;
-    return publicKeepingHeld(messages);
+    return publicKeepingHeld(await require('./reply-ref').hydrateRows(messages, { global: true }));
 }
 /** Lines said in Global and held back (server/chat/held-lines.js, which writes `where` itself), newest first. */
 async function heldTyped(where, params, limit) {

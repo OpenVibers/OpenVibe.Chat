@@ -235,6 +235,7 @@ router.post('/:slug/messages', requireAuth, postLimit, async (req, res) => {
             // The files Media stored for the sender (the room's box): at most four, each one theirs.
             attachments: require('./attachments').namedAttachments(req.body && req.body.attachments),
             reply_to_id: req.body && req.body.reply_to_id,
+            reply_ref: req.body && req.body.reply_ref,
         });
         chatServer().broadcastToRoom(room.id, { type: 'room_message', room: room.slug, message });
         res.status(201).json({ message, ...(command.poll_id ? { poll_id: command.poll_id } : {}) });

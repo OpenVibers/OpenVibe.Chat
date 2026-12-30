@@ -698,6 +698,25 @@ async function testEmbeddedFallback(browser, ctx, errors, mode) {
         assertCrossOriginBootstrap(sc, mode);
         assert.equal(sc.hasApp, true, mode + ': real Chat Global page loaded');
         assert.equal(sc.hasSettingsGear, false, mode + ': guest Global has no member settings gear');
+        if (mode === 'legacy') {
+            for (const width of [390, 400]) {
+                await setViewport(page, width);
+                const g = await frameJson(page, `(() => {
+                    // Main's one-line strip (#1194): the label, the moment turning over, and at its end Full day (the archive's day) or Timeline.
+                    const nav = document.querySelector('.oc-embedded .oc-global-dayline');
+                    const today = nav.querySelector('[data-oc-quiet-entry]:not([hidden]) .oc-global-dayline-label'), more = nav.querySelector('.oc-global-quiet-more');
+                    const box = nav.getBoundingClientRect(), l = today.getBoundingClientRect(), r = more.getBoundingClientRect();
+                    return { width: innerWidth, left: l.left - box.left, right: box.right - r.right,
+                        today: today.textContent, more: more.textContent, visible: l.width > 0 && r.width > 0 && l.left >= 0 && r.right <= innerWidth,
+                        overflow: document.documentElement.scrollWidth - innerWidth };
+                })()`);
+                assert.ok(Math.abs(g.width - width) <= 1, 'the embedded Global viewport is ' + width + ': ' + JSON.stringify(g));
+                assert.ok(g.today === 'Today' && ['Full day', 'Timeline'].includes(g.more), 'the strip says Today and ends in Full day (the archive) or Timeline: ' + JSON.stringify(g));
+                assert.ok(g.visible && g.left >= 12 && g.right >= 12 && g.overflow <= 1,
+                    'Today and the strip\'s end keep the topic gutter, and nothing is wider than the frame: ' + JSON.stringify(g));
+            }
+            await setViewport(page, 390);
+        }
         // #1169: a guest writes in Global, so the page says what they are called and where to sign in to pick a name.
         assert.match(sc.bodyText, /You chat as (anon\d+|an anon)\. Sign in to pick a name\./, mode + ': real guest chat page shows sign-in affordance');
         assert.equal(sc.header.toggleVisible, true, mode + ': in-frame fallback opener is visible before any host ack');
@@ -1072,6 +1091,13 @@ let tmpDir = null;
         const member = chat.addUser('alex', { subject: OWNER, display_name: 'Alex' });
         await chat.ctx.upsertUser(chat.live.users.get(member.id));
         memberToken = member.token;
+        // Fill the real Global strip with a public synthetic source wider than the frame.
+        const db = require('../server/db/database');
+        const ts = new Date().toISOString().slice(0, 19).replace('T', ' ');
+        const label = 'A synthetic Global moment about a blue boat, a green ferry, and a long afternoon crossing the bay.';
+        const source = await db.run("INSERT INTO chat_messages (user_id, subject_id, username, message, message_type, is_global, timestamp) VALUES (?, ?, ?, ?, 'chat', 1, ?)", [member.id, OWNER, member.username, label, ts]);
+        await db.addChatTimelineEvents('global', 0, [{ ts, label, kind: 'moment', message_id: Number(source.lastInsertRowid) }]);
+
 
         assert.notEqual(hostOrigin, chatOrigin, 'host and Chat serve on different origins');
         const bootstrap = await fetch(chatOrigin + '/embed/app?path=%2F', { headers: { referer: hostOrigin + '/host' } });
