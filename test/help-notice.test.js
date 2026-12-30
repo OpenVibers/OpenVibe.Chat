@@ -2,15 +2,17 @@
 /**
  * The streamer hears it when somebody in the chat may need help (server/chat/help-notice.js): a line in which a person
  * writes that they are not safe, are hurt or want to hurt themselves makes one private notice to the room's owner and the
- * room's moderators who are there, on their sockets, through the Network (critical, moderation) and on the owner's
- * dashboard. Its writer and everybody else get nothing; nothing is decided by it. One per person per room in ten minutes.
+ * room's moderators, on their sockets, through the Network (critical, moderation) and on their dashboards. Its writer and
+ * everybody else get nothing; nothing is decided by it. One per person per room in ten minutes. The owner or a moderator
+ * marks it Done for everybody; a removed moderator gets nothing more; a notice goes after a week, and with its writer's
+ * account at once. Every line below is invented.
  */
 const assert = require('assert');
 const { ids } = require('openvibe-contracts');
 const { boot, suite } = require('./helpers');
 
 const t = suite('help notice');
-let h, streamer, chmod, othermod, viewer, writer, fresh, channel, other, stream;
+let h, streamer, chmod, othermod, viewer, writer, fresh, host2, channel, other, stream;
 const pushes = [];
 let ipSeq = 20;
 
@@ -23,18 +25,18 @@ const join = async (user, room, { bearer = null } = {}) => {
 const say = async (ws, message) => { await h.tick(1100); ws.sendJson({ type: 'chat', message }); await h.settle(ws); };
 const notices = (ws) => ws.all.filter((m) => m.type === 'help_notice').map((m) => m.notice);
 const settle = async (...sockets) => { for (const ws of sockets) await h.settle(ws); await require('../server/chat/help-notice').settled(); };
-const fresh5 = () => { pushes.length = 0; require('../server/chat/help-notice')._reset(); };
+const fresh5 = async () => { pushes.length = 0; await require('../server/chat/help-notice')._reset(); };
 const AT = () => ({ channelUserId: streamer.id });
 
 t('boot', async () => {
     h = await boot();
     streamer = h.addUser('roomhost', { subject: ids.newId('user'), role: 'streamer', display_name: 'Room Host' });
-    chmod = h.addUser('roommod', { subject: ids.newId('user') });
+    chmod = h.addUser('roommod', { subject: ids.newId('user'), display_name: 'Mo Derator' });
     othermod = h.addUser('elsewheremod', { subject: ids.newId('user') });
     viewer = h.addUser('justwatching', { subject: ids.newId('user') });
     writer = h.addUser('sadwriter', { subject: ids.newId('user'), display_name: 'Sam Writer' });
     fresh = h.addUser('newface', { subject: ids.newId('user') });
-    const host2 = h.addUser('otherhost', { subject: ids.newId('user'), role: 'streamer' });
+    host2 = h.addUser('otherhost', { subject: ids.newId('user'), role: 'streamer' });
     for (const u of [streamer, chmod, othermod, viewer, writer, fresh, host2]) await h.ctx.upsertUser(h.live.users.get(u.id));
     channel = h.addChannel(streamer.id, { moderators: [chmod.id] });
     other = h.addChannel(host2.id, { moderators: [othermod.id] });
@@ -56,7 +58,7 @@ t('the check is text only, and knows a pair over two lines', () => {
 });
 
 t('a line without a hit tells nobody; one with a hit tells the owner and the moderator in the room, never the writer or a viewer', async () => {
-    fresh5();
+    await fresh5();
     const [host, mod, watch, w] = [await join(streamer, AT()), await join(chmod, AT()), await join(viewer, AT()), await join(writer, AT())];
     await say(w, 'what a play');
     await say(w, 'my cat walked across the keyboard');
@@ -86,19 +88,21 @@ t('a line without a hit tells nobody; one with a hit tells the owner and the mod
     assert.deepStrictEqual(pushes.map((p) => subjects.get(p.subjectId)).sort(), ['mod', 'owner']);
     for (const p of pushes) assert.deepStrictEqual([p.priority, p.category, p.url], ['critical', 'moderation', n.link]);
     assert.ok(pushes[0].message.includes(line));
-    // The owner's dashboard reads it; the moderator does not, nor a public reader.
+    // The owner's and the moderator's dashboards read it; a viewer, the writer and a public reader do not.
     const mine = await h.http('GET', `/api/chat/channels/${channel}/moderation/help-notices`, { token: streamer.token });
     assert.strictEqual(mine.status, 200);
     assert.deepStrictEqual(mine.body.notices.map((x) => x.id), [n.id]);
     assert.strictEqual(mine.headers.get('cache-control'), 'private, no-store');
-    assert.strictEqual((await h.http('GET', `/api/chat/channels/${channel}/moderation/help-notices`, { token: chmod.token })).status, 403);
+    const modRead = await h.http('GET', `/api/chat/channels/${channel}/moderation/help-notices`, { token: chmod.token });
+    assert.deepStrictEqual([modRead.status, modRead.body.notices.map((x) => x.id)], [200, [n.id]], 'the moderator reads it too');
+    for (const u of [viewer, writer]) assert.strictEqual((await h.http('GET', `/api/chat/channels/${channel}/moderation/help-notices`, { token: u.token })).status, 403);
     assert.strictEqual((await h.http('GET', `/api/chat/channels/${channel}/moderation/help-notices`)).status, 401);
     assert.ok(!await h.db.get("SELECT 1 FROM moderation_actions WHERE details::text LIKE '%want to be alive%'"), 'nothing on record');
     for (const ws of [host, mod, watch, w]) ws.close();
 });
 
-t('a pair over two lines in a stream\'s chat; a moderator of another room and a moderator not in the room get nothing', async () => {
-    fresh5();
+t('a pair over two lines in a stream\'s chat; the room\'s moderator has it elsewhere too, a moderator of another room never', async () => {
+    await fresh5();
     const at = { streamId: stream };
     const [host, mod, elsewhere, away, w] = [await join(streamer, at), await join(othermod, at), await join(othermod, { channelUserId: other }), await join(chmod, { channelUserId: other }), await join(writer, at)];
     await say(w, 'where do you even buy a rope around here');
@@ -110,13 +114,14 @@ t('a pair over two lines in a stream\'s chat; a moderator of another room and a 
     assert.ok(n, 'the pair is a hit');
     assert.deepStrictEqual([n.line, n.room.stream_id], ["i'm not ok, goodbye everyone", stream]);
     assert.deepStrictEqual(n.before, ['where do you even buy a rope around here']);
-    assert.ok(![mod, elsewhere, away, w].some((ws) => notices(ws).length), 'only the owner here');
-    assert.deepStrictEqual(pushes.map((p) => p.subjectId), [h.live.users.get(streamer.id).subject_id]);
+    assert.deepStrictEqual(notices(away).map((x) => x.id), [n.id], 'the room\'s moderator, wherever their socket is');
+    assert.ok(![mod, elsewhere, w].some((ws) => notices(ws).length), 'not the moderator of another room, not the writer');
+    assert.deepStrictEqual(pushes.map((p) => p.subjectId).sort(), [h.live.users.get(streamer.id).subject_id, h.live.users.get(chmod.id).subject_id].sort());
     for (const ws of [host, mod, elsewhere, away, w]) ws.close();
 });
 
 t('one notice per person per room in ten minutes, the count behind it when more follow', async () => {
-    fresh5();
+    await fresh5();
     const [host, w] = [await join(streamer, AT()), await join(writer, AT())];
     await say(w, 'i want to die');
     await say(w, 'i really want to die');
@@ -135,7 +140,7 @@ t('one notice per person per room in ten minutes, the count behind it when more 
 });
 
 t('an anon without an account, and a line that waits in the review queue', async () => {
-    fresh5();
+    await fresh5();
     const host = await join(streamer, AT());
     const guest = await join(null, AT());
     await say(guest, 'i am going to hurt myself');
@@ -157,7 +162,7 @@ t('an anon without an account, and a line that waits in the review queue', async
 });
 
 t('an owner who switched it off hears nothing; a moderator cannot switch it off', async () => {
-    fresh5();
+    await fresh5();
     const byMod = await h.http('PUT', `/api/chat/channels/${channel}/moderation`, { token: chmod.token, body: { help_notice_enabled: false } });
     assert.strictEqual(byMod.status, 200);
     assert.strictEqual(Number(byMod.body.settings.help_notice_enabled), 1, 'the owner\'s setting');
@@ -172,7 +177,7 @@ t('an owner who switched it off hears nothing; a moderator cannot switch it off'
 });
 
 t('the owner\'s token with moderation_read gets the event; a token without it, or another person\'s, gets nothing', async () => {
-    fresh5();
+    await fresh5();
     h.live.tokens.set('hbt_host_reader', { userId: streamer.id, apiScopes: ['read', 'chat'] });
     h.live.tokens.set('hbt_host_mod', { userId: streamer.id, apiScopes: ['read', 'moderation_read'] });
     h.live.tokens.set('hbt_mod_mod', { userId: chmod.id, apiScopes: ['read', 'moderation_read'] });
@@ -186,6 +191,134 @@ t('the owner\'s token with moderation_read gets the event; a token without it, o
     assert.strictEqual((await read('hbt_host_mod')).status, 200);
     assert.strictEqual((await read('hbt_host_reader')).status, 403);
     for (const ws of [plain, bot, modBot, w]) ws.close();
+});
+
+const NOTICES = (ch = channel) => `/api/chat/channels/${ch}/moderation/help-notices`;
+const doneUrl = (ch, id) => `/api/chat/channels/${ch}/moderation/help-notices/${encodeURIComponent(id)}/done`;
+
+t('the moderator\'s dashboard socket has it; Done by the moderator closes it for everybody, once', async () => {
+    await fresh5();
+    const [host, dash, watch, w] = [await join(streamer, {}), await join(chmod, {}), await join(viewer, AT()), await join(writer, AT())];
+    await say(w, 'honestly i am not safe at home tonight');
+    await settle(host, dash, watch, w);
+    const [n] = notices(dash);
+    assert.ok(n && n.done_at === null, 'the dashboard socket of the moderator, out of the room');
+    assert.deepStrictEqual(notices(host).map((x) => x.id), [n.id]);
+    // Another room's owner cannot close it: not through their room, and not through this one.
+    const otherRoom = await h.http('POST', doneUrl(other, n.id), { token: host2.token });
+    assert.strictEqual(otherRoom.status, 404, 'another room has no such notice');
+    assert.strictEqual((await h.http('POST', doneUrl(channel, n.id), { token: host2.token })).status, 403);
+    assert.strictEqual((await h.http('POST', doneUrl(channel, n.id), { token: viewer.token })).status, 403);
+    assert.strictEqual((await h.http('POST', doneUrl(channel, n.id), { token: writer.token })).status, 403);
+    assert.strictEqual((await h.http('POST', doneUrl(channel, 'hn_1_x_y'))).status, 401);
+    assert.strictEqual((await h.http('POST', doneUrl(channel, 'nope'), { token: chmod.token })).status, 404);
+    const before = h.chatServer._now();
+    const r = await h.http('POST', doneUrl(channel, n.id), { token: chmod.token });
+    assert.strictEqual(r.status, 200);
+    assert.ok(Date.parse(r.body.notice.done_at) >= before - 1000, 'when');
+    assert.deepStrictEqual(r.body.notice.done_by, { name: 'Mo Derator' }, 'who');
+    await settle(host, dash, watch, w);
+    for (const ws of [host, dash]) {
+        const last = notices(ws).at(-1);
+        assert.deepStrictEqual([last.id, last.done_at, last.done_by], [n.id, r.body.notice.done_at, r.body.notice.done_by], 'the live notice closes it on every dashboard');
+    }
+    assert.ok(!notices(watch).length && !notices(w).length, 'the viewer and the writer get nothing of it');
+    const row = await h.db.get('SELECT done_by, done_at FROM chat_help_notices WHERE id = ?', [n.id]);
+    assert.strictEqual(Number(row.done_by), chmod.id, 'kept: who and when');
+    assert.deepStrictEqual((await h.http('GET', NOTICES(), { token: streamer.token })).body.notices, [], 'no longer open');
+    // Done twice is not an error: the first Done stands, and nothing goes out again.
+    const sent = notices(host).length;
+    const again = await h.http('POST', doneUrl(channel, n.id), { token: streamer.token });
+    assert.deepStrictEqual([again.status, again.body.notice.done_at, again.body.notice.done_by], [200, r.body.notice.done_at, r.body.notice.done_by]);
+    await settle(host, dash);
+    assert.strictEqual(notices(host).length, sent);
+    // A line after Done is a new notice, and a new notification.
+    const pushed = pushes.length;
+    await say(w, 'i want to die, i mean it');
+    await settle(host, dash, w);
+    const next = notices(host).at(-1);
+    assert.ok(next.id !== n.id && next.done_at === null, 'a new one');
+    assert.strictEqual(pushes.length, pushed + 2, 'the owner and the moderator are told again');
+    for (const ws of [host, dash, watch, w]) ws.close();
+});
+
+t('a moderator who was removed gets nothing from that moment, also on a socket that was already open', async () => {
+    await fresh5();
+    const [host, dash, w] = [await join(streamer, {}), await join(chmod, {}), await join(writer, AT())];
+    const off = await h.http('DELETE', `/api/chat/channels/${channel}/mods/${chmod.id}`, { token: streamer.token });
+    assert.strictEqual(off.status, 200);
+    await say(w, 'i want to hurt myself tonight');
+    await settle(host, dash, w);
+    const [n] = notices(host);
+    assert.ok(n, 'the owner has it');
+    assert.ok(!notices(dash).length, 'the open socket of the removed moderator has nothing');
+    assert.deepStrictEqual(pushes.map((p) => p.subjectId), [h.live.users.get(streamer.id).subject_id], 'and no notification');
+    assert.strictEqual((await h.http('GET', NOTICES(), { token: chmod.token })).status, 403);
+    assert.strictEqual((await h.http('POST', doneUrl(channel, n.id), { token: chmod.token })).status, 403);
+    await h.http('POST', doneUrl(channel, n.id), { token: streamer.token });
+    await settle(host, dash);
+    assert.ok(!notices(dash).length, 'nor the Done');
+    await h.db.run('INSERT INTO channel_moderators (channel_id, user_id, added_by) VALUES (?, ?, ?)', [channel, chmod.id, streamer.id]);
+    for (const ws of [host, dash, w]) ws.close();
+});
+
+t('a notice goes by itself after a week', async () => {
+    await fresh5();
+    const helpNotice = require('../server/chat/help-notice');
+    const [host, w] = [await join(streamer, AT()), await join(writer, AT())];
+    await say(w, 'nobody would miss me if i was gone');
+    await settle(host, w);
+    const [n] = notices(host);
+    const read = async () => (await h.http('GET', NOTICES(), { token: streamer.token })).body.notices.map((x) => x.id);
+    assert.deepStrictEqual(await read(), [n.id]);
+    await h.db.run("UPDATE chat_help_notices SET created_at = created_at - interval '6 days 23 hours' WHERE id = ?", [n.id]);
+    assert.deepStrictEqual(await read(), [n.id], 'still there before the week is out');
+    await h.db.run("UPDATE chat_help_notices SET created_at = created_at - interval '2 hours' WHERE id = ?", [n.id]);
+    assert.deepStrictEqual(await read(), [], 'gone after it');
+    assert.ok(!await h.db.get('SELECT 1 FROM chat_help_notices WHERE id = ?', [n.id]), 'and out of the table');
+    assert.strictEqual((await h.http('POST', doneUrl(channel, n.id), { token: streamer.token })).status, 404);
+    h.advance(helpNotice.QUIET_MS);
+    await say(w, 'i want to die');
+    await settle(host, w);
+    const later = notices(host).at(-1);
+    assert.strictEqual(await helpNotice.prune(Date.now() + 6 * 24 * 3600 * 1000), 0);
+    assert.strictEqual(await helpNotice.prune(Date.now() + 8 * 24 * 3600 * 1000), 1, 'the server\'s loop takes them out too');
+    assert.ok(!await h.db.get('SELECT 1 FROM chat_help_notices WHERE id = ?', [later.id]));
+    for (const ws of [host, w]) ws.close();
+});
+
+t('export and erasure know the notices: an erased writer\'s go at once, a closer\'s id leaves', async () => {
+    await fresh5();
+    const accountData = require('../server/chat/account-data');
+    const [host, w, f] = [await join(streamer, AT()), await join(writer, AT()), await join(fresh, AT())];
+    await say(w, 'he hits me when the stream ends');
+    await say(f, 'i am going to hurt myself');
+    await settle(host, w, f);
+    const [mine, theirs] = ['he hits me when the stream ends', 'i am going to hurt myself'].map((l) => notices(host).find((x) => x.line === l));
+    await h.http('POST', doneUrl(channel, theirs.id), { token: chmod.token });
+    const ev = (type, payload) => ({ event_id: ids.newId('event'), event_type: type, version: 1, source: 'network', actor: { type: 'user', id: payload.subject },
+        timestamp: new Date().toISOString(), visibility: 'internal', subject: { type: 'user', id: payload.subject }, payload });
+    const sent = [];
+    const send = async (p, body) => { sent.push(body); return { ok: true, status: 200 }; };
+    const exportOf = async (u) => {
+        sent.length = 0;
+        await accountData.apply(ev('network.account.export_requested', { export_id: `exp_${ids.ulid()}`, subject: h.live.users.get(u.id).subject_id,
+            requested_at: new Date().toISOString(), deadline: new Date(Date.now() + 1800000).toISOString() }), { send });
+        return Object.fromEntries(sent[0].files.map((x) => [x.name, x.content]));
+    };
+    const wf = await exportOf(writer);
+    assert.deepStrictEqual(wf['help_notices_about_you.json'].map((r) => [r.id, r.line, 'done_by' in r]), [[mine.id, mine.line, false]], 'theirs, without who closed it');
+    const mf = await exportOf(chmod);
+    assert.deepStrictEqual(mf['help_notices_you_closed.json'].map((r) => [r.id, 'line' in r]), [[theirs.id, false]], 'the one they closed, without the other person\'s line');
+    for (const u of [writer, chmod]) {
+        await accountData.apply(ev('network.account.deleted', { deletion_id: `del_${ids.ulid()}`, subject: h.live.users.get(u.id).subject_id, aliases: [],
+            requested_at: new Date().toISOString(), deleted_at: new Date().toISOString() }), { send });
+    }
+    assert.ok(!await h.db.get('SELECT 1 FROM chat_help_notices WHERE id = ?', [mine.id]), 'the erased writer\'s notice goes, name and line');
+    const kept = await h.db.get('SELECT writer_name, done_by, done_at FROM chat_help_notices WHERE id = ?', [theirs.id]);
+    assert.ok(kept && kept.done_by === null && kept.done_at, 'another person\'s stays Done, without the erased closer');
+    assert.ok(!JSON.stringify((await h.http('GET', NOTICES(), { token: streamer.token })).body).includes('Sam Writer'), 'the name is nowhere');
+    for (const ws of [host, w, f]) ws.close();
 });
 
 t.run(async () => { require('../server/inbox/notify')._setPush(null); if (h && h.close) await h.close(); });

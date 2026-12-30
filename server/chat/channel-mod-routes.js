@@ -11,6 +11,8 @@
  *   PUT    /:channelId/moderation                          - Update settings (mod+; owner for policy)
  *   GET    /:channelId/moderation/logs                     - Moderation action log (mod+)
  *   GET    /:channelId/moderation/chat-search              - Search channel chat (mod+)
+ *   GET    /:channelId/moderation/help-notices             - Open help notices (owner and the room's mods)
+ *   POST   /:channelId/moderation/help-notices/:id/done    - Mark one Done for everybody (owner and the room's mods)
  *   POST   /:channelId/moderation/messages/:messageId/delete - Delete a chat message (mod+)
  *
  * Channels, users and moderation policy come through live-context; the moderator and settings rows
@@ -245,13 +247,30 @@ router.put('/:channelId/moderation', requireAuth, requireChannelAccess, async (r
     }
 });
 
-// ── Somebody in the chat may need help (server/chat/help-notice.js): the owner's dashboard reads the room's last notices ──
+// ── Somebody in the chat may need help (server/chat/help-notice.js): the owner's and the moderators' dashboards read the
+// room's open notices, and either marks one Done for everybody ──
 router.get('/:channelId/moderation/help-notices', requireAuth, requireChannelAccess, async (req, res) => {
     const helpNotice = require('./help-notice');
-    if (Number(req.channel.user_id) !== Number(req.user.id) || !helpNotice.mayRead(req.user, req.tokenScopes)) {
-        return res.status(403).json({ error: 'Only the channel owner reads these' });
+    res.set('Cache-Control', 'private, no-store');
+    try {
+        if (!await helpNotice.mayAct(req.user, req.channel, req.tokenScopes)) return res.status(403).json({ error: 'Only the room\'s owner and moderators read these' });
+        res.json({ notices: await helpNotice.recent(req.channel.user_id, require('./chat-server')._now()) });
+    } catch {
+        res.status(500).json({ error: 'Could not read the notices' });
     }
-    res.set('Cache-Control', 'private, no-store').json({ notices: helpNotice.recent(req.channel.user_id) });
+});
+router.post('/:channelId/moderation/help-notices/:noticeId/done', requireAuth, requireChannelAccess, async (req, res) => {
+    const helpNotice = require('./help-notice');
+    res.set('Cache-Control', 'private, no-store');
+    try {
+        if (!await helpNotice.mayAct(req.user, req.channel, req.tokenScopes)) return res.status(403).json({ error: 'Only the room\'s owner and moderators close these' });
+        const chatServer = require('./chat-server');
+        const notice = await helpNotice.done(chatServer, req.channel, req.params.noticeId, req.user, chatServer._now());
+        if (!notice) return res.status(404).json({ error: 'No such notice here' });
+        res.json({ notice });
+    } catch {
+        res.status(500).json({ error: 'Could not mark it done' });
+    }
 });
 
 // ── View moderation action log ───────────────────────────────

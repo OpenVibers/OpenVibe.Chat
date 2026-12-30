@@ -191,13 +191,18 @@ before changing behaviour.** Browser JavaScript does not change; nginx routes th
     `node scripts/forget-hard-moments.js --since 2026-12-01` counts them (ids and scopes, no text), `--apply` takes them out.
     The person whose room it is hears it at once (`server/chat/help-notice.js`): every line typed in a stream's or a
     channel's chat goes past the same text check on arrival, whatever becomes of the line, with the pair rule over the same
-    person's last lines. A hit makes one private `help_notice` frame to the room's owner and the room's moderators in the
-    room, a critical moderation notification to them through the Network, and an entry on the owner's dashboard
-    (`GET /api/chat/channels/:channelId/moderation/help-notices`): who, the line, the two lines before it, the room, a link to
-    `/dashboard/moderation`, and help numbers to pass on (findahelpline.com, 988, 000 and 13 11 14, 112). One per person per
-    room in ten minutes; more lines raise its `more` count. The owner's integration token gets the frame only with the
-    `moderation_read` scope. Its writer gets nothing, nothing is decided or recorded by it, and the owner can switch it off
-    in the moderation settings (`help_notice_enabled`, on from the start; migration 0167).
+    person's last lines. A hit makes one private `help_notice` frame to the room's owner and the room's moderators (on
+    every socket of theirs signed in with a session, their dashboard's too; a moderator who was removed gets nothing from
+    then on), a critical moderation notification to them through the Network, and an entry both read on their dashboard
+    (`GET /api/chat/channels/:channelId/moderation/help-notices`, the open ones): who, the line, the two lines before it,
+    the room, a link to `/dashboard/moderation`, and help numbers to pass on (findahelpline.com, 988, 000 and 13 11 14,
+    112). One per person per room in ten minutes; more lines raise its `more` count. The owner or a moderator closes one
+    for everybody with `POST …/help-notices/:noticeId/done`: who and when are kept, and the same frame goes out again
+    with `done_at` and `done_by`. The notices are kept in `chat_help_notices` (migration 0168) for a week, then go by
+    themselves; an erased writer's notices go at once, and account export and erasure know the table. The owner's
+    integration token gets the frame only with the `moderation_read` scope. Its writer gets nothing, nothing is decided
+    or recorded by it, and the owner can switch it off in the moderation settings (`help_notice_enabled`, on from the
+    start; migration 0167).
 
 ## How it fits the network
 
