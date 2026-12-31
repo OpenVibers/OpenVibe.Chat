@@ -3,7 +3,8 @@
  * Global's go-live cards turn into the past when the stream ends (12-23, the owner on openvibe.live/chat signed out:
  * "finditfixit is live · Live now 21:13" stood above "Saved broadcast 21:28" of the same stream an hour and more later).
  * Live posts the card once and never changes it (Live server/streaming/live-global.js). The line has no stream id; the
- * stream is the one its picture names (/api/thumbnails/first-<id>.jpg, or stream-<id>-<n>.jpg on older lines). The
+ * stream is the one its picture names (/api/thumbnails/first-<id>.jpg, or stream-<id>-<n>.jpg on older lines). Older
+ * pictureless lines can name it in the durable Live announcement receipt instead. The
  * card's state comes from Chat's copy of Live's streams (ctx_streams, live-context.js). It is read again on every Global
  * read, so old rows are right too, and it is pushed to open pages as a `live-card` frame when a stream ends or starts,
  * and when a go-live or recording line comes in:
@@ -37,12 +38,50 @@ function streamIdOf(meta) {
     const id = m ? Number(m[1] || m[2]) : 0;
     return Number.isSafeInteger(id) && id > 0 ? id : null;
 }
-const cardOf = (m) => (isGlobalSystem(m) && kindOf(m) === 'live_link' ? streamIdOf(metaOf(m)) : null);
+const isLiveCard = (m) => isGlobalSystem(m) && kindOf(m) === 'live_link';
+const cardOf = (m) => (isLiveCard(m) ? streamIdOf(metaOf(m)) : null);
+const LEGACY_NO_PICTURE_BEFORE = Date.parse('2026-12-16T00:00:00Z');
+
+/** Resolve old lines from the receipt Live wrote with the message, never by guessing a channel or a time. */
+async function cardIds(cards) {
+    const ids = new Map(), missing = new Set();
+    for (const m of cards) {
+        if (!isLiveCard(m)) continue;
+        const id = Number(m.id), streamId = cardOf(m);
+        if (streamId && id) { ids.set(id, streamId); continue; }
+        const thumb = metaOf(m)?.thumb;
+        if (Number.isSafeInteger(id) && id > 0 && (thumb == null || thumb === '') && msOf(m.timestamp) < LEGACY_NO_PICTURE_BEFORE) missing.add(id);
+    }
+    if (!missing.size) return ids;
+    // The old Live producer's Global key named the stream exactly. Use the existing message-ID receipt index
+    // (0103), only completed Live message receipts, and never return the receipt as public card metadata.
+    const candidates = new Map();
+    try {
+        const rows = await db.all(`SELECT key, CASE WHEN result IS JSON OBJECT THEN result::jsonb ->> 'id' END AS message_id
+            FROM chat_ingress_applied WHERE principal = 'svc:live' AND family = 'messages' AND delivered = 1
+            AND (CASE WHEN result IS JSON OBJECT THEN result::jsonb ->> 'id' END) IN (${marks(missing.size)})
+            AND key LIKE 'live:link:%:global'`, [...missing].map(String));
+        for (const row of rows) {
+            const id = Number(row.message_id);
+            const match = /^live:link:([1-9]\d{0,11}):global$/.exec(row.key);
+            if (!missing.has(id) || !match) continue;
+            if (!candidates.has(id)) candidates.set(id, new Set());
+            candidates.get(id).add(Number(match[1]));
+        }
+    } catch (err) {
+        // The picture-backed cards still work when the legacy lookup is unavailable.
+        console.warn('[LiveCards] legacy identity read failed');
+        return ids;
+    }
+    for (const [id, possible] of candidates) if (possible.size === 1) ids.set(id, possible.values().next().value);
+    return ids;
+}
 
 /** card rows → Map(message id → state). A card left out is unknown. */
 async function statesOf(cards, now = Date.now()) {
     const out = new Map();
-    const list = cards.map((m) => ({ m, id: Number(m.id), streamId: cardOf(m) })).filter((c) => c.streamId && c.id);
+    const resolved = await cardIds(cards);
+    const list = cards.map((m) => ({ m, id: Number(m.id), streamId: resolved.get(Number(m.id)) })).filter((c) => c.streamId && c.id);
     if (!list.length) return out;
     const ids = [...new Set(list.map((c) => c.streamId))];
     const owners = await db.all(`SELECT s.id, s.user_id, CASE WHEN ${listedSql('s', 'ms')} THEN 1 ELSE 0 END AS listed FROM ctx_streams s
@@ -60,9 +99,9 @@ async function statesOf(cards, now = Date.now()) {
     const ownCard = async (s) => {
         if (carded.has(Number(s.id))) return true;
         const t = msOf(s.started_at);
-        const rows = await db.all(`SELECT metadata FROM chat_messages WHERE timestamp >= ? AND timestamp <= ? AND is_global = 1
+        const rows = await db.all(`SELECT id, metadata, timestamp, is_global, message_type FROM chat_messages WHERE timestamp >= ? AND timestamp <= ? AND is_global = 1
             AND message_type = 'system' AND is_deleted = 0 AND metadata LIKE '%live_link%'`, [stamp(t - 60_000), stamp(t + 3600_000)]);
-        return rows.some((r) => streamIdOf(metaOf(r)) === Number(s.id));
+        return [...(await cardIds(rows)).values()].includes(Number(s.id));
     };
     const ended = [];
     for (const c of list) {
@@ -112,7 +151,7 @@ function joins(vod, st) {
 
 /** A Global read's rows (in place): each card gets its live_card, a recording that joined a card leaves the list. */
 async function attach(messages) {
-    const cards = messages.filter((m) => cardOf(m));
+    const cards = messages.filter(isLiveCard);
     if (!cards.length) return messages;
     let states;
     try { states = await statesOf(cards); } catch (err) { console.warn('[LiveCards] state read failed:', err.message); return messages; }
