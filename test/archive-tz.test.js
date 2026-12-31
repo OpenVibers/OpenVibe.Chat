@@ -30,6 +30,7 @@ t('boot', async () => {
     // 06:00 UTC is 15:00 in Asia/Tokyo — the reviewer’s 06:00 -> 10:00 style check, in this zone.
     await cm([9001, null, 9101, null, 'zedalpha', 'tzfixture morning line', 'chat', 1, 0, 0, null, SA, null, `${DAY}T06:00:00.000Z`, null]);
     await cm([9002, null, 9101, null, 'zedalpha', 'tzfixture second line', 'chat', 1, 0, 0, null, SA, null, `${DAY}T06:05:00.000Z`, null]);
+    await cm([9004, null, 9101, null, 'zedalpha', 'tzfixture day before', 'chat', 1, 0, 0, null, SA, null, '2026-10-25T06:00:00.000Z', null]);
     const today = new Date().toISOString().slice(0, 10);
     await cm([9003, null, 9101, null, 'zedalpha', 'tzfixture today line', 'chat', 1, 0, 0, null, SA, null, `${today}T06:00:00.000Z`, null]);
 });
@@ -40,7 +41,8 @@ t('day page: clocks convert and every nav href keeps ?tz=', async () => {
     assert.match(r.text, />15:00</, '06:00 UTC renders 15:00 in Asia/Tokyo');
     assert.match(r.text, /Times are Asia\/Tokyo/, 'subline names the active zone');
     assert.ok(r.text.includes(`href="/logs/global/2026-10-25?tz=${ENC}"`), 'prev-day link keeps tz');
-    assert.ok(r.text.includes(`href="/logs/global/2026-10-27?tz=${ENC}"`), 'next-day link keeps tz');
+    // The arrows go to the nearest days with lines: here the day before, and today.
+    assert.ok(r.text.includes(`href="/logs/global/${new Date().toISOString().slice(0, 10)}?tz=${ENC}"`), 'next-day link keeps tz');
     assert.ok(r.text.includes(`/logs/m/c9001?tz=${ENC}`), 'permalink keeps tz');
     assert.ok(r.text.includes(`/logs/m/c9001?tz=${ENC}#request-removal`), 'removal link keeps tz');
     assert.ok(r.text.includes(`/logs/u/${SA}?tz=${ENC}`), 'author link keeps tz');

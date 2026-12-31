@@ -28,6 +28,7 @@ const CSS = `.ov-logs{--l:color-mix(in srgb,currentColor 13%,transparent);--soft
 .ov-logs-at{color:var(--dim);font-size:.82rem;font-variant-numeric:tabular-nums;white-space:nowrap;padding-top:.16rem;text-align:right}
 .ov-logs-author{font-weight:650;margin-right:.25rem}
 .ov-logs-author a{color:inherit}
+.ov-logs-author .nc{color:color-mix(in oklab,var(--nc,currentColor) 50%,currentColor)}
 .ov-logs-text{overflow-wrap:anywhere;white-space:pre-wrap}
 .ov-logs-black{display:inline-block;height:1.05em;line-height:1.05em;border-radius:.2em;background:currentColor;opacity:.8;vertical-align:-.16em;user-select:none;overflow:hidden;white-space:nowrap}
 .ov-logs-list.ov-logs-words .ov-logs-line{grid-template-columns:minmax(0,1fr) auto;align-items:center}.ov-logs-words form{margin:0}.ov-logs-words small{display:block;color:var(--dim)}
@@ -50,6 +51,11 @@ const CSS = `.ov-logs{--l:color-mix(in srgb,currentColor 13%,transparent);--soft
 .ov-logs .ov-logs-chip{display:inline-flex;align-items:center;gap:.45rem;min-height:2.75rem;padding:0 .95rem;border:1px solid var(--l);border-radius:999px;background:transparent;color:inherit;font:inherit;font-size:.92rem;cursor:pointer}
 .ov-logs .ov-logs-chip:hover,.ov-logs .ov-logs-chip:focus-visible{background:var(--soft);text-decoration:none}
 .ov-logs-nav{margin:1.4rem 0 0}
+.ov-logs-daypick{display:flex;align-items:center;gap:.5rem;margin:.6rem 0 .9rem}
+.ov-logs-daypick button.ov-logs-chip{flex:0 1 auto;min-width:0;font-weight:600}.ov-logs-daypick button span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ov-logs-daypick button:disabled{cursor:default}
+.ov-logs .ov-logs-step{justify-content:center;flex:none;width:2.75rem;padding:0}
+.ov-logs .ov-logs-step[aria-disabled]{opacity:.4;cursor:default}
 .ov-logs-days{display:flex;flex-wrap:wrap;gap:.45rem;margin:0;padding:0;list-style:none}
 .ov-logs-rooms{list-style:none;margin:0;padding:0}
 .ov-logs-rooms a{display:flex;align-items:center;justify-content:space-between;gap:1rem;min-height:2.75rem;padding:.3rem .4rem;border-bottom:1px solid var(--l);color:inherit}
@@ -77,7 +83,99 @@ const CSS = `.ov-logs{--l:color-mix(in srgb,currentColor 13%,transparent);--soft
 .ov-logs-from dt{color:var(--dim);font-size:.86rem}.ov-logs-from dd{margin:0;overflow-wrap:anywhere}
 .ov-logs-from p{margin:0 0 .5rem;line-height:1.5}
 .ov-logs-vh{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
-@media (max-width:480px){.ov-logs-line{grid-template-columns:minmax(0,1fr) 1.75rem;padding:.4rem .25rem}.ov-logs-body{grid-column:1;grid-row:1}.ov-logs-at{float:right;padding:.16rem 0 0 .6rem}.ov-logs-remove-link{grid-column:2;grid-row:1}}`;
+@media (max-width:480px){:not(.ov-logs-words)>.ov-logs-line{display:block;position:relative;padding:.22rem .25rem;line-height:1.45}
+.ov-logs-line>.ov-logs-at{float:right;padding:.12rem 0 0 .6rem;font-size:.75rem}
+.ov-logs-line>.ov-logs-remove-link{display:none;position:absolute;z-index:1;right:0;top:50%;width:2.75rem;height:2.75rem;margin:0;transform:translateY(-50%);border:1px solid var(--l);background:var(--bg-card,Canvas);opacity:1}
+.ov-logs-line:focus-within>.ov-logs-remove-link,.ov-logs-line.ov-logs-open>.ov-logs-remove-link{display:grid}}`;
+
+// The start page (/logs): on a phone the box, the chips and the newest lines first, the rooms under them; on a computer the
+// rooms on the left and the lines on the right, the whole width.
+const START_CSS = `.ov-logs.ov-logs-wide{max-width:none;padding:.5rem 0 3rem}
+.ov-logs-start{display:grid;grid-template-columns:minmax(0,1fr);grid-template-areas:"top" "now" "places";column-gap:2.25rem}
+.ov-logs-top{grid-area:top;min-width:0}.ov-logs-now{grid-area:now;min-width:0}.ov-logs-places{grid-area:places;min-width:0}
+.ov-logs-start h1{font-size:1.45rem;margin:0}
+.ov-logs-start .ov-logs-sub{margin:0 0 .35rem;font-size:.9rem}
+.ov-logs a.ov-logs-quiet{color:var(--dim);text-decoration:underline;text-underline-offset:.18em;white-space:nowrap}
+.ov-logs a.ov-logs-quiet,.ov-logs-start .ov-logs-in a{position:relative}
+.ov-logs a.ov-logs-quiet::after,.ov-logs-start .ov-logs-in a::after{content:"";position:absolute;left:0;right:0;top:50%;height:2.75rem;transform:translateY(-50%)}
+.ov-logs-one{display:flex;gap:.5rem;align-items:center;margin:0 0 .6rem}
+.ov-logs-one>input,.ov-logs-one .ovsb{flex:1;min-width:0}
+.ov-logs-one>input{min-height:2.75rem;box-sizing:border-box;padding:0 1rem;border:1px solid var(--l);border-radius:999px;background:var(--soft);color:inherit;font:inherit;font-size:1rem}
+.ov-logs-one .ov-logs-chip{flex:none}
+.ov-logs-where{display:flex;gap:.4rem;overflow-x:auto;scrollbar-width:none;margin:0 0 .5rem}
+.ov-logs-where .ov-logs-chip{flex:none}
+.ov-logs-where [aria-current]{border-color:var(--accent,currentColor);background:color-mix(in srgb,var(--accent,currentColor) 16%,transparent);font-weight:650}
+.ov-logs-start .ov-logs-in{margin:.6rem 0 .1rem}.ov-logs-start .ov-logs-list>.ov-logs-day:first-child{margin-top:0;line-height:1.2}
+.ov-logs-places h2{margin:1.6rem 0 .3rem}
+.ov-logs-places .ov-logs-rooms a,.ov-logs-places .ov-logs-rooms p{display:flex;align-items:center;justify-content:flex-start;gap:.55rem;min-height:2.75rem;margin:0;padding:.3rem .4rem;border-bottom:1px solid var(--l);color:inherit}
+.ov-logs-places .ov-logs-rooms b{flex:1;min-width:0;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ov-logs-places .ov-logs-rooms b+span{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+.ov-logs-places .ov-logs-rooms small{color:var(--dim);font-size:.84rem;white-space:nowrap}
+@media (min-width:64rem){.ov-logs-start{grid-template-columns:19rem minmax(0,1fr);grid-template-areas:"places top" "places now";align-items:start}
+.ov-logs-places{position:sticky;top:4.5rem;max-height:calc(100vh - 5.5rem);overflow:auto}.ov-logs-places h2{margin-top:.5rem}}`;
+
+// The start page's next lines come as the end comes near: the "Older lines" link's page is read in the reader's own zone and
+// its lines are added under the ones there. Without script (or the API it needs) the link is an ordinary link.
+const MORE_SCRIPT = `<script>(function(){var s=document.querySelector('.ov-logs-now');if(!s||!window.IntersectionObserver||!window.fetch||!window.DOMParser)return;
+var busy=false,z='';try{z=Intl.DateTimeFormat().resolvedOptions().timeZone||''}catch(e){}
+var io=new IntersectionObserver(function(es){var a=s.querySelector('[data-more]');if(busy||!a||!es.some(function(e){return e.isIntersecting}))return;busy=true;
+var u=new URL(a.href,location.href);if(z&&!u.searchParams.has('tz'))u.searchParams.set('tz',z);
+fetch(u.href,{credentials:'same-origin'}).then(function(r){return r.ok?r.text():Promise.reject(r.status)}).then(function(t){
+var n=new DOMParser().parseFromString(t,'text/html').querySelector('.ov-logs-now'),l=s.querySelector('.ov-logs-list'),m=n&&n.querySelector('.ov-logs-list');if(!m||!l)return;
+var days=l.querySelectorAll('.ov-logs-day'),last=days.length?days[days.length-1].textContent:'',f=m.firstElementChild;if(f&&f.classList.contains('ov-logs-day')&&f.textContent===last)f.remove();
+while(m.firstChild)l.appendChild(m.firstChild);var b=n.querySelector('[data-more]');if(b)a.parentNode.replaceChild(document.importNode(b,true),a);else a.remove();busy=false;watch()}).catch(function(){busy=false})},{rootMargin:'900px 0px'});
+function watch(){io.disconnect();var a=s.querySelector('[data-more]');if(a)io.observe(a)}watch()})()</script>`;
+
+// The day picker's list, from GET /logs/days/<place>?around= (pages.js): Today, the latest day and the first day on top, then
+// the asked day's months day by day (the days without public lines greyed out), then every other month from today's back to
+// the first day's, one row each that opens the picker on that month. It runs in the browser (DAY_SCRIPT carries its source)
+// and in the tests, so it is plain ES5 and reads nothing but its answer (and the month rows' glyph).
+function daySections(j, glyph) {
+    var fmt = {};
+    function f(d, o) {
+        var k = JSON.stringify(o);
+        if (!fmt[k]) fmt[k] = new Intl.DateTimeFormat('en-US', Object.assign({ timeZone: 'UTC' }, o));
+        return fmt[k].format(new Date(d + 'T12:00:00Z'));
+    }
+    var LONG = { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' }, DATE = { month: 'long', day: 'numeric', year: 'numeric' };
+    var has = {}, listed = {}, s = [], m = null, d, id;
+    j.days.forEach(function (x) { has[x] = 1; });
+    if (j.first) has[j.first] = 1;
+    if (j.last) has[j.last] = 1;
+    function row(x, name, line) {
+        return { id: x, name: name, line: line || (has[x] ? '' : 'No public lines'), svg: String(Number(x.slice(8))), keywords: [f(x, DATE), x], disabled: !has[x] };
+    }
+    var top = [row(j.today, 'Today', has[j.today] ? f(j.today, { weekday: 'long', month: 'long', day: 'numeric' }) : 'No lines yet today')];
+    if (j.last && j.last !== j.today) top.push(row(j.last, 'Latest day', f(j.last, LONG)));
+    if (j.first) top.push(row(j.first, 'First day', f(j.first, LONG)));
+    s.push({ title: '', rows: top });
+    if (!j.first) return s;
+    var hi = j.to < j.today ? j.to : j.today, lo = j.from > j.first ? j.from : j.first;
+    for (d = new Date(hi + 'T12:00:00Z'), id = hi; id >= lo; d.setUTCDate(d.getUTCDate() - 1), id = d.toISOString().slice(0, 10)) {
+        if (!m || !listed[id.slice(0, 7)]) { listed[id.slice(0, 7)] = 1; m = { title: f(id, { month: 'long', year: 'numeric' }), rows: [] }; s.push(m); }
+        m.rows.push(row(id, f(id, { weekday: 'long' })));
+    }
+    var other = [], ym, c = new Date(j.today.slice(0, 7) + '-01T12:00:00Z');
+    for (ym = j.today.slice(0, 7); ym >= j.first.slice(0, 7); c.setUTCMonth(c.getUTCMonth() - 1), ym = c.toISOString().slice(0, 7)) {
+        if (listed[ym]) continue;
+        var words = [];
+        for (d = new Date(c.getTime()); d.toISOString().slice(0, 7) === ym; d.setUTCDate(d.getUTCDate() + 1)) words.push(f(d.toISOString().slice(0, 10), DATE), d.toISOString().slice(0, 10));
+        other.push({ id: 'month:' + ym, name: f(ym + '-01', { month: 'long', year: 'numeric' }), line: 'Pick a day in it', svg: glyph || f(ym + '-01', { month: 'narrow' }), keywords: words });
+    }
+    if (other.length) s.push({ title: 'Other months', rows: other });
+    return s;
+}
+
+// The day control's button (pages.js dayPick) opens openvibe-shared's picker on the days around the page's day; a month row
+// opens it again on that month. Picking a day opens its address.
+const DAY_SCRIPT = `<script>(function(){var b=document.querySelector('[data-ov-days]');if(!b)return;var sections=${daySections},MONTH=${JSON.stringify(glyphs.svg('calendar', { size: 16 }))};
+function show(around){OpenVibePicker.open({anchor:b,title:'Pick a day',searchLabel:'Find a day',value:b.getAttribute('data-day'),
+load:function(){return fetch(b.getAttribute('data-ov-days')+'?around='+encodeURIComponent(around),{credentials:'same-origin'}).then(function(r){return r.ok?r.json():Promise.reject(r.status)}).then(function(j){return sections(j,MONTH)})},
+loadError:'The days could not be loaded just now',onPick:function(r){var id=String(r.id);if(id.indexOf('month:')===0){setTimeout(function(){show(id.slice(6)+'-01')},0);return}
+location.assign(b.getAttribute('data-base')+'/'+id+b.getAttribute('data-q'))}})}
+function on(){if(!window.OpenVibePicker||!window.fetch)return;b.disabled=false;b.setAttribute('aria-haspopup','dialog');b.setAttribute('aria-expanded','false');
+b.addEventListener('click',function(){b.setAttribute('aria-expanded','true');show(b.getAttribute('data-day'))})}
+if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',on);else on()})()</script>`;
 
 /** Stored timestamps arrive as 'YYYY-MM-DD HH:MM:SS' or ISO; one ISO form for <time datetime>. */
 function isoOf(ts) {
@@ -127,9 +225,13 @@ function authorHref(a, tz = null) {
 function authorLabel(a) {
     return (a && (a.kind === 'anon' && a.name === 'guest' ? 'anon' : a.name)) || 'anon';
 }
+// A line's name as the site's chat rows show it (public/web/chat.js): an account's display name in its own colour (--nc, half
+// the theme's text colour), with the account name in the link's title; other names as they are.
 function authorHtml(m, tz = null) {
-    const a = m.author || {}, href = authorHref(a, tz), name = bars(esc(authorLabel(a)));
-    return `${a.kind === 'relay' ? `${platformMark(a.platform)} ` : ''}${href ? `<a href="${esc(href)}">${name}</a>` : name}`;
+    const a = m.author || {}, href = authorHref(a, tz), shown = m.shown, name = bars(esc(shown ? shown.name : authorLabel(a)));
+    const handle = shown && shown.name !== a.name && !String(a.name || '').includes(BAR) ? ` title="@${esc(a.name)}"` : '';
+    const look = shown ? ` class="nc"${shown.color ? ` style="--nc:${esc(shown.color)}"` : ''}` : '';
+    return `${a.kind === 'relay' ? `${platformMark(a.platform)} ` : ''}${href ? `<a href="${esc(href)}"${look}${handle}>${name}</a>` : shown ? `<span${look}>${name}</span>` : name}`;
 }
 
 /** Covered words (server/archive/blackouts.js) as a bar, with a name for a screen reader. Takes escaped text. */
@@ -161,6 +263,12 @@ function placeOf(m, tz = null) {
             href: rc.id ? `/logs/relay/${encodeURIComponent(rc.platform)}/${encodeURIComponent(rc.id)}/${encodeURIComponent(day)}${tzQuery(tz)}` : null };
     }
     if (m.scope === 'global') return { key: 'global', name: 'Global chat', href: `/logs/global/${isoOf(m.timestamp).slice(0, 10)}${tzQuery(tz)}`, platform: null };
+    // A stream's chat by its streamer (archive.js shape: m.channel); a covered name has no address.
+    const ch = m.scope === 'channel' && m.channel;
+    if (ch) {
+        return { key: `channel|${ch.username.toLowerCase()}`, name: `${ch.shown || ch.name}'s stream chat`, platform: null,
+            href: ch.name === ch.username ? `/logs/@${encodeURIComponent(ch.username)}/${isoOf(m.timestamp).slice(0, 10)}${tzQuery(tz)}` : null };
+    }
     return { key: `${m.source}|${m.roomId || ''}`, name: m.source === 'room' ? 'A public room' : 'A stream chat', href: null, platform: null };
 }
 const placeHtml = (p) => `${p.platform ? platformMark(p.platform) : icon(p.key === 'global' ? 'globe' : 'hash')} ${p.href ? `<a href="${esc(p.href)}">${esc(p.name)}</a>` : esc(p.name)}${p.platform ? ` on ${esc(platformName(p.platform))}` : ''}`;
@@ -228,10 +336,12 @@ function messageList(rows, { q = '', tz = null, place = null, target = null, tex
     return `<ul class="ov-logs-list">${out}</ul>`;
 }
 
+/** Where a line was said, as the chips offer it: OpenVibe itself (no relayed line) and each platform it relays. */
+const WHERE = [['', 'Everywhere'], ['openvibe', 'OpenVibe'], ...['rs', 'twitch', 'kick', 'youtube'].map((p) => [p, PLATFORM_NAMES[p]])];
 /** The platforms as chips to press (radio inputs, so the form works without JavaScript). */
 function platformPick(chosen = null) {
     const one = (value, label) => `<label><input type="radio" name="platform" value="${value}"${(chosen || '') === value ? ' checked' : ''}>${esc(label)}</label>`;
-    return `<fieldset class="ov-logs-pick wide"><legend>Where</legend>${one('', 'Everywhere')}${['rs', 'twitch', 'kick', 'youtube'].map((p) => one(p, PLATFORM_NAMES[p])).join('')}</fieldset>`;
+    return `<fieldset class="ov-logs-pick wide"><legend>Where</legend>${WHERE.map(([v, label]) => one(v, label)).join('')}</fieldset>`;
 }
 
 const zoneNote = (tz) => `<span data-zone>Times are ${esc(tz || 'UTC')}.</span>`;
@@ -249,10 +359,11 @@ var w=f({weekday:'long',month:'long',day:'numeric'},d);if(w!==day){day=w;var h=d
 var n=r.querySelector('[data-zone]');if(n){var p=new Intl.DateTimeFormat('en-US',{timeZone:z,timeZoneName:'longGeneric'}).formatToParts(new Date()).filter(function(x){return x.type==='timeZoneName'})[0];if(p)n.textContent='Times are '+p.value+'.'}
 }catch(e){}
 var d=document.getElementById('request-removal');function o(){if(d&&location.hash==='#request-removal'){d.open=true;d.scrollIntoView({block:'center'})}}o();addEventListener('hashchange',o);
+r.addEventListener('click',function(e){var t=e.target,li=t.closest&&t.closest('.ov-logs-line');if(!li||t.closest('a,button,input,label'))return;var o=r.querySelector('.ov-logs-open');if(o&&o!==li)o.classList.remove('ov-logs-open');li.classList.toggle('ov-logs-open')});
 var c=r.querySelector('[data-copy]');if(c&&navigator.clipboard){c.hidden=false;c.addEventListener('click',function(){var s=c.querySelector('span');navigator.clipboard.writeText(c.getAttribute('data-copy')).then(function(){s.textContent='Copied'},function(){s.textContent='Could not copy'});setTimeout(function(){s.textContent='Copy link'},1800)})}
 })()</script>`;
 
 module.exports = {
     CSS, SCRIPT, PLATFORM_NAMES, platformName, isoOf, clockOf, dayTitle, dayChip, whenWords, exactWords, tzQuery, icon,
-    platformMark, personPath, authorHref, authorLabel, placeOf, placeHtml, messageList, platformPick, zoneNote, bars, linkedTexts,
+    platformMark, personPath, authorHref, authorLabel, placeOf, placeHtml, messageList, platformPick, zoneNote, bars, linkedTexts, WHERE, START_CSS, MORE_SCRIPT, DAY_SCRIPT, daySections,
 };

@@ -159,6 +159,7 @@ t('ratchet: every file that makes an outbound request itself is reviewed', () =>
         'server/chat/link-previews.js': 'an address a person wrote: https only, assertPublicUrl on every hop and safeLookup on the connection, at most two redirects each judged, 4 s and 512 KiB caps, no cookies; YouTube/Vimeo oEmbed on fixed origins; OpenVibe\'s own sites resolve through fixed public APIs and are never page-fetched',
         'server/web/room-embed-pages.js': 'not the server: the sign-in window\'s own script posts to /embed/bind on this same site',
         'server/archive/pages.js': 'not the server: the /logs/mine page\'s own script asks this same site whether the code has arrived (same-origin, a path the page itself wrote)',
+        'server/archive/look.js': 'not the server: the /logs pages\' own scripts read this same site (same-origin): the next lines from the "Older lines" link the page wrote, and a place\'s days from the /logs/days/<place> path the day button carries',
     };
     const root = path.join(__dirname, '..');
     const found = [];

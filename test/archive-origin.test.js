@@ -163,6 +163,9 @@ t('covered words are said; a bar the writer typed is not a cover', async () => {
 t('a line taken out says so, without its words, name or time; a line that was never public does not', async () => {
     const logGone = `l${(await h.db.get("SELECT id FROM relay_log WHERE username_key = 'gonefan'")).id}`;
     const logOff = `l${(await h.db.get("SELECT id FROM relay_log WHERE sender_key = 'offfan'")).id}`;
+    const notice = await fetch(h.base + '/api/v1/archive/messages/c98003');
+    assert.strictEqual(notice.status, 404);
+    assert.deepStrictEqual(await notice.json(), { ok: false, error: 'This line was taken out of the log', removed: true });
     const gone = { c98002: 'orchid deleted line', c98003: 'orchid taken out on request', c98004: 'orchid from a person who left the log', r98104: 'orchid room line removed', [logGone]: 'orchid relay removed',
         c98011: 'orchid said before the log was off' };
     for (const who of [null, writer]) {
