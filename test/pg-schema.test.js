@@ -65,6 +65,7 @@ const TABLES = [
     'views_ownership_clock',                  // 0164: the version each ownership send carries (Media keeps the newest)
     'youtube_videos', 'youtube_api_units',    // 0161: a YouTube video's card numbers (30 days at most) and the day's units
     'media_attachment_deletes',               // 0165: deleted messages' files Media has not confirmed gone yet
+    'chat_help_notices',                      // 0168: a room's help notices for its owner and moderators (a week)
 ];
 const INDEXES = [
     'idx_chat_ts_deleted', 'idx_chat_page_live', 'idx_chat_channel_user_ts', 'idx_chat_stream_ts', 'idx_emotes_channel_code', 'idx_chat_tl_dedup',
