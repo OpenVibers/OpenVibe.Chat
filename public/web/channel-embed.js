@@ -131,10 +131,16 @@
         var x = el('button', 'oc-replying-x', '×'); x.type = 'button'; x.setAttribute('aria-label','Do not reply');
         x.onclick = () => { paintReply(null); inputEl()?.focus(); }; box.appendChild(x); inputEl()?.focus();
     }
+    // The name alone, without the characters a worn effect throws into it as the pointer comes (chat.js nameOf does the same).
+    function nameOf(row) {
+        var n = row.querySelector('.oc-name'); if (!n) return '';
+        n = n.cloneNode(true); n.querySelectorAll('[aria-hidden="true"]').forEach(e => e.remove());
+        return (n.textContent || '').trim();
+    }
     function choose(row, card = false) {
         if (!form || !cfg.me || !idOf(row.dataset.id)) return;
         var isEvent = row.dataset.eventRef && (!row.dataset.cardRef || card);
-        var title = isEvent ? row.dataset.eventTitle : row.querySelector('.oc-name')?.textContent || 'someone';
+        var title = isEvent ? row.dataset.eventTitle : nameOf(row) || 'someone';
         if (isEvent && title) paintReply({title,ref:{kind:'event',id:row.dataset.eventRef,title,...(row.dataset.eventUrl ? {url:row.dataset.eventUrl} : {})}});
         else paintReply({title,id:Number(row.dataset.id)});
     }
@@ -169,7 +175,7 @@
             var box=row.querySelector(':scope > .oc-event-replies');if(!replies.length){box?.remove();return;}
             if(!box){box=el('details','oc-event-replies');row.appendChild(box);}
             var open=box.open;box.replaceChildren(el('summary','',replies.length+' '+(replies.length===1?'reply':'replies')));
-            var list=el('div','oc-event-reply-list');replies.forEach(r=>{var b=el('button','oc-event-reply-line',(r.querySelector('.oc-name')?.textContent||'')+': '+(r.querySelector('.oc-text')?.textContent||''));b.type='button';b.onclick=()=>r.scrollIntoView({block:'center'});list.appendChild(b);});box.appendChild(list);box.open=open;
+            var list=el('div','oc-event-reply-list');replies.forEach(r=>{var b=el('button','oc-event-reply-line',nameOf(r)+': '+(r.querySelector('.oc-text')?.textContent||''));b.type='button';b.onclick=()=>r.scrollIntoView({block:'center'});list.appendChild(b);});box.appendChild(list);box.open=open;
         });
     }
     function rowFor(m) {

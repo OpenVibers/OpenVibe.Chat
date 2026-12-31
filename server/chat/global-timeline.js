@@ -5,6 +5,7 @@ const db = require('../db/database');
 const { eventOf } = require('../web/event-cards');
 const { lineOk } = require('./global-standard');
 const { isSubject } = require('./references');
+const hard = require('../ai/hard-moments');
 
 const MAX_OFFSET = 5000;
 const MAX_SESSIONS = 64;
@@ -88,7 +89,8 @@ function savedBroadcast(row) {
 
 function sourceOk(row) {
     if (row.message_type === 'system') return !!savedBroadcast(row);
-    return (row.message_type === 'chat' || row.message_type === 'clip') && lineOk(row.message);
+    // Somebody's hard moment is not a moment on the timeline (server/ai/hard-moments.js), also one cited before that rule.
+    return (row.message_type === 'chat' || row.message_type === 'clip') && lineOk(row.message) && !hard.speaksOf(row.message);
 }
 
 function project(row) {

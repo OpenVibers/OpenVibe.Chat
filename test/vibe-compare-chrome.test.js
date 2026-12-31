@@ -6,41 +6,44 @@
  * a 390 px page does not scroll sideways. The answer settings live in their own small menu.
  */
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
+const b = require('openvibe-shared/browser-harness');
 const { ids } = require('openvibe-contracts');
 const { boot, suite } = require('./helpers');
-let chromium;
-try { ({ chromium } = require('/home/workstation/openvibe/work/OpenVibe.Games/node_modules/playwright')); } catch { /* optional browser harness */ }
+const { needChrome, until, click, cookie, warm } = require('./helpers/chrome-input');
+needChrome('vibe compare Chrome');
 const t = suite('vibe compare Chrome');
-if (!chromium || !fs.existsSync('/usr/bin/google-chrome')) { console.log('vibe compare Chrome: skipped (Chrome unavailable)'); process.exit(0); }
 let h, browser, user;
 t('boot', async () => {
     h = await boot({ env: { CHAT_WEB_URL: 'https://openvibe.chat' } });
     user = h.addUser('browser', { subject: ids.newId('user') });
     await h.ctx.upsertUser(h.live.users.get(user.id));
-    browser = await chromium.launch({ executablePath: '/usr/bin/google-chrome' });
+    browser = await b.launch();
     require('../server/ai/client')._setCatalog(async () => ({ models: [
         { slug: 'maker/one', name: 'One', family: 'Maker', kind: 'chat' }, { slug: 'maker/two', name: 'Two', family: 'Maker', kind: 'chat' },
         { slug: 'maker/three', name: 'Three', family: 'Maker', kind: 'chat' }, { slug: 'maker/four', name: 'Four', family: 'Maker', kind: 'chat' },
         { slug: 'bge-small', name: 'bge-small-en-v1.5', family: 'Local', kind: 'embedding' },
     ] }));
+    // The first request of a fresh process minifies each asset (seconds under load): paid here, not in a page's ceiling.
+    await warm(browser, `${h.base}/vibe?models=maker/one`, { token: user.token, width: 390, height: 844 });
 });
 t('the shared sheet: chat models only, Compare caps at three, no sideways page', async () => {
-    const page = await browser.newPage({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
-    await page.context().addCookies([{ name: 'ov_token', value: user.token, url: h.base }]);
+    const page = await b.openPage(browser, await browser.newContext(), { width: 390, height: 844 });
+    await cookie(page, 'ov_token', user.token, h.base);
     // The server-rendered page (not the messenger), as a compare link opens it.
-    await page.goto(h.base + '/vibe?models=maker/one', { waitUntil: 'load' });
-    await page.locator('.vb-model-picker [data-ai-open]').click();
-    await page.locator('.ov-ai-switch').waitFor();
-    const names = await page.locator('.ov-ai-option strong').evaluateAll((els) => els.map((e) => e.firstChild.textContent.trim()));
-    assert.deepEqual(names, ['Auto', 'One', 'Two', 'Three', 'Four'], 'only chat models, Auto first');
-    await page.locator('.ov-ai-switch').click();
-    for (const name of ['One', 'Two', 'Three']) await page.locator('.ov-ai-option', { hasText: name }).first().click();
-    await page.locator('.ov-ai-option', { hasText: 'Four' }).first().click({ force: true });
-    assert.equal(await page.locator('.vb-model-picker [data-ai-label]').innerText(), '3 models');
+    await page.goto(h.base + '/vibe?models=maker/one', { quietMs: 150, minMs: 0 });
+    await click(page, '.vb-model-picker [data-ai-open]');
+    await until(page, `!!document.querySelector('.ov-ai-switch')?.getClientRects().length`, { label: 'the shared sheet' });
+    const NAMES = `[...document.querySelectorAll('.ov-ai-option strong')].map((e) => e.firstChild.textContent.trim())`;
+    assert.deepEqual(await page.evaluate(NAMES), ['Auto', 'One', 'Two', 'Three', 'Four'], 'only chat models, Auto first');
+    await click(page, '.ov-ai-switch');
+    const option = (name) => page.evaluate(`[...document.querySelectorAll('.ov-ai-option')].findIndex((e) => e.textContent.includes(${JSON.stringify(name)}))`);
+    for (const name of ['One', 'Two', 'Three']) await click(page, '.ov-ai-option', { nth: await option(name) });
+    // A press on the refused fourth (it may not take pointer events, so no hit test).
+    await click(page, '.ov-ai-option', { nth: await option('Four'), hitTest: false });
+    await b.eventually(async () => assert.equal(await page.evaluate(`document.querySelector('.vb-model-picker [data-ai-label]').innerText`), '3 models'));
     // Compare lists models only (Auto stays a single choice), so the fourth model is the one refused.
-    assert.deepEqual(await page.locator('.ov-ai-option[aria-disabled=true] strong').evaluateAll((els) => els.map((e) => e.firstChild.textContent.trim())), ['Four'], 'a fourth is refused');
-    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 390);
+    assert.deepEqual(await page.evaluate(`[...document.querySelectorAll('.ov-ai-option[aria-disabled=true] strong')].map((e) => e.firstChild.textContent.trim())`), ['Four'], 'a fourth is refused');
+    assert.equal(await page.evaluate('document.documentElement.scrollWidth'), 390);
     await page.close();
 });
 t('the answer settings have their own menu', async () => {

@@ -49,7 +49,7 @@ async function llmsWith(archivePages) {
         for (const line of [
             `- [Chat logs archive](${SITE}/logs.md):`,
             `- [Search the archive](${SITE}/logs/search) (HTML):`,
-            `- [A person's public messages](${SITE}/logs) (HTML): use the person lookup form on the archive index, or open /logs/u/<name> directly (GET /logs/u?name=<name>);`,
+            `- [A person's public messages](${SITE}/logs) (HTML): type the name in the archive index's search box, or open /logs/u/<name> directly (GET /logs/u?name=<name>);`,
             `- [Public archive sitemap](${SITE}/logs/sitemap.xml):`,
         ]) assert.ok(on.text.includes(line), `archive on: llms.txt emits ${line}`);
         assert.ok(!on.text.includes(`(${SITE}/logs/search.md)`) && !on.text.includes(`(${SITE}/logs/u.md)`), 'no dead .md archive links');
@@ -77,7 +77,7 @@ async function llmsWith(archivePages) {
         const personForm = await follow('/logs');
         assert.equal(personForm.status, 200, '/logs person lookup form answers');
         assert.match(personForm.type, /^text\/html/);
-        assert.ok(personForm.text.includes('action="/logs/u"') && personForm.text.includes('name="name"'), 'archive index carries the person lookup form');
+        assert.ok(personForm.text.includes('action="/logs/search"') && personForm.text.includes('data-ov-searchbox="/logs/suggest"'), 'archive index carries the one box that finds people too');
         const sitemap = await follow('/logs/sitemap.xml');
         assert.equal(sitemap.status, 200, '/logs/sitemap.xml answers');
         assert.match(sitemap.type, /^application\/xml/);

@@ -31,7 +31,7 @@ router.get('/channels/:channelId', guard, async (req, res) => {
         const settings = await db.getChannelModerationSettingsRow(channelId) || ctx.defaultModerationSettings(channelId);
         const moderator_ids = await db.getChannelModeratorIds(channelId);
         // What chat.channel-moderation-result@1 knows; a column it does not name yet stays here.
-        const { automod_off: _here, ...known } = settings;
+        const { automod_off: _here, help_notice_enabled: _help, ...known } = settings;
         res.json({ ok: true, settings: known, moderator_ids });
     } catch (err) {
         console.error('[Moderation] channel read:', err.message);
