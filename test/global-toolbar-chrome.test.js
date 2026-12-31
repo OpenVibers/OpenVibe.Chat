@@ -266,6 +266,12 @@ const pileOrder = (f) => f.pile.map(face => face.state || (face.guest ? 'guest' 
                 }, { timeout: 6000 });
                 await view('(document.querySelector("#oc-feed").scrollTop = 0)');
                 await view('document.fonts.ready.then(() => new Promise(resolve => requestAnimationFrame(() => resolve(true))))');
+                // Measure the feed once it stands still. Shared's address card comes in with ovlc-in (6px up over .28s);
+                // in its last frames the card is a hundredth of a pixel low, and a box under a transform is read in
+                // float32: at y ≈ 1020 the 44px Reply then measures 43.99994 (CI, 2026-12-30). The pulses loop forever.
+                await b.eventually(async () => assert.deepEqual(await view('document.querySelector("#oc-feed").getAnimations({ subtree: true })'
+                    + '.filter(a => a.playState === "running" && a.effect?.getTiming().iterations !== Infinity)'
+                    + '.map(a => a.animationName || a.transitionProperty)'), [], 'the feed has finished coming in'), { timeout: 5000 });
                 const facts = await view(measure);
                 assert.equal(facts.titleLabel.trim(), width < 600 ? 'Global' : 'Global chat', width + 'px responsive title');
                 if (shotDir) {
