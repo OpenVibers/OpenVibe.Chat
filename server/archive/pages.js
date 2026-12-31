@@ -11,6 +11,9 @@
  *   GET /logs/rooms/:server/:room/:day          one UTC day of a public server channel
  *   GET /logs/@:name/:day                       a stream channel's day (empty until Live confirms
  *                                               which streams are public — the archive's CHAT_SCOPED)
+ *   GET /logs/days/<place> (?around=)           the days a place's day pages have public lines around a day, and its first
+ *                                               and latest (JSON, no-store), for the day picker; <place> is global,
+ *                                               rooms/…, @name or relay/… as above
  *   GET /logs/u/:name (?platform=)              a person's archived messages, newest first, paged
  *   GET /logs/u?name=                           form entry point, redirects to /logs/u/:name
  *   GET /logs/m/:ref                            one message with context, the permalink
@@ -42,7 +45,7 @@ const seo = require('openvibe-shared/seo');
 const { renderPage, esc } = require('../web/layout');
 const {
     CSS, SCRIPT, PLATFORM_NAMES, platformName, isoOf, dayTitle, dayChip, whenWords, exactWords, tzQuery, icon,
-    platformMark, personPath, authorHref, authorLabel, placeOf, placeHtml, messageList, platformPick, zoneNote, bars, linkedTexts,
+    platformMark, personPath, authorHref, authorLabel, placeOf, placeHtml, messageList, platformPick, zoneNote, bars, linkedTexts, WHERE, START_CSS, MORE_SCRIPT, DAY_SCRIPT,
 } = require('./look');
 const { createChatArchive, timeBound, LOG_OFF_SETTLE_MIN } = require('./archive');
 const { createBlackouts, MIN, MAX, BAR } = require('./blackouts');
@@ -75,6 +78,12 @@ setTimeout(ask,3000)})()</script>`;
 const { isAdmin } = require('../auth/permissions');
 
 const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
+// What the one box's placeholder walks through ("Search …"): each says it takes words and names alike.
+const SEARCH_EXAMPLES = ['words or a name', 'a line or a name', 'a word or a person'];
+const START_LINES = 40; // the newest lines the start page answers with, and each "Older lines" page after them
+// The day picker lists the asked day's month and the month on each side, day by day (at most 92 days, one index probe each,
+// whatever the place's age); every other month is one row that opens the picker on it.
+const DAYS_WINDOW_MAX = 92;
 const DAY_PAGE_ROWS = 200; // internal cursor-paged /logs day size; the public API caps pages at 100
 const SITEMAP_MAX_URLS = 49999; // XML sitemaps allow at most 50,000 URLs; keep one slot margin
 /** A real calendar day in YYYY-MM-DD form (2026-02-31 is not a day). */
@@ -89,6 +98,11 @@ function shiftDay(day, delta) {
     return d.toISOString().slice(0, 10);
 }
 const todayUtc = () => new Date().toISOString().slice(0, 10);
+/** The first day of the month `delta` months from a day's month. */
+function monthStart(day, delta) {
+    const d = new Date(Date.UTC(Number(day.slice(0, 4)), Number(day.slice(5, 7)) - 1 + delta, 1));
+    return d.toISOString().slice(0, 10);
+}
 /** Inclusive UTC bounds for one day, in the ISO form the archive's ov_ts reads, to the microsecond it keeps. */
 const dayBounds = (day) => ({ after: `${day}T00:00:00.000000Z`, before: `${day}T23:59:59.999999Z` });
 /** One selector of a page's address (?platform=, ?cursor=, ?tz=). Given twice (?platform=youtube&platform=kick) it is its
@@ -191,15 +205,15 @@ function createLogRoutes({ config, terms = null }) {
         || ((req.method === 'GET' || req.method === 'HEAD') && (o.status || 200) === 200 && nobody(req, actor) ? publicCache : 'no-store');
     async function send(req, res, o) {
         const zone = tzOf(req);
-        o.body = `<div class="ov-logs"${zone ? ` data-tz="${esc(zone)}"` : ''}>${o.body}</div>${SCRIPT}`;
+        o.body = `<div class="ov-logs${o.wide ? ' ov-logs-wide' : ''}"${zone ? ` data-tz="${esc(zone)}"` : ''}>${o.body}</div>${SCRIPT}`;
         const actor = o.actor || await viewerOf(req).catch(() => ({ kind: 'anonymous' }));
         // o.lines: the archive lines the page shows. A person on it who said no to AI training makes the page say no
         // (./ai-training.js); the lines all stay and the page stays indexed.
         const train = o.lines ? await aiTraining.pageTrains(o.lines, { subjects: o.subjects }) : undefined;
         const html = renderPage({
             config, title: o.title, fullTitle: o.fullTitle, description: o.description,
-            path: o.path, robots: o.robots, body: o.body, jsonLd: o.jsonLd, actor,
-            inlineStyles: [CSS, ...(o.styles || [])], ...(train === undefined ? {} : { train }),
+            path: o.path, robots: o.robots, body: o.body, jsonLd: o.jsonLd, actor, wide: !!o.wide,
+            inlineStyles: [CSS, ...(o.wide ? [START_CSS] : []), ...(o.styles || [])], ...(train === undefined ? {} : { train }),
         });
         if (train === false) noTraining(res);
         res.status(o.status || 200)
@@ -214,16 +228,36 @@ function createLogRoutes({ config, terms = null }) {
     });
 
     const chip = (href, glyph, label, after = false) => `<a class="ov-logs-chip" href="${esc(href)}">${after ? '' : `${icon(glyph)} `}${esc(label)}${after ? ` ${icon(glyph)}` : ''}</a>`;
-    const dayNav = (base, day, nextCursor, tz = null) => `<nav class="ov-logs-nav" aria-label="Days">`
+    const dayNav = (base, day, nextCursor, tz = null) => `<nav class="ov-logs-nav" aria-label="More">`
         + (nextCursor ? chip(`${base}/${day}?cursor=${encodeURIComponent(nextCursor)}${tz ? `&tz=${encodeURIComponent(tz)}` : ''}`, 'arrow-down', 'More of this day') : '')
-        + chip(`${base}/${shiftDay(day, -1)}${tzQuery(tz)}`, 'arrow-left', dayChip(shiftDay(day, -1)))
-        + chip(`${base}/${shiftDay(day, 1)}${tzQuery(tz)}`, 'arrow-right', dayChip(shiftDay(day, 1)), true)
         + chip(`/logs${tzQuery(tz)}`, 'list', 'All chat logs') + '</nav>';
+    // One control for the day: the day as a button that opens openvibe-shared's picker (OpenVibePicker) on the days with lines,
+    // and an arrow on each side to the nearest day before and after that has lines. The arrows are links, so they work without
+    // script; the button waits disabled until the picker is there.
+    const dayWords = (day) => (day.slice(0, 4) === todayUtc().slice(0, 4) ? dayTitle(day).replace(/, \d{4}$/, '') : dayTitle(day));
+    const step = (base, to, tz, rel, glyph, words) => (to
+        ? `<a class="ov-logs-chip ov-logs-step" href="${esc(`${base}/${to}${tzQuery(tz)}`)}" rel="${rel}" aria-label="${esc(`${words}: ${dayWords(to)}`)}" title="${esc(dayWords(to))}">${icon(glyph)}</a>`
+        : `<span class="ov-logs-chip ov-logs-step" aria-disabled="true" title="${esc(`No ${words.toLowerCase()}`)}">${icon(glyph)}</span>`);
+    const dayPick = (base, day, near, tz) => `<nav class="ov-logs-daypick" aria-label="Days">`
+        + step(base, near.prev, tz, 'prev', 'arrow-left', 'Day before with lines')
+        + `<button type="button" class="ov-logs-chip" disabled data-ov-days="${esc(`/logs/days${base.slice(5)}`)}" data-base="${esc(base)}" data-day="${esc(day)}" data-q="${esc(tzQuery(tz))}" aria-label="${esc(`${dayWords(day)}. Pick another day`)}">${icon('calendar')} <span>${esc(dayWords(day))}</span></button>`
+        + step(base, near.next, tz, 'next', 'arrow-right', 'Day after with lines') + `</nav>${DAY_SCRIPT}`;
+    // The nearest days with lines on each side of a day, through the same rules as the page (archive.days).
+    const nearDays = async (scopeOpts, day) => {
+        const [prev, next] = await Promise.all([
+            archive.days(scopeOpts, { from: day, dir: 'desc', limit: 1 }),
+            archive.days(scopeOpts, { from: shiftDay(day, 1), until: shiftDay(todayUtc(), 1), dir: 'asc', limit: 1 }),
+        ]);
+        return { prev: prev[0] || null, next: next[0] || null };
+    };
 
     async function dayPage(req, res, { base, heading, scopeOpts, jsonLdHeadline, eyebrow = '', named = null }) {
         const day = req.params.day;
         if (!validDay(day)) return notFound(req, res, 'That date');
-        const page = await archive.messages({ ...scopeOpts, ...dayBounds(day), order: 'asc', limit: DAY_PAGE_ROWS, limitMax: DAY_PAGE_ROWS, cursor: one(req.query.cursor) || undefined });
+        const [page, near] = await Promise.all([
+            archive.messages({ ...scopeOpts, ...dayBounds(day), order: 'asc', limit: DAY_PAGE_ROWS, limitMax: DAY_PAGE_ROWS, cursor: one(req.query.cursor) || undefined }),
+            nearDays(scopeOpts, day),
+        ]);
         const comments = page.messages.slice(0, 50).map((m) => ({
             '@type': 'Comment', text: m.text, datePublished: isoOf(m.timestamp),
             url: `${site}/logs/m/${m.ref}`,
@@ -249,66 +283,110 @@ function createLogRoutes({ config, terms = null }) {
                 ...(list.mentions.length ? { mentions: linker.jsonLd(list.mentions) } : {}),
             }],
             body: (eyebrow ? `<p class="ov-logs-eyebrow">${eyebrow}</p>` : '') + `<h1>${esc(called)}</h1>`
-                + `<p class="ov-logs-sub">${esc(dayTitle(day))}, oldest first. ${zoneNote(tz)}</p>`
+                + dayPick(base, day, near, tz)
+                + `<p class="ov-logs-sub">Oldest first. ${zoneNote(tz)}</p>`
                 + list.html
                 + dayNav(base, day, page.nextCursor, tz),
         });
     }
 
+    // The start page: one search box, where as one row of chips, the newest public lines at once (in this answer, the next
+    // ones as the end comes near) and every place with public lines. Everything on it is read through the archive's rules.
+    const whereOf = (v) => (WHERE.some(([w]) => w && w === v) ? v : '');
+    const whereOpts = (v) => (v === 'openvibe' ? { native: true } : v ? { platform: v } : {});
+    const countWords = (p) => (p.today ? `${p.today} today · ${p.week} this week` : `${p.week} this week`);
+    const shortCount = (p) => (p.today ? `${p.today} today` : `${p.week} this week`);
     router.get('/logs', wrap(async (req, res) => {
-        const tz = tzOf(req);
-        const tzField = tz ? `<input type="hidden" name="tz" value="${esc(tz)}">` : '';
-        const days = [];
-        for (let i = 0; i < 14; i++) {
-            const day = shiftDay(todayUtc(), -i);
-            const probe = await archive.messages({ scope: 'global', ...dayBounds(day), limit: 1 });
-            if (probe.messages.length) days.push(day);
-        }
-        const relayDays = Object.fromEntries(Object.entries(await archive.relayDays({ since: shiftDay(todayUtc(), -13) })).filter(([p]) => PLATFORM_NAMES[p]));
-        const busiest = await archive.busiestRooms({ since: shiftDay(todayUtc(), -13), limit: 10 });
-        const busyHtml = busiest.length ? `<h2>${icon('chat')} Busiest rooms</h2><ul class="ov-logs-rooms">${busiest.map((p) => {
-            const href = p.serverSlug
-                ? `/logs/rooms/${encodeURIComponent(p.serverSlug)}/${encodeURIComponent(p.slug)}/${p.day}`
-                : `/logs/rooms/${encodeURIComponent(p.slug)}/${p.day}`;
-            return `<li><a href="${esc(href)}">${esc(p.serverName ? `${p.serverName} · ${p.name}` : p.name)} <span>${p.messages} public message${p.messages === 1 ? '' : 's'}</span></a></li>`;
-        }).join('')}</ul>` : '';
-        const dayList = (base, list) => `<ul class="ov-logs-days">${list.map((d) => `<li><a class="ov-logs-chip" href="${base}/${d}${tzQuery(tz)}">${esc(dayChip(d))}</a></li>`).join('')}</ul>`;
+        const tz = tzOf(req), where = whereOf(String(one(req.query.platform) || '')), cursor = one(req.query.cursor) || undefined;
+        const [page, places] = await Promise.all([
+            archive.messages({ ...whereOpts(where), order: 'desc', limit: START_LINES, cursor }),
+            archive.places(),
+        ]);
+        const at = (w, extra = {}) => { const q = new URLSearchParams({ ...(w ? { platform: w } : {}), ...(tz ? { tz } : {}), ...extra }).toString(); return `/logs${q ? `?${q}` : ''}`; };
+        const linked = prose(page.messages, where || cursor ? 'noindex, follow' : 'index, follow');
+        const chips = WHERE.map(([v, label]) => `<a class="ov-logs-chip" href="${esc(at(v))}"${v === where ? ' aria-current="true"' : ''}>${esc(label)}</a>`).join('');
+        const placeRow = (p) => {
+            const mark = p.kind === 'relay' ? platformMark(p.platform) : icon(p.kind === 'global' ? 'globe' : p.kind === 'channel' ? 'video' : 'hash');
+            // The row shows the lines today; the week is in its tooltip, and the whole count is what a screen reader hears.
+            const label = `${mark} <b>${bars(esc(p.name || platformName(p.platform)))}</b> <span>${esc(countWords(p))}</span><small aria-hidden="true">${esc(shortCount(p))}</small>`;
+            const tip = ` title="${esc(countWords(p))}"`;
+            return `<li>${p.base ? `<a href="${esc(`${p.base}/${p.newest.slice(0, 10)}${tzQuery(tz)}`)}"${tip}>${label}</a>` : `<p${tip}>${label}</p>`}</li>`;
+        };
         return send(req, res, {
-            fullTitle: 'Chat logs archive', path: '/logs', robots: 'index, follow',
+            // Another chip or an older page is the same page further on: it names /logs as its address and stays out of the index.
+            fullTitle: 'Chat logs archive', path: '/logs', robots: where || cursor ? 'noindex, follow' : 'index, follow', wide: true, lines: page.messages,
             description: 'The public OpenVibe.Chat archive: global chat and public rooms, searchable and crawlable. Private messages and removed messages are never here.',
-            body: `<h1>Chat logs</h1>`
-                + `<p class="ov-logs-sub">Every public line from OpenVibe and the chats it relays. Read it, search it, link to any line. Direct messages, private rooms and removed messages are never here, and you can take your own lines out in <a href="/settings">Settings</a>.</p>`
-                + `<form class="ov-logs-form" method="get" action="/logs/search" role="search">${tzField}`
-                + `<label class="f">Words <input type="search" name="q" placeholder="Any word that was said" required></label>`
-                + `<label class="f">Who said it (optional) <input type="text" name="from" placeholder="A name"></label>`
-                + platformPick() + `<button type="submit">Search the logs</button></form>`
-                + `<h2>${icon('user')} Everything one person said</h2>`
-                + `<form class="ov-logs-form" method="get" action="/logs/u">${tzField}`
-                + `<label class="f">Their name <input type="text" name="name" placeholder="A name" required></label>`
-                + `<button type="submit" style="align-self:end">Open</button></form>`
-                + busyHtml
-                + `<h2>${icon('globe')} Global chat</h2>`
-                + (days.length ? dayList('/logs/global', days) : '<p class="ov-logs-sub">No global messages are archived yet.</p>')
-                + Object.entries(relayDays).map(([plat, ds]) => `<h2>${platformMark(plat)} ${esc(PLATFORM_NAMES[plat])}</h2>${dayList(`/logs/relay/${plat}`, ds)}`).join(''),
+            body: `<div class="ov-logs-start"><header class="ov-logs-top"><h1>Chat logs</h1>`
+                + `<p class="ov-logs-sub">Every public line from OpenVibe and the chats it relays, newest first. <a class="ov-logs-quiet" href="/settings">Take out your own lines</a></p>`
+                + `<form class="ov-logs-one" method="get" action="/logs/search${esc(where ? `?platform=${where}` : '')}" role="search">`
+                + (where ? `<input type="hidden" name="platform" value="${esc(where)}">` : '') + (tz ? `<input type="hidden" name="tz" value="${esc(tz)}">` : '')
+                + `<input type="search" name="q" aria-label="Search the logs" placeholder="Search words or a name" data-ov-searchbox="/logs/suggest" data-ov-examples="${esc(SEARCH_EXAMPLES.join('|'))}" required>`
+                + `<button type="submit" class="ov-logs-chip">${icon('search')} Search</button></form>`
+                + `<nav class="ov-logs-where" aria-label="Where" data-ov-scroll="strip">${chips}</nav></header>`
+                + `<section class="ov-logs-now" aria-label="The newest lines">`
+                + (page.messages.length ? messageList(page.messages, { tz, texts: linked.texts }) : '<p class="ov-logs-empty">No public lines here yet.</p>')
+                + (page.nextCursor ? `<nav class="ov-logs-nav">${chip(at(where, { cursor: page.nextCursor }), 'arrow-down', 'Older lines').replace('<a ', '<a data-more rel="next" ')}</nav>` : '')
+                + `</section><aside class="ov-logs-places" aria-labelledby="ov-logs-rooms"><h2 id="ov-logs-rooms">${icon('chat')} Rooms</h2>`
+                + (places.length ? `<ul class="ov-logs-rooms">${places.map(placeRow).join('')}</ul>` : '<p class="ov-logs-sub">No public rooms this week.</p>')
+                + `</aside></div>${MORE_SCRIPT}`,
         });
     }));
 
-    router.get('/logs/global/:day', wrap((req, res) => dayPage(req, res, { base: '/logs/global', heading: 'Global chat', scopeOpts: { scope: 'global' } })));
-    // 12-19 (the owner): public chat from outside platforms, logged where it was sent, banned or hidden senders included
-    router.get('/logs/relay/:platform/:day', wrap((req, res) => {
-        const plat = String(req.params.platform || '').toLowerCase();
-        if (!PLATFORM_NAMES[plat]) return notFound(req, res, 'That platform');
-        return dayPage(req, res, { base: `/logs/relay/${plat}`, heading: `${PLATFORM_NAMES[plat]} chat`, scopeOpts: { scope: 'relay', platform: plat } });
+    // What the one search box offers under itself as you type (openvibe-shared ov-searchbox): a name that has public lines as
+    // "Everything NAME said" (the archive's own person read, so only a name the log shows), and the words as a search.
+    // The answer never says the typed words back: the box shows them itself, and nothing the asker sent comes back as text.
+    router.get('/logs/suggest', wrap(async (req, res) => {
+        const q = String(one(req.query.q) || '').trim().slice(0, 80);
+        res.set('Cache-Control', 'no-store');
+        if (q.length < 2) return res.json({ sections: [] });
+        const who = await archive.person(q);
+        const name = ['account', 'relay'].includes(who.kind) && !String(who.displayName || '').includes(BAR) ? who.displayName : null;
+        const href = name && `${personPath(who.kind === 'account' && who.subjectId ? who.subjectId : q)}${who.kind === 'relay' && who.platform ? `?platform=${encodeURIComponent(who.platform)}` : ''}`;
+        return res.json({ sections: [
+            ...(name ? [{ id: 'people', label: 'People', items: [{ label: `Everything ${name} said`, url: href, icon: 'person' }] }] : []),
+            { id: 'words', label: 'Words', items: [{ label: 'Search the lines for these words', url: `/logs/search?q=${encodeURIComponent(q)}`, icon: 'search' }] },
+        ] });
     }));
-    router.get('/logs/relay/:platform/:channel/:day', wrap((req, res) => {
-        const plat = String(req.params.platform || '').toLowerCase();
-        if (!PLATFORM_NAMES[plat]) return notFound(req, res, 'That platform');
-        const ch = String(req.params.channel || '').slice(0, 120);
-        return dayPage(req, res, { base: `/logs/relay/${plat}/${encodeURIComponent(ch)}`, heading: `${PLATFORM_NAMES[plat]} channel ${ch}`, eyebrow: `${platformMark(plat)} ${esc(PLATFORM_NAMES[plat])}`, named: (m) => m.relayChannel && m.relayChannel.name, scopeOpts: { scope: 'relay', platform: plat, relayChannel: ch } });
-    }));
-    router.get('/logs/rooms/:room/:day', wrap((req, res) => dayPage(req, res, { base: `/logs/rooms/${encodeURIComponent(req.params.room.toLowerCase())}`, heading: `Room ${req.params.room.toLowerCase()}`, scopeOpts: { scope: 'room', roomSlug: req.params.room.toLowerCase(), standalone: true } })));
-    router.get('/logs/rooms/:server/:room/:day', wrap((req, res) => dayPage(req, res, { base: `/logs/rooms/${encodeURIComponent(req.params.server.toLowerCase())}/${encodeURIComponent(req.params.room.toLowerCase())}`, heading: `Room ${req.params.room.toLowerCase()}`, scopeOpts: { scope: 'room', serverSlug: req.params.server.toLowerCase(), channelSlug: req.params.room.toLowerCase() } })));
-    router.get('/logs/@:name/:day', wrap((req, res) => dayPage(req, res, { base: `/logs/@${encodeURIComponent(req.params.name)}`, heading: `Channel @${req.params.name}`, scopeOpts: { scope: 'channel', channel: req.params.name } })));
+
+    // Every place with day pages: its day pages at /logs<path>/:day, and the days it has lines at /logs/days<path> (what the
+    // day picker shows). A place answers null when its address names nothing (an unknown platform).
+    const lower = (req, k) => String(req.params[k] || '').toLowerCase();
+    const relayOf = (req) => (PLATFORM_NAMES[lower(req, 'platform')] ? lower(req, 'platform') : null);
+    const PLACE_PAGES = [
+        ['/global', () => ({ base: '/logs/global', heading: 'Global chat', scopeOpts: { scope: 'global' } })],
+        // 12-19 (the owner): public chat from outside platforms, logged where it was sent, banned or hidden senders included
+        ['/relay/:platform', (req, plat = relayOf(req)) => plat && { base: `/logs/relay/${plat}`, heading: `${PLATFORM_NAMES[plat]} chat`, scopeOpts: { scope: 'relay', platform: plat } }],
+        ['/relay/:platform/:channel', (req, plat = relayOf(req), ch = String(req.params.channel || '').slice(0, 120)) => plat && {
+            base: `/logs/relay/${plat}/${encodeURIComponent(ch)}`, heading: `${PLATFORM_NAMES[plat]} channel ${ch}`, eyebrow: `${platformMark(plat)} ${esc(PLATFORM_NAMES[plat])}`,
+            named: (m) => m.relayChannel && m.relayChannel.name, scopeOpts: { scope: 'relay', platform: plat, relayChannel: ch } }],
+        ['/rooms/:room', (req) => ({ base: `/logs/rooms/${encodeURIComponent(lower(req, 'room'))}`, heading: `Room ${lower(req, 'room')}`, scopeOpts: { scope: 'room', roomSlug: lower(req, 'room'), standalone: true } })],
+        ['/rooms/:server/:room', (req) => ({ base: `/logs/rooms/${encodeURIComponent(lower(req, 'server'))}/${encodeURIComponent(lower(req, 'room'))}`, heading: `Room ${lower(req, 'room')}`, scopeOpts: { scope: 'room', serverSlug: lower(req, 'server'), channelSlug: lower(req, 'room') } })],
+        ['/@:name', (req) => ({ base: `/logs/@${encodeURIComponent(req.params.name)}`, heading: `Channel @${req.params.name}`, scopeOpts: { scope: 'channel', channel: req.params.name } })],
+    ];
+    for (const [path, placeFor] of PLACE_PAGES) {
+        router.get(`/logs${path}/:day`, wrap((req, res) => {
+            const place = placeFor(req);
+            return place ? dayPage(req, res, place) : notFound(req, res, 'That platform');
+        }));
+        // The place's first and latest day with lines, and the days with lines around ?around= (a day; today when it is not
+        // one), newest first: its month and one on each side, `from` to `to`. Never kept, like the pages.
+        router.get(`/logs/days${path}`, wrap(async (req, res) => {
+            res.set('Cache-Control', 'no-store').set('X-Robots-Tag', 'noindex');
+            const place = placeFor(req);
+            if (!place) return res.status(404).json({ error: 'not_found' });
+            const today = todayUtc(), tomorrow = shiftDay(today, 1);
+            const [[first = null], [last = null]] = await Promise.all([
+                archive.days(place.scopeOpts, { from: '2000-01-01', until: tomorrow, dir: 'asc', limit: 1 }),
+                archive.days(place.scopeOpts, { from: tomorrow, dir: 'desc', limit: 1 }),
+            ]);
+            const asked = String(one(req.query.around) || '');
+            let around = validDay(asked) && asked < today ? asked : today;
+            if (first && around < first) around = first;
+            const from = monthStart(around, -1), until = monthStart(around, 2) < tomorrow ? monthStart(around, 2) : tomorrow;
+            const days = first ? (await archive.days(place.scopeOpts, { from, until, dir: 'asc', limit: DAYS_WINDOW_MAX })).reverse() : [];
+            return res.json({ today, first, last, from, to: shiftDay(until, -1), days });
+        }));
+    }
 
     router.get('/logs/u', (req, res) => {
         // Asked for in Markdown (/logs/u.md?name=…, ?format=markdown): the Markdown form of the page it lands on, as the layer
@@ -462,14 +540,18 @@ function createLogRoutes({ config, terms = null }) {
         const q = String(req.query.q || '');
         const scope = ['global', 'room'].includes(req.query.in) ? req.query.in : null;
         const from = String(req.query.from || '').trim() || null;
-        const platform = String(req.query.platform || '').trim() || null;
+        const platform = String(one(req.query.platform) || '').trim() || null;
         const after = String(req.query.after || '').trim() || null;
         const before = String(req.query.before || '').trim() || null;
         // A day that is not a day says so, instead of "no messages match".
         const badDay = timeBound(after, 'after') === undefined || timeBound(before, 'before') === undefined;
         const page = q.trim() && !badDay
-            ? await archive.search({ q, scope, person: from, platform, after, before, order: 'desc', limit: 50, cursor: req.query.cursor || undefined })
+            ? await archive.search({ q, scope, person: from, ...(platform === 'openvibe' ? { native: true } : { platform }), after, before, order: 'desc', limit: 50, cursor: req.query.cursor || undefined })
             : { messages: [], nextCursor: null };
+        // The one box takes names too: a name the log shows is offered as its person's page above what was said.
+        const who = q.trim() && !from && !badDay ? await archive.person(q.trim()) : null;
+        const named = who && ['account', 'relay'].includes(who.kind) && !String(who.displayName || '').includes(BAR)
+            ? `<div class="ov-logs-acts">${chip(`${personPath(who.kind === 'account' && who.subjectId ? who.subjectId : q.trim())}${who.kind === 'relay' && who.platform ? `?platform=${encodeURIComponent(who.platform)}` : ''}`, 'user', `Everything ${who.displayName} said`)}</div>` : '';
         const tz = tzOf(req);
         const tzParam = tz ? { tz } : {};
         const more = page.nextCursor
@@ -486,7 +568,7 @@ function createLogRoutes({ config, terms = null }) {
                 + `<fieldset class="ov-logs-pick wide"><legend>On OpenVibe</legend>${[['', 'All of it'], ['global', 'Global chat'], ['room', 'Rooms']].map(([v, t]) => `<label><input type="radio" name="in" value="${v}"${(scope || '') === v ? ' checked' : ''}>${t}</label>`).join('')}</fieldset>`
                 + `<label class="f">From day <input type="text" inputmode="numeric" name="after" value="${esc(after || '')}" placeholder="2026-12-01"></label>`
                 + `<label class="f">To day <input type="text" inputmode="numeric" name="before" value="${esc(before || '')}" placeholder="2026-12-31"></label>`
-                + `<button type="submit">Search</button></form>`
+                + `<button type="submit">Search</button></form>` + named
                 + (badDay ? '<p class="ov-logs-empty" role="alert">Write each day like 2026-12-01.</p>'
                     : q.trim()
                     ? (page.messages.length ? `<h2>${icon('chat')} What was said</h2>${messageList(page.messages, { q, tz })}<p class="ov-logs-sub" style="margin-top:1rem">${zoneNote(tz)}</p>` : '<p class="ov-logs-empty">No public archived messages match. Removed, private and opted-out messages never appear here.</p>')
