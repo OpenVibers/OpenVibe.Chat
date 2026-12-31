@@ -825,6 +825,12 @@ html[data-ov-motion="off"] .oc-tile, html[data-ov-motion="off"] .oc-call-sheet {
 }
 .oc-send { display: inline-grid; place-items: center; width: 44px; height: 44px; padding: 0; border-radius: 50%; flex: none; }
 .oc-send .oc-i { width: 20px; height: 20px; stroke-width: 2.4; }
+/* Under a finger Send is its whole 44 px from the first letter (Chat #1259: 35 px, the shared box springs the button in
+   from .8 as it turns on, so a quick tap after "ok" met a smaller target): on touch the disc stays and its arrow springs. */
+@media (pointer: coarse) {
+  .oc-dock .ovc-v2 .ovt-send--round:not(:disabled) { animation: none; }
+  html:not([data-ov-motion=off]) .oc-dock .ovc-v2 .ovt-send--round:not(:disabled) svg { animation: ovcSendReady .32s cubic-bezier(.34, 1.56, .64, 1); }
+}
 /* The conversation takes the screen's height (header, notes and composer around it), not a fixed box. */
 .oc-room-feed { max-height: none; height: max(320px, calc(100svh - 300px)); }
 @media (max-width: 560px) {
