@@ -6,8 +6,8 @@
  * site origins (live, blog, my; www.live rides the credentialed list) and stay refused for any other origin.
  *
  * Unread is exact per reader (Chat#984, migration 0109): a message is read for a reader when an
- * acknowledgement named it, or when an acknowledgement of the newest message, an explicit read (or the
- * previous release's mark-read, during a rollout or after a rollback) saw it. Never by a second-precision
+ * acknowledgement named it, or when an explicit read (or the previous release's mark-read,
+ * during a rollout or after a rollback) saw it. Never by a second-precision
  * timestamp, a cursor, another reader's receipt or the reader's own send. The cases below pin timestamps and ids in SQL where the order matters, so nothing
  * depends on where a request lands inside a real second.
  *
@@ -177,7 +177,7 @@ t('acks are exact per reader: gaps, other readers, repeats, reverse order, paral
     assert.ok(q > 0);
 });
 
-t('reading the newest page of a long conversation reads all of it, on Chat\'s page and in the dock', async () => {
+t('reading the newest page of a long conversation reads only that page, on Chat\'s page and in the dock', async () => {
     await cast();
     const bulk = async (conv, n) => { for (let i = 0; i < n; i++) await h.db.run('INSERT INTO dm_messages (conversation_id, sender_id, message, sender_subject_id) VALUES (?, ?, ?, ?)', [conv, carol.id, `bulk ${i}`, carol.subject_id]); };
     // Chat's page renders the newest 50 and acknowledges them.
@@ -186,17 +186,24 @@ t('reading the newest page of a long conversation reads all of it, on Chat\'s pa
     assert.strictEqual(await unreadIn(alice, conv), 51);
     const page = await h.http('GET', `/messages/${conv}`, { headers: { cookie: `ov_token=${alice.token}` } });
     assert.strictEqual(page.status, 200);
-    assert.strictEqual(await unreadIn(alice, conv), 0, 'the oldest message above the page is read too: the reader is at the bottom');
+    assert.strictEqual(await unreadIn(alice, conv), 1, 'the oldest message above the page stays unread');
 
-    // Shared's dock: the newest 50, then their ids. It has no older page, so a count left above them never cleared.
+    // The paging Dock: each shown page names its own ids, and older unread rows keep the notice until shown.
     const dock = await conversation(carol, [bob]);
     await bulk(dock, 60);
     const got = await dmApi('GET', `/conversations/${dock}/messages?limit=50`, bob);
     const r = await ack(bob, dock, { message_ids: got.body.messages.map((m) => Number(m.id)) });
     assert.strictEqual(r.status, 200);
-    assert.strictEqual(await unreadIn(bob, dock), 0, 'the dock\'s read of the newest 50 leaves nothing unread');
-    assert.strictEqual((await xread(bob, 'https://openvibe.blog')).body.unread, 0, 'and the badge on every site says so');
-    assert.strictEqual(noticesCleared(bob, dock), 1, 'and the Network notice goes');
+    assert.strictEqual(await unreadIn(bob, dock), 10, 'the newest 50 leaves ten older messages unread');
+    assert.strictEqual((await xread(bob, 'https://openvibe.blog')).body.unread, 10, 'the badge still says ten');
+    assert.strictEqual(noticesCleared(bob, dock), 0, 'the notice stays until the older page is read');
+    const first = Math.min(...got.body.messages.map(m => Number(m.id)));
+    const older = await dmApi('GET', `/conversations/${dock}/messages?limit=50&before=${first}`, bob);
+    assert.strictEqual(older.body.messages.length, 10);
+    await ack(bob, dock, { message_ids: older.body.messages.map(m => Number(m.id)) });
+    assert.strictEqual(await unreadIn(bob, dock), 0, 'the older page has now been named');
+    assert.strictEqual((await xread(bob, 'https://openvibe.blog')).body.unread, 0, 'and the badge says so');
+    assert.strictEqual(noticesCleared(bob, dock), 1, 'and the notice goes');
 
     // Still exact: an ack that does not reach the newest message reads only what it names.
     const [n1, n2] = [await send(carol, dock, 'newer one'), await send(carol, dock, 'newer two')];
@@ -230,20 +237,20 @@ t('reading the newest page never reads a message it did not show: one that commi
     await ack(bob, short, { message_ids: [late] });
     assert.strictEqual(await unreadIn(bob, short), 0, 'until it is shown');
 
-    // A long run: what is older than the newest page is read, the late message inside it is not.
+    // A long run: the older rows and the late message remain unread until named.
     const long = await conversation(carol, [bob, alice]);
     for (let i = 0; i < 60; i++) await h.db.run('INSERT INTO dm_messages (conversation_id, sender_id, message, sender_subject_id) VALUES (?, ?, ?, ?)', [long, carol.id, `long ${i}`, carol.subject_id]);
     await lateCommit(long);
-    assert.strictEqual(await unreadIn(bob, long), 1, 'only the late message is unread');
+    assert.strictEqual(await unreadIn(bob, long), 12, 'the older rows and late message are unread');
     assert.strictEqual(await unreadIn(alice, long), 62, 'and nothing is read for another reader');
 
-    // Shown messages deleted before the ack (or its retry) still hold their places: nothing above the page is left.
+    // Shown messages deleted before the ack cannot affect the older unread rows.
     const gone = await conversation(carol, [alice]);
     for (let i = 0; i < 60; i++) await h.db.run('INSERT INTO dm_messages (conversation_id, sender_id, message, sender_subject_id) VALUES (?, ?, ?, ?)', [gone, carol.id, `gone ${i}`, carol.subject_id]);
     const page = (await dmApi('GET', `/conversations/${gone}/messages?limit=50`, alice)).body.messages.map((m) => Number(m.id)).sort((a, b) => b - a);
     for (const id of [page[0], page[20]]) assert.strictEqual((await dmApi('DELETE', `/conversations/${gone}/messages/${id}`, carol)).status, 200);
     await ack(alice, gone, { message_ids: page });
-    assert.strictEqual(await unreadIn(alice, gone), 0, 'the deleted newest and a deleted middle message move nothing above the page into it');
+    assert.strictEqual(await unreadIn(alice, gone), 10, 'the older unread rows stay unread when shown rows are deleted');
 });
 
 t('sending reads nothing: a message committing late with a lower id stays unread, nothing read comes back', async () => {
