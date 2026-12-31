@@ -478,7 +478,10 @@ async function afterPost(room, message, user, deps = {}) {
     inFlight.add(room.id);
     try {
         broadcast({ type: 'room_ai_typing', room: room.slug, name: member.name });
-        const history = await rooms.history(room, { limit: TRANSCRIPT });
+        // An answer others read (deps.shared) reads none of the chat's history: that chat is the asker's own, where they
+        // carry on in private (their lines, their pictures, Vibe's answers there that read their notes). The question
+        // carries what is shared, the conversation's last messages and Vibe's answers in it (server/chat/dm-vibe.js).
+        const history = deps.shared ? [] : await rooms.history(room, { limit: TRANSCRIPT });
         const context = await contextFor(member);
         // What OpenVibe AI said when it last refused this turn (ai/client.js refusalOf): Vibe's receipt when no answer comes.
         let refusal = null;

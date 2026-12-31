@@ -85,6 +85,25 @@ t('the asker\'s Vibe memory never goes into an answer everyone in the conversati
     await memory.clear(a);
 });
 
+t('what the asker says to Vibe in private in "Vibe in your chat with …" never goes into the shared answer', async () => {
+    // The chat is the asker's own: they carry on there (a line, a picture), and Vibe's private answer there read their
+    // notes. The next @vibe in the conversation is read by everyone in it, so none of that is in its prompt.
+    const room = await h.db.get('SELECT * FROM rooms WHERE owner_id = ? AND assistant_source = ?', [ann.id, `dm:${conv}`]);
+    const a = h.live.users.get(ann.id);
+    const rooms = require('../server/rooms/rooms');
+    await rooms.post(room, a, 'just between us: Bob gets a red bike on Saturday https://example.org/bike-receipt.png', { ai: false });
+    await rooms.postAsAi(room, { id: (await h.db.get('SELECT id FROM room_ai_members WHERE room_id = ?', [room.id])).id, name: 'Vibe' }, 'Your note says Bob must not hear of the red bike.');
+    const count = async () => (await rows()).filter((m) => m.ai_name).length;
+    asked.length = 0;
+    const had = await count();
+    assert.strictEqual((await send(ann, '@vibe any plans for Saturday?')).status, 200);
+    assert.ok(await until(async () => (await count()) > had), 'Vibe answered');
+    const sent = asked.join('\n');
+    assert.ok(sent.includes('any plans for Saturday?'), 'the question went to AI');
+    assert.ok(sent.includes('what should we do this weekend?'), 'the conversation itself (and Vibe\'s answers in it) still goes with the question');
+    assert.ok(!sent.includes('red bike') && !sent.includes('bike-receipt'), 'the private lines, the private answer and the picture stay in the asker\'s chat');
+});
+
 t('the allowance spent: one line says so', async () => {
     const was = config.ai.vibeRepliesPerDay;
     config.ai.vibeRepliesPerDay = 0;
