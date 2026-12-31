@@ -368,6 +368,8 @@ ${VIEWS_SCRIPT}
 ${SCROLL_SCRIPT}
 ${o.embedded ? `<script src="${asset('embed-app.js')}"></script>` : `<script src="${ovServe.url('navbar.js')}" defer></script>`}
 ${String(o.body || '').includes('data-ov-machines') ? '<script src="/shared/machines.js" defer></script>' : ''}
+${String(o.body || '').includes('data-ov-searchbox') ? `<script src="${ovServe.url('ov-searchbox.js')}" defer></script>` : ''}
+${String(o.body || '').includes('data-ov-days') ? `<script src="${ovServe.url('ov-picker.js')}" defer></script>` : ''}
 <script src="${ovServe.url('footer.js')}" defer></script>
 ${o.script && chatAiMark ? `<script src="${ovServe.url('chat-ai-mark-client.js')}" defer></script>` : ''}
 ${o.page?.roomCards ? `<script src="${asset('global-room-feed.js')}" defer></script>` : ''}
