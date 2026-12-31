@@ -6,9 +6,11 @@
  * (still made, read only by the owner) or 'off' (deleted, none made). Only a proven claim chooses: a code still waiting
  * chooses nothing. A lookup that fails throws, so a caller never takes it for public. Coming back from off stamps notes_since
  * (migration 0118): the AI reads only lines after it, and a write it began before then is deleted (server/ai/chat-ai.js).
+ * Going off also takes the name's words out of the Global and channel summaries (forgetShared).
  */
 const db = require('../db/database');
-const { platformOf, nameKeyOf, relaySender } = require('../archive/claims');
+const { platformOf, nameKeyOf, relaySender, senderSql } = require('../archive/claims');
+const forgetWords = require('./forget-words');
 
 const CHOICES = ['public', 'private', 'off'];
 
@@ -46,6 +48,42 @@ async function forget(platform, name) {
     }
 }
 
+const SHARED_LOOKBACK_MS = 14 * 24 * 60 * 60 * 1000;   // the Global window and the channel discovery read no further back
+const SCRUB_BATCH = 500;
+
+// What the Global and channel summaries already keep of this name's lines: its words in their overview, memory and
+// timeline, taken out the way a line removed from the log is (server/ai/forget-words.js scrub), others' words left. The
+// lines looked for: its relayed chat lines of the last 14 days, those inside a channel summary's own window (a quiet
+// channel's window starts earlier), and every older line a timeline event still cites. Lines are not stamped: back from
+// off, notes_since keeps the old ones out. Runs in setVisibility's transaction after the claim's row lock, the order the
+// AI write takes them in (claims, then the summary's lock), so a write that began before waits or is scrubbed after.
+async function forgetShared(pf, key) {
+    const s = senderSql('cm');
+    const mine = `cm.user_id IS NULL AND ((${s.platform} = ? AND ${s.key} = ?) OR ${s.unsure})`;
+    const cols = 'cm.id, cm.message, cm.timestamp, cm.channel_user_id, cm.is_global, cm.source_platform, cm.username';
+    const since = new Date(Date.now() - SHARED_LOOKBACK_MS).toISOString().slice(0, 19).replace('T', ' ');
+    const rows = await db.all(`SELECT ${cols} FROM chat_messages cm WHERE cm.timestamp >= ? AND ${mine}
+        UNION SELECT ${cols} FROM chat_ai_summaries w JOIN chat_messages cm ON cm.channel_user_id = w.subject_id AND cm.is_global = 0
+            AND cm.timestamp >= w.window_start AND cm.timestamp < ?
+            WHERE w.scope = 'channel' AND w.window_start < ? AND ${mine}
+        UNION SELECT ${cols} FROM chat_timeline_events e JOIN chat_messages cm ON cm.id = e.message_id
+            WHERE e.scope IN ('global', 'channel') AND ${mine}`, [since, pf, key, since, since, pf, key, pf, key]);
+    const targets = new Map();
+    const add = (k, line) => { if (!targets.has(k)) targets.set(k, []); targets.get(k).push(line); };
+    for (const r of rows) {
+        const who = relaySender(r.source_platform, r.username);
+        if (who.platform !== pf || nameKeyOf(who.name) !== key) continue;
+        const line = { id: Number(r.id), text: r.message, ts: r.timestamp };
+        add('global:0', line);
+        if (!Number(r.is_global) && r.channel_user_id != null) add(`channel:${Number(r.channel_user_id)}`, line);
+    }
+    // One order for every caller (forget-words lines() sorts the same keys), so two at once never wait on each other.
+    for (const k of [...targets.keys()].sort()) {
+        const [scope, sid] = k.split(':'), list = targets.get(k);
+        for (let i = 0; i < list.length; i += SCRUB_BATCH) await forgetWords.scrub(db, scope, Number(sid), list.slice(i, i + SCRUB_BATCH));
+    }
+}
+
 /** The owner's choice: true when saved, false when this owner does not hold the proven name (checked in the write). */
 async function setVisibility(owner, platform, name, choice) {
     if (!CHOICES.includes(choice)) throw new Error('notes must be public, private or off');
@@ -59,7 +97,7 @@ async function setVisibility(owner, platform, name, choice) {
             WHERE platform = ? AND name_key = ? AND subject_id = ? AND verified_at IS NOT NULL
             RETURNING id`, [choice, choice, pf, key, String(owner)]);
         if (!saved) return false;
-        if (choice === 'off') await forget(pf, key);
+        if (choice === 'off') { await forget(pf, key); await forgetShared(pf, key); }
         return true;
     });
 }
@@ -72,7 +110,8 @@ const lineTime = (r) => String((r && (r.timestamp || r.created_at)) || '').repla
  * except the lines of a proven name whose notes are off and, back from off, its lines up to notes_since (also those said while
  * it was off), as the name's own notes read only after it. A line in that same second stays out. Lines from a signed-in person
  * are not relayed and pass. A lookup that fails throws. lock takes the claims FOR SHARE, so a choice saved meanwhile waits for
- * the caller's transaction to end.
+ * the caller's transaction to end: every proven claim of these names, also a public one never off (a filter on notes would
+ * read an Off saved meanwhile as still public and lock nothing, and the write would land after setVisibility's scrub).
  */
 async function sharedRows(rows, { lock = false } = {}) {
     const list = Array.isArray(rows) ? rows : [];
@@ -89,7 +128,7 @@ async function sharedRows(rows, { lock = false } = {}) {
     for (let i = 0; i < pairs.length; i += CLAIM_BATCH) {
         const part = pairs.slice(i, i + CLAIM_BATCH);
         const found = await db.all(`SELECT platform, name_key, notes, notes_since FROM relay_name_claims
-            WHERE verified_at IS NOT NULL AND (notes = 'off' OR notes_since IS NOT NULL)
+            WHERE verified_at IS NOT NULL${lock ? '' : " AND (notes = 'off' OR notes_since IS NOT NULL)"}
               AND (platform, name_key) IN (${part.map(() => '(?, ?)').join(', ')})${lock ? ' FOR SHARE' : ''}`, part.flat());
         for (const c of found) {
             const k = `${c.platform} ${c.name_key}`, was = rule.get(k) || { off: false, since: '' };
@@ -102,4 +141,4 @@ async function sharedRows(rows, { lock = false } = {}) {
     });
 }
 
-module.exports = { CHOICES, visibility, stateOf, shownTo, setVisibility, forget, sharedRows };
+module.exports = { CHOICES, visibility, stateOf, shownTo, setVisibility, forget, forgetShared, sharedRows };

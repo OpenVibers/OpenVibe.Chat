@@ -1720,6 +1720,17 @@ async function getChannelMessagesForAi({ channelUserId, limit = 120 } = {}) {
     return await getChatMessagesForAi({ channelUserId, limit, order: 'desc' });
 }
 
+// A relayed line the shared summaries may not read (server/ai/relay-notes.js sharedRows): a proven name whose notes are off,
+// or a line it said up to its return from off. The channel discovery does not count it, or a channel where only such names
+// talk would rank first on every pass (newest-count first, one a pass) for nothing the AI may read, and no other channel
+// would be summarised. A count, not a gate: sharedRows still decides what is read.
+const _OFF_NAME_LINE = (() => {
+    const s = require('../archive/claims').senderSql('cm');
+    return `cm.user_id IS NULL AND EXISTS (SELECT 1 FROM relay_name_claims nc
+        WHERE nc.verified_at IS NOT NULL AND nc.platform = ${s.platform} AND nc.name_key = ${s.key}
+          AND (nc.notes = 'off' OR regexp_replace(replace(cm.timestamp, 'T', ' '), 'Z$', '') <= nc.notes_since))`;
+})();
+
 // Live channels with enough new chat (or a stale summary) to refresh. The old full-window
 // aggregate counted old rows just to discard them. Enumerate occupied channel ids with an
 // index seek to the next distinct id (including channels with no current ctx projection),
@@ -1729,7 +1740,7 @@ function channelInsightQuery({ threshold = 30, staleCutoffIso, sinceTs, limit = 
     // admission check and to the exact count/watermark. No older message can be the maximum
     // once there is any eligible id greater than the cursor.
     const fresh = since => `cm.channel_user_id = c.channel_id AND cm.id > c.last_id AND cm.is_global = 0
-          AND ${_CHAT_AI_WHERE} AND cm.timestamp >= ${since}`;
+          AND ${_CHAT_AI_WHERE} AND cm.timestamp >= ${since} AND NOT (${_OFF_NAME_LINE})`;
     return { sql: `
         WITH RECURSIVE settings AS (SELECT ?::text AS since_ts, ?::numeric AS threshold, ?::text AS stale_cutoff),
         channel_ids(channel_id) AS (
