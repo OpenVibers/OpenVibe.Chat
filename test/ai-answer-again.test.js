@@ -4,7 +4,7 @@
  * afterPost, answerAgain): the call that finds an answer running marks the room, and when that answer ends the newest
  * message written after the history it read gets an answer of its own. The first answer is held open by the fake AI
  * below, so the second message really comes while it is written. Two calls at once still make one answer; the same
- * message again, or one deleted while it waited, gets none.
+ * message again, or one deleted (or edited to name no member) while it waited, gets none.
  */
 const assert = require('assert');
 const { ids } = require('openvibe-contracts');
@@ -135,6 +135,28 @@ t('a room: of two waiting messages only the newest is taken back; the older one 
     assert.ok(!asked(start + 1).includes('or noodles?'), 'not to the one taken back');
     await sleep(200);
     assert.strictEqual(turns.length, start + 2, 'one more answer, not one per waiting message');
+});
+
+t('a room: a waiting message edited so it names no member is passed over; the older one that still asks is answered', async () => {
+    require('../server/rooms/rooms')._reset();   // the per-person 6-in-10-s room limit: the cases above posted that many
+    gate.hold = true;
+    const start = turns.length;
+    const had = (await aiMessages('kitchen-two')).length;
+    assert.strictEqual((await api('POST', '/kitchen-two/messages', ann, { message: '@pantry beans?' })).status, 201);
+    await until(() => turns.length === start + 1, 'the first answer starts');
+    assert.strictEqual((await api('POST', '/kitchen-two/messages', ann, { message: '@pantry black or red?' })).status, 201);
+    const edited = await api('POST', '/kitchen-two/messages', bob, { message: '@pantry or lentils?' });
+    assert.strictEqual(edited.status, 201, edited.text);
+    await sleep(100);
+    const id = edited.body.id || edited.body.message.id;
+    const patch = await api('PATCH', `/kitchen-two/messages/${id}`, bob, { message: 'never mind, lentils it is' });
+    assert.strictEqual(patch.status, 200, patch.text);
+    assert.strictEqual(patch.body.message.message, 'never mind, lentils it is', 'bob edits the mention away; the message stands');
+    gate.release();
+    await until(async () => (await aiMessages('kitchen-two')).length === had + 2, 'the older waiting message is answered');
+    assert.ok(asked(start + 1).includes('black or red?'), 'the answer is to the older message, which still asks');
+    await sleep(200);
+    assert.strictEqual(turns.length, start + 2, 'one more answer, none for the edited message');
 });
 
 t('an agent room: a link viewer with no role there, who wrote while the answer was written, gets an answer too', async () => {

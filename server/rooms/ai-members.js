@@ -430,6 +430,11 @@ async function answerWithTools({ room, member, context, transcript, askedBy, tex
     return null;
 }
 
+/** The member a message is for: in a Vibe chat its enabled member, elsewhere the first enabled one the text names. */
+function answererOf(room, members, message) {
+    return Number(room.assistant) === 1 ? members.find((m) => Number(m.enabled)) || null : mentioned(members, message.message);
+}
+
 /**
  * After a person's message is stored and broadcast (rooms.post). Never throws: an AI member that cannot answer
  * stays quiet or says why. `deps` lets tests inject the poster and the broadcast. `deps.shared`: the answer goes to
@@ -441,7 +446,7 @@ async function afterPost(room, message, user, deps = {}) {
     const members = await list(room);
     if (!members.length) return null;
     const vibe = Number(room.assistant) === 1;
-    const member = vibe ? members.find((m) => Number(m.enabled)) || null : mentioned(members, message.message);
+    const member = answererOf(room, members, message);
     if (!member) return null;
     const rooms = deps.rooms || require('./rooms');
     const broadcast = deps.broadcast || ((frame) => require('../chat/chat-server').broadcastToRoom(room.id, frame));
@@ -648,16 +653,20 @@ async function afterPost(room, message, user, deps = {}) {
 /**
  * People wrote while the room's answer was written, after the history it read (`waited`, newest first): the newest of
  * those messages still standing is answered once more, with the room, the message and the person's right to post there
- * read again (archived, deleted, a ban or a role taken back in the meantime: that one is passed over for the next older
- * one). Only one is answered; its history holds the others. afterPost reads the members, the switch and the limits again.
+ * read again (archived, deleted, edited to name no member, a ban or a role taken back in the meantime: that one is
+ * passed over for the next older one). Only one is answered; its history holds the others. afterPost reads the members, the switch and the limits again.
  */
 async function answerAgain(roomId, waited) {
     const rooms = require('./rooms');
     const room = await rooms.byId(roomId);
     if (!room) return null;
+    const members = await list(room);
     for (const { message, user, deps } of waited) {
         const now = await rooms.messageById(message.id);
         if (!now || Number(now.is_deleted) || Number(now.room_id) !== Number(roomId)) continue;
+        // Edited while it waited so that it names no enabled member any more (routes.js PATCH): afterPost would answer
+        // nothing, so it is passed over like a deleted one and the next older message that still asks is answered.
+        if (!answererOf(room, members, now)) continue;
         if (rooms.siteBanned(user)) continue;
         const a = await rooms.access(room, user);
         // A viewer through the agent room's link (agent-room-view.js) has no role in the private room it is stored as, and
