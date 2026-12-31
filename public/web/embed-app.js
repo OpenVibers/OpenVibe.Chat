@@ -172,6 +172,9 @@
   var latest = '';
   // The host that understands ov-chat-navigate says so on hello. An older host gets the normal link.
   var hostNavigates = false;
+  // New hosts offer their own Shared menu. Keep the earlier sidebar protocol
+  // for hosts with no such menu; an old offer cannot hide the local fallback.
+  var hostMenu = false, menuWatch = [];
   var sidebarToggle = null;
   var hostSidebar = { active: false, open: false };
   var hostSidebarWatch = [];
@@ -181,6 +184,17 @@
     }
   }
   window.OVChatEmbedFrame = {
+    /** Ask the host for its normal site menu, only while it offers one. */
+    menu: function () {
+      if (!hostMenu) return false;
+      allowed.forEach(function (o) { try { window.parent.postMessage({ type: 'ov-chat-menu' }, o); } catch (err) { /* host left */ } });
+      return true;
+    },
+    onMenuHost: function (fn) {
+      if (typeof fn !== 'function') return;
+      menuWatch.push(fn);
+      fn(hostMenu);
+    },
     /** Tell the host's navbar whether this page has the Global sidebar and whether it is open (or hide the slot). */
     sidebar: function (state) {
       var available = !!(state && state.available);
@@ -203,6 +217,12 @@
     // Only the embedding parent can say it navigates; another window on a listed site cannot turn interception on.
     if (e.data.type === 'ov-chat-capabilities') { if (e.source === window.parent) hostNavigates = e.data.navigate === true; return; }
     if (e.data.type === 'ov-chat-retry') { if (e.source === window.parent) again(true); return; }
+    if (e.data.type === 'ov-chat-menu-host') {
+      if (e.source !== window.parent) return;
+      hostMenu = e.data.menu === true;
+      menuWatch.forEach(function (fn) { try { fn(hostMenu); } catch (err) { /* Chat's page */ } });
+      return;
+    }
     if (e.data.type === 'ov-chat-sidebar-host') {
       if (e.source !== window.parent) return;
       hostSidebar = { active: e.data.active === true, open: e.data.open === true };
