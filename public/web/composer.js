@@ -20,6 +20,33 @@
       });
     }
     Array.prototype.forEach.call(document.querySelectorAll('form[data-ovc-compose]'), upgrade);
+    Array.prototype.forEach.call(document.querySelectorAll('form[data-ovc-compose]'), enterSends);
+  }
+  // Enter sends in every Chat box (Global, rooms, conversations, a stream's chat: Chat #1259 found the stream's did
+  // not), and Shift+Enter makes a new line; a touch keyboard's Enter sends too. The person's send key is the shared
+  // composer's (composer.prefs send_key): with mod-enter it keeps Enter for a new line and sends Ctrl/Cmd+Enter itself.
+  // It and the page's own lists (the slash list, Chat's command list) take Enter at the box or the form's capture and
+  // stop it there, so this one, listening last on the form, never hears it. Letters still being made (an input method,
+  // isComposing, 229), a list still open on the box and a key the page already took never send.
+  function enterSends(form) {
+    if (!form || form.__ocEnterSends) return;
+    form.__ocEnterSends = true;
+    form.addEventListener('keydown', function (e) {
+      var t = e.target;
+      if (e.key !== 'Enter' || e.shiftKey || e.altKey || e.isComposing || e.keyCode === 229 || e.defaultPrevented) return;
+      if (!t || t.tagName !== 'TEXTAREA' || t.form !== form) return;
+      if (t.getAttribute('aria-expanded') === 'true') return;
+      e.preventDefault();
+      // Enter is Send, so it waits while Send is closed: a conversation closes it while its last line is on its way
+      // (two quick Enters stored the line twice), the shared box while the box is empty or a file uploads. requestSubmit()
+      // alone does not ask the button.
+      var send = form.querySelector('[data-ovt-send]') || form.querySelector('.oc-send') || form.querySelector('button[type="submit"]');
+      if (send && send.disabled) return;
+      if (form.requestSubmit) { form.requestSubmit(); return; }
+      // Without requestSubmit (Safari before 16) the page still decides by its submit handlers: form.submit() alone skips
+      // them, and a stream's chat, which sends over its socket, has no page to post to.
+      if (form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))) form.submit();
+    });
   }
   function upgrade(form) {
     if (!form || form.__ovcComposer || !window.OpenVibeComposer || !window.OpenVibeComposer.mount) return;
@@ -53,5 +80,5 @@
     c.form.__ovcComposer = c;
     if (form.parentNode) form.parentNode.replaceChild(c.form, form);
   }
-  window.OVChatComposer = { scan: scan, upgrade: upgrade };
+  window.OVChatComposer = { scan: scan, upgrade: upgrade, enterSends: enterSends };
 })();
