@@ -550,7 +550,8 @@ async function postSteps(room, user, text, { now = Date.now(), ai = true, timezo
         }
         // A message naming one of the room's AI members (@handle) gets its answer after this one is out. `ai: false` posts
         // without one (a Vibe chat's Research, Agent or Code request: the answer comes from the task instead).
-        if (ai) setImmediate(() => { require('./ai-members').afterPost(room, row, user, { timezone }).catch(() => {}); });
+        // `later`: nobody waits for this answer, so one sent while another is written comes when that one ends.
+        if (ai) setImmediate(() => { require('./ai-members').afterPost(room, row, user, { timezone, later: true, agentView }).catch(() => {}); });
         return row;
     }
 }
