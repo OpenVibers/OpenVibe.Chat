@@ -183,6 +183,12 @@ before changing behaviour.** Browser JavaScript does not change; nginx routes th
     the global, channel and room summaries that quote it, their timeline events and the room's memory entries, in the same
     transaction; the job never reads it again, also after it is put back, nor a relayed line's chat copy that lands later
     (`server/ai/forget-words.js`). Lines taken out before this release are forgotten once at boot.
+    Somebody's hard moment is not content: a line in which a person writes that they are not safe, want to hurt or kill
+    themselves, or are hurt goes into no AI note (Global, room, channel, profile, day notes, timeline, topics), nor do the
+    same person's lines around it and the answers that repeat the matter; an answer from the model that speaks of it all the
+    same is not saved (`server/ai/hard-moments.js`, a plain phrase list in several languages, word pairs for ordinary game
+    words). The lines stay in the chat and the log; moderation is untouched. Notes written before:
+    `node scripts/forget-hard-moments.js --since 2026-12-01` counts them (ids and scopes, no text), `--apply` takes them out.
 
 ## How it fits the network
 
