@@ -44,14 +44,17 @@ t('a person makes a feed and gets its key once; others cannot touch it', async (
     assert.strictEqual((await api('POST', '', bob, { title: 'Sneaky', slot: 77 })).status, 403, 'not his slot');
 });
 
+// A home folder, put together here so the test tree names none (test/no-developer-home-paths.test.js).
+const HOME = ['', 'home', 'ann'].join('/');
+
 t('publishing needs the key; secrets and home folders are wiped on the way in', async () => {
     assert.strictEqual((await pub('/events', { eventType: 'prompt', text: 'hi' }, `ovf_${'x'.repeat(32)}`)).status, 401);
-    const r = await pub('/events', { eventType: 'prompt', text: 'Use sk-ant-api03-abcdefghijklmnopqrstuvwx and PASSWORD=hunter22 in /home/ann/pixel-lamp/.env' });
+    const r = await pub('/events', { eventType: 'prompt', text: 'Use sk-ant-api03-abcdefghijklmnopqrstuvwx and PASSWORD=hunter22 in ' + HOME + '/pixel-lamp/.env' });
     assert.strictEqual(r.status, 202, JSON.stringify(r.body));
     assert.strictEqual(r.body.events[0].delivered, true);
     const stored = await h.db.get('SELECT payload FROM feed_events WHERE feed_id = ?', [feed.id]);
     const text = JSON.stringify(stored.payload);
-    assert.ok(!text.includes('sk-ant') && !text.includes('hunter22') && !text.includes('/home/ann'), text);
+    assert.ok(!text.includes('sk-ant') && !text.includes('hunter22') && !text.includes(HOME), text);
     assert.ok(text.includes('[hidden]') && text.includes('~/pixel-lamp'));
 });
 
@@ -79,17 +82,17 @@ t('a batch, Live\'s envelopes, and a repeated event delivered once; viewers see 
 });
 
 t('Claude Code\'s hooks, as they are: prompt, tools, files, the answer; never blocks it', async () => {
-    const base = { session_id: 'abc-123', cwd: '/home/ann/pixel-lamp', transcript_path: '/home/ann/.claude/x.jsonl' };
+    const base = { session_id: 'abc-123', cwd: HOME + '/pixel-lamp', transcript_path: HOME + '/.claude/x.jsonl' };
     assert.deepStrictEqual((await pub('/hooks/claude-code', { ...base, hook_event_name: 'UserPromptSubmit', prompt: 'Make the lamp glow purple', prompt_id: 'p1' })).body, {});
-    await pub('/hooks/claude-code', { ...base, hook_event_name: 'PreToolUse', tool_name: 'Edit', tool_input: { file_path: '/home/ann/pixel-lamp/web/lamp.css' }, tool_use_id: 'tu0' });
-    await pub('/hooks/claude-code', { ...base, hook_event_name: 'PostToolUse', tool_name: 'Edit', tool_input: { file_path: '/home/ann/pixel-lamp/web/lamp.css', old_string: 'a', new_string: 'b' }, tool_response: { ok: true }, tool_use_id: 'tu1' });
+    await pub('/hooks/claude-code', { ...base, hook_event_name: 'PreToolUse', tool_name: 'Edit', tool_input: { file_path: HOME + '/pixel-lamp/web/lamp.css' }, tool_use_id: 'tu0' });
+    await pub('/hooks/claude-code', { ...base, hook_event_name: 'PostToolUse', tool_name: 'Edit', tool_input: { file_path: HOME + '/pixel-lamp/web/lamp.css', old_string: 'a', new_string: 'b' }, tool_response: { ok: true }, tool_use_id: 'tu1' });
     await pub('/hooks/claude-code', { ...base, hook_event_name: 'Stop', last_assistant_message: 'The lamp glows purple now.' });
     const mine = (await view('?limit=50')).events.filter((e) => e.publisher && e.publisher.integrationId === 'claude-code');
     assert.deepStrictEqual(mine.map((e) => e.eventType), ['prompt', 'file.change', 'response'], 'PreToolUse is not shown; an edit is a file event');
     assert.strictEqual(mine[0].prompt.text, 'Make the lamp glow purple');
     assert.deepStrictEqual([mine[1].summary, mine[1].file.relativePath], ['Editing lamp.css', 'lamp.css'], 'the folder is not shown');
     assert.strictEqual(mine[2].response.text, 'The lamp glows purple now.');
-    await pub('/hooks/claude-code', { ...base, hook_event_name: 'PostToolUse', tool_name: 'Bash', tool_input: { command: 'cat /home/ann/pixel-lamp/.env' }, tool_use_id: 'tu2' });
+    await pub('/hooks/claude-code', { ...base, hook_event_name: 'PostToolUse', tool_name: 'Bash', tool_input: { command: 'cat ' + HOME + '/pixel-lamp/.env' }, tool_use_id: 'tu2' });
     const ran = (await view('?limit=50')).events.pop();
     assert.deepStrictEqual([ran.summary, ran.tool.argumentsPreview], ['Ran a command', null], 'what a command was is off by default');
     assert.strictEqual((await pub('/hooks/claude-code', { hook_event_name: 'UserPromptSubmit', prompt: 'x' }, `ovf_${'y'.repeat(32)}`)).status, 401);

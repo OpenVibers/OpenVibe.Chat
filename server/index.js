@@ -126,6 +126,7 @@ async function start() {
     // renders also bind their owner before the browser beacon can arrive).
     const serverViews = require('./web/server-views');
     serverViews.startOwnershipOutbox();
+    require('./chat/help-notice').start();   // help notices go by themselves after a week
     void serverViews.flushOwnershipOutbox().then(() => serverViews.backfillOwnership()).catch(() => {});
     const subs = subscriptions.startAtBoot({ config, port: server.address().port });
     // Request telemetry (openvibe-sdk/service, plan T1): one aggregated sample per route template, method and status
@@ -159,6 +160,7 @@ async function start() {
             () => require('./rooms/audience').stop(),
             () => require('./web/server-views').stopOwnershipOutbox(),
             () => require('./media/attachment-deletes').stop(),
+            () => require('./chat/help-notice').stop(),
             () => subs.stop(),
             () => { if (valkey) return valkey.close(); },
             () => app.locals.chatApps.stop(),

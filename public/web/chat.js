@@ -124,7 +124,7 @@
         input.setAttribute('aria-activedescendant', next.id); next.scrollIntoView({ block: 'nearest' });
         return;
       }
-      // Taken here, not sent: the composer's own Enter-to-send listener (added after this one) never sees it.
+      // Taken here, not sent: Enter-to-send (composer.js enterSends, on the form) never sees it.
       if ((event.key === 'Enter' || event.key === 'Tab') && rows[at]) { event.preventDefault(); event.stopImmediatePropagation(); rows[at].click(); }
     });
   }
@@ -754,7 +754,14 @@
       stopReply(); var bar = document.getElementById('oc-replying'); if (bar) bar.replaceChildren();
     }
   }
-  function nameOf(li) { var n = li && li.querySelector('.oc-name'); return n ? String(n.textContent || '').trim() : 'someone'; }
+  // The name alone: a worn effect throws its characters into the name as the pointer comes (openvibe-shared items.js), and that is
+  // the moment Reply is pressed ("Replying to Ann\u2726\u2727", 12-30).
+  function nameOf(li) {
+    var n = li && li.querySelector('.oc-name'); if (!n) return 'someone';
+    n = (n.querySelector('.oc-name-text') || n).cloneNode(true);
+    Array.prototype.forEach.call(n.querySelectorAll('[aria-hidden="true"]'), function (e) { e.remove(); });
+    return String(n.textContent || '').trim() || 'someone';
+  }
   function hideReplySource(li) {
     return roomCards && li && li.hasAttribute('data-ai');
   }
@@ -2996,9 +3003,7 @@
     document.addEventListener('visibilitychange', poll);
   }
 
-  if (input) input.addEventListener('keydown', function (e) {
-    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); if (form.requestSubmit) form.requestSubmit(); else form.submit(); }
-  });
+  // Enter sends: composer.js's enterSends, the one rule for every Chat box (the stream's chat too).
   // A server's channel list folds away on a phone: the channel's own header says where you are.
   var chans = document.querySelector ? document.querySelector('.oc-srv-channels') : null;
   if (chans && window.matchMedia && window.matchMedia('(max-width: 760px)').matches) chans.open = false;
@@ -3205,7 +3210,10 @@
       close();
       var handle = a.getAttribute('data-handle'), subject = a.getAttribute('data-subject'); if (!handle || !OV_SUBJECT.test(subject)) return;
       var li = a.closest('.oc-msg, .oc-bubble-row');
-      var shown = String((a.querySelector('.oc-name-text') || a).textContent || '').trim() || handle;
+      // Shared's temporary name particles are visual only. Read a copy without them, not the live name's text.
+      var plain = (a.querySelector('.oc-name-text') || a).cloneNode(true);
+      Array.prototype.forEach.call(plain.querySelectorAll('.ov-px-p'), function (p) { p.remove(); });
+      var shown = String(plain.textContent || '').trim() || handle;
       from = a;
       card = el('div', 'oc-pcard'); card.setAttribute('role', 'dialog'); card.setAttribute('aria-label', shown);
       var nc = a.style.getPropertyValue('--nc'); if (nc && nc !== 'inherit') card.style.setProperty('--nc', nc);
