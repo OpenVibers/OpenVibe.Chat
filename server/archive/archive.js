@@ -1,7 +1,7 @@
 'use strict';
 
 const { archiveChatKept, archiveChatPlace, relaySourcePlatform, offDuring, LOG_OFF_SETTLE_MIN } = require('./chat-eligibility');
-const { archivePageQuery, readArchiveNeighbours } = require('./page-query');
+const { archivePageQuery, archiveDaysQuery, readArchiveNeighbours } = require('./page-query');
 /**
  * The public chat archive (plan-public-chat-1218, piece 1): the one layer every
  * surface (crawlable pages, the public API, the SDK) reads through, with the
@@ -59,6 +59,7 @@ const ROOM_KINDS = "('community', 'party')";
 
 const PUBLIC_DAYS_MAX = 10000;
 const LIST_PAGE_MAX = 100;
+const DAYS_MAX = 1000, DAY_RE = /^\d{4}-\d{2}-\d{2}$/;   // days(): the most days one read answers (about three years)
 const PLACES_DAYS = 7, PLACES_MAX = 500;   // places(): the /logs rooms list's window (this week) and the most of each kind
 // LOG_OFF_SETTLE_MIN (server/archive/chat-eligibility.js): how long a relayed name's chat copies stay out after its log is back on.
 
@@ -95,7 +96,7 @@ function timeBound(value, edge) {
 const CONTEXT_MEMO_MS = 60 * 1000;
 const CONTEXT_MEMO_MAX = 5000;
 
-function createChatArchive(db, { pageQuery = archivePageQuery, readNeighbours = readArchiveNeighbours, contextMemoMs = CONTEXT_MEMO_MS } = {}) {
+function createChatArchive(db, { pageQuery = archivePageQuery, daysQuery = archiveDaysQuery, readNeighbours = readArchiveNeighbours, contextMemoMs = CONTEXT_MEMO_MS } = {}) {
     const blackouts = createBlackouts({ database: db });   // words covered with a black bar in every answer
     const clampLimit = (v, dflt = 50, max = LIST_PAGE_MAX) => {
         const n = Number(v);
@@ -277,18 +278,16 @@ function createChatArchive(db, { pageQuery = archivePageQuery, readNeighbours = 
 
     // One listing over the three archive sources. Each branch carries the full public rules for
     // its table; scope/person/platform/time/search predicates layer on top.
-    async function list(opts = {}, { q = null } = {}) {
+    // The reads of one listing: a branch per source (chat, room, relay log) with every public rule and the place's filters.
+    // list() pages through them; days() asks the same branches which days they have, so both answer one question.
+    async function branchesOf(opts, { q = null, black = { source: null } } = {}) {
         const scope = opts.scope || null;
-        const dir = opts.order === 'desc' ? 'DESC' : 'ASC';
-        const limit = clampLimit(opts.limit, 50, opts.limitMax || LIST_PAGE_MAX);
-        const black = await blackouts.load();
         // native: only what was said on OpenVibe itself (the start page's "OpenVibe" chip): no relayed copy, no relay log.
         const native = !!opts.native;
         const platform = !native && opts.platform ? (platformOf(opts.platform) || String(opts.platform)) : null;
         const personP = opts.person != null && opts.person !== '' ? await personPredicates(opts.person, { platform, relayOnly: scope === 'relay', labels: opts.personLabels }) : null;
         // Channel/stream scope: only streams Live confirms public (CHAT_SCOPED, in
         // CHAT_PUBLIC) -- a channel id alone proves no visibility.
-        const after = timeBound(opts.after, 'after'), before = timeBound(opts.before, 'before');
         const searchPred = (expr, params) => {
             const t = q == null ? '' : String(q).trim();
             if (!t) return [];
@@ -348,6 +347,15 @@ function createChatArchive(db, { pageQuery = archivePageQuery, readNeighbours = 
             parts.push(...searchPred('rl.message', params));
             branches.push({ cols: LOG_COLS, from: LOG_FROM, parts, params, tsExpr: 'rl.sent_at', idExpr: 'rl.id', srcLit: `'log'` });
         }
+        return branches;
+    }
+
+    async function list(opts = {}, { q = null } = {}) {
+        const dir = opts.order === 'desc' ? 'DESC' : 'ASC';
+        const limit = clampLimit(opts.limit, 50, opts.limitMax || LIST_PAGE_MAX);
+        const black = await blackouts.load();
+        const after = timeBound(opts.after, 'after'), before = timeBound(opts.before, 'before');
+        const branches = await branchesOf(opts, { q, black });
         if (!branches.length) return { messages: [], nextCursor: null };
 
         const cursor = decodeCursor(opts.cursor);
@@ -362,6 +370,25 @@ function createChatArchive(db, { pageQuery = archivePageQuery, readNeighbours = 
 
     async function messages(opts = {}) {
         return list(opts, {});
+    }
+
+    // The UTC days (YYYY-MM-DD) on which a place has public lines, read through the very branches its day pages list, so a
+    // day whose every line is private, removed, deleted, held or opted out is not one of them. `dir` 'desc' walks back from
+    // `from` (the days before it, newest first), 'asc' forward from it (that day and later, oldest first), up to `limit` days,
+    // never past `until`. One probe a day down the time index (page-query.js archiveDaysQuery); nothing is remembered, so a
+    // line taken out leaves its day at once.
+    async function days(opts = {}, { from, until = null, dir = 'desc', limit = 1 } = {}) {
+        if (!DAY_RE.test(String(from || '')) || (until != null && !DAY_RE.test(String(until)))) return [];
+        const max = Math.max(1, Math.min(DAYS_MAX, Number(limit) || 1));
+        const branches = await branchesOf(opts);
+        const found = new Set();
+        for (const b of branches) {
+            for (const { sql, params } of daysQuery(b, { from, until, dir, limit: max })) {
+                for (const r of await db.all(sql, params)) if (r.day) found.add(String(r.day));
+            }
+        }
+        const out = [...found].sort();
+        return (dir === 'asc' ? out : out.reverse()).slice(0, max);
     }
 
     async function search(opts = {}) {
@@ -738,7 +765,7 @@ function createChatArchive(db, { pageQuery = archivePageQuery, readNeighbours = 
             .sort((a, b) => (a.newest < b.newest ? 1 : a.newest > b.newest ? -1 : b.week - a.week));
     }
 
-    return { messages, search, range, message, removed, person, personPage, relayDays, publicDays, places, keysetCursor };
+    return { messages, days, search, range, message, removed, person, personPage, relayDays, publicDays, places, keysetCursor };
 }
 
 module.exports = { createChatArchive, timeBound, PUBLIC_DAYS_MAX, LOG_OFF_SETTLE_MIN };

@@ -51,6 +51,11 @@ const CSS = `.ov-logs{--l:color-mix(in srgb,currentColor 13%,transparent);--soft
 .ov-logs .ov-logs-chip{display:inline-flex;align-items:center;gap:.45rem;min-height:2.75rem;padding:0 .95rem;border:1px solid var(--l);border-radius:999px;background:transparent;color:inherit;font:inherit;font-size:.92rem;cursor:pointer}
 .ov-logs .ov-logs-chip:hover,.ov-logs .ov-logs-chip:focus-visible{background:var(--soft);text-decoration:none}
 .ov-logs-nav{margin:1.4rem 0 0}
+.ov-logs-daypick{display:flex;align-items:center;gap:.5rem;margin:.6rem 0 .9rem}
+.ov-logs-daypick button.ov-logs-chip{flex:0 1 auto;min-width:0;font-weight:600}.ov-logs-daypick button span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ov-logs-daypick button:disabled{cursor:default}
+.ov-logs .ov-logs-step{justify-content:center;flex:none;width:2.75rem;padding:0}
+.ov-logs .ov-logs-step[aria-disabled]{opacity:.4;cursor:default}
 .ov-logs-days{display:flex;flex-wrap:wrap;gap:.45rem;margin:0;padding:0;list-style:none}
 .ov-logs-rooms{list-style:none;margin:0;padding:0}
 .ov-logs-rooms a{display:flex;align-items:center;justify-content:space-between;gap:1rem;min-height:2.75rem;padding:.3rem .4rem;border-bottom:1px solid var(--l);color:inherit}
@@ -120,6 +125,57 @@ var n=new DOMParser().parseFromString(t,'text/html').querySelector('.ov-logs-now
 var days=l.querySelectorAll('.ov-logs-day'),last=days.length?days[days.length-1].textContent:'',f=m.firstElementChild;if(f&&f.classList.contains('ov-logs-day')&&f.textContent===last)f.remove();
 while(m.firstChild)l.appendChild(m.firstChild);var b=n.querySelector('[data-more]');if(b)a.parentNode.replaceChild(document.importNode(b,true),a);else a.remove();busy=false;watch()}).catch(function(){busy=false})},{rootMargin:'900px 0px'});
 function watch(){io.disconnect();var a=s.querySelector('[data-more]');if(a)io.observe(a)}watch()})()</script>`;
+
+// The day picker's list, from GET /logs/days/<place>?around= (pages.js): Today, the latest day and the first day on top, then
+// the asked day's months day by day (the days without public lines greyed out), then every other month from today's back to
+// the first day's, one row each that opens the picker on that month. It runs in the browser (DAY_SCRIPT carries its source)
+// and in the tests, so it is plain ES5 and reads nothing but its answer (and the month rows' glyph).
+function daySections(j, glyph) {
+    var fmt = {};
+    function f(d, o) {
+        var k = JSON.stringify(o);
+        if (!fmt[k]) fmt[k] = new Intl.DateTimeFormat('en-US', Object.assign({ timeZone: 'UTC' }, o));
+        return fmt[k].format(new Date(d + 'T12:00:00Z'));
+    }
+    var LONG = { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' }, DATE = { month: 'long', day: 'numeric', year: 'numeric' };
+    var has = {}, listed = {}, s = [], m = null, d, id;
+    j.days.forEach(function (x) { has[x] = 1; });
+    if (j.first) has[j.first] = 1;
+    if (j.last) has[j.last] = 1;
+    function row(x, name, line) {
+        return { id: x, name: name, line: line || (has[x] ? '' : 'No public lines'), svg: String(Number(x.slice(8))), keywords: [f(x, DATE), x], disabled: !has[x] };
+    }
+    var top = [row(j.today, 'Today', has[j.today] ? f(j.today, { weekday: 'long', month: 'long', day: 'numeric' }) : 'No lines yet today')];
+    if (j.last && j.last !== j.today) top.push(row(j.last, 'Latest day', f(j.last, LONG)));
+    if (j.first) top.push(row(j.first, 'First day', f(j.first, LONG)));
+    s.push({ title: '', rows: top });
+    if (!j.first) return s;
+    var hi = j.to < j.today ? j.to : j.today, lo = j.from > j.first ? j.from : j.first;
+    for (d = new Date(hi + 'T12:00:00Z'), id = hi; id >= lo; d.setUTCDate(d.getUTCDate() - 1), id = d.toISOString().slice(0, 10)) {
+        if (!m || !listed[id.slice(0, 7)]) { listed[id.slice(0, 7)] = 1; m = { title: f(id, { month: 'long', year: 'numeric' }), rows: [] }; s.push(m); }
+        m.rows.push(row(id, f(id, { weekday: 'long' })));
+    }
+    var other = [], ym, c = new Date(j.today.slice(0, 7) + '-01T12:00:00Z');
+    for (ym = j.today.slice(0, 7); ym >= j.first.slice(0, 7); c.setUTCMonth(c.getUTCMonth() - 1), ym = c.toISOString().slice(0, 7)) {
+        if (listed[ym]) continue;
+        var words = [];
+        for (d = new Date(c.getTime()); d.toISOString().slice(0, 7) === ym; d.setUTCDate(d.getUTCDate() + 1)) words.push(f(d.toISOString().slice(0, 10), DATE), d.toISOString().slice(0, 10));
+        other.push({ id: 'month:' + ym, name: f(ym + '-01', { month: 'long', year: 'numeric' }), line: 'Pick a day in it', svg: glyph || f(ym + '-01', { month: 'narrow' }), keywords: words });
+    }
+    if (other.length) s.push({ title: 'Other months', rows: other });
+    return s;
+}
+
+// The day control's button (pages.js dayPick) opens openvibe-shared's picker on the days around the page's day; a month row
+// opens it again on that month. Picking a day opens its address.
+const DAY_SCRIPT = `<script>(function(){var b=document.querySelector('[data-ov-days]');if(!b)return;var sections=${daySections},MONTH=${JSON.stringify(glyphs.svg('calendar', { size: 16 }))};
+function show(around){OpenVibePicker.open({anchor:b,title:'Pick a day',searchLabel:'Find a day',value:b.getAttribute('data-day'),
+load:function(){return fetch(b.getAttribute('data-ov-days')+'?around='+encodeURIComponent(around),{credentials:'same-origin'}).then(function(r){return r.ok?r.json():Promise.reject(r.status)}).then(function(j){return sections(j,MONTH)})},
+loadError:'The days could not be loaded just now',onPick:function(r){var id=String(r.id);if(id.indexOf('month:')===0){setTimeout(function(){show(id.slice(6)+'-01')},0);return}
+location.assign(b.getAttribute('data-base')+'/'+id+b.getAttribute('data-q'))}})}
+function on(){if(!window.OpenVibePicker||!window.fetch)return;b.disabled=false;b.setAttribute('aria-haspopup','dialog');b.setAttribute('aria-expanded','false');
+b.addEventListener('click',function(){b.setAttribute('aria-expanded','true');show(b.getAttribute('data-day'))})}
+if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',on);else on()})()</script>`;
 
 /** Stored timestamps arrive as 'YYYY-MM-DD HH:MM:SS' or ISO; one ISO form for <time datetime>. */
 function isoOf(ts) {
@@ -309,5 +365,5 @@ var c=r.querySelector('[data-copy]');if(c&&navigator.clipboard){c.hidden=false;c
 
 module.exports = {
     CSS, SCRIPT, PLATFORM_NAMES, platformName, isoOf, clockOf, dayTitle, dayChip, whenWords, exactWords, tzQuery, icon,
-    platformMark, personPath, authorHref, authorLabel, placeOf, placeHtml, messageList, platformPick, zoneNote, bars, linkedTexts, WHERE, START_CSS, MORE_SCRIPT,
+    platformMark, personPath, authorHref, authorLabel, placeOf, placeHtml, messageList, platformPick, zoneNote, bars, linkedTexts, WHERE, START_CSS, MORE_SCRIPT, DAY_SCRIPT, daySections,
 };

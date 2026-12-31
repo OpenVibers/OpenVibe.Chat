@@ -11,6 +11,9 @@
  *   GET /logs/rooms/:server/:room/:day          one UTC day of a public server channel
  *   GET /logs/@:name/:day                       a stream channel's day (empty until Live confirms
  *                                               which streams are public — the archive's CHAT_SCOPED)
+ *   GET /logs/days/<place> (?around=)           the days a place's day pages have public lines around a day, and its first
+ *                                               and latest (JSON, no-store), for the day picker; <place> is global,
+ *                                               rooms/…, @name or relay/… as above
  *   GET /logs/u/:name (?platform=)              a person's archived messages, newest first, paged
  *   GET /logs/u?name=                           form entry point, redirects to /logs/u/:name
  *   GET /logs/m/:ref                            one message with context, the permalink
@@ -42,7 +45,7 @@ const seo = require('openvibe-shared/seo');
 const { renderPage, esc } = require('../web/layout');
 const {
     CSS, SCRIPT, PLATFORM_NAMES, platformName, isoOf, dayTitle, dayChip, whenWords, exactWords, tzQuery, icon,
-    platformMark, personPath, authorHref, authorLabel, placeOf, placeHtml, messageList, platformPick, zoneNote, bars, linkedTexts, WHERE, START_CSS, MORE_SCRIPT,
+    platformMark, personPath, authorHref, authorLabel, placeOf, placeHtml, messageList, platformPick, zoneNote, bars, linkedTexts, WHERE, START_CSS, MORE_SCRIPT, DAY_SCRIPT,
 } = require('./look');
 const { createChatArchive, timeBound, LOG_OFF_SETTLE_MIN } = require('./archive');
 const { createBlackouts, MIN, MAX, BAR } = require('./blackouts');
@@ -78,6 +81,9 @@ const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
 // What the one box's placeholder walks through ("Search …"): each says it takes words and names alike.
 const SEARCH_EXAMPLES = ['words or a name', 'a line or a name', 'a word or a person'];
 const START_LINES = 40; // the newest lines the start page answers with, and each "Older lines" page after them
+// The day picker lists the asked day's month and the month on each side, day by day (at most 92 days, one index probe each,
+// whatever the place's age); every other month is one row that opens the picker on it.
+const DAYS_WINDOW_MAX = 92;
 const DAY_PAGE_ROWS = 200; // internal cursor-paged /logs day size; the public API caps pages at 100
 const SITEMAP_MAX_URLS = 49999; // XML sitemaps allow at most 50,000 URLs; keep one slot margin
 /** A real calendar day in YYYY-MM-DD form (2026-02-31 is not a day). */
@@ -92,6 +98,11 @@ function shiftDay(day, delta) {
     return d.toISOString().slice(0, 10);
 }
 const todayUtc = () => new Date().toISOString().slice(0, 10);
+/** The first day of the month `delta` months from a day's month. */
+function monthStart(day, delta) {
+    const d = new Date(Date.UTC(Number(day.slice(0, 4)), Number(day.slice(5, 7)) - 1 + delta, 1));
+    return d.toISOString().slice(0, 10);
+}
 /** Inclusive UTC bounds for one day, in the ISO form the archive's ov_ts reads, to the microsecond it keeps. */
 const dayBounds = (day) => ({ after: `${day}T00:00:00.000000Z`, before: `${day}T23:59:59.999999Z` });
 /** One selector of a page's address (?platform=, ?cursor=, ?tz=). Given twice (?platform=youtube&platform=kick) it is its
@@ -217,16 +228,36 @@ function createLogRoutes({ config, terms = null }) {
     });
 
     const chip = (href, glyph, label, after = false) => `<a class="ov-logs-chip" href="${esc(href)}">${after ? '' : `${icon(glyph)} `}${esc(label)}${after ? ` ${icon(glyph)}` : ''}</a>`;
-    const dayNav = (base, day, nextCursor, tz = null) => `<nav class="ov-logs-nav" aria-label="Days">`
+    const dayNav = (base, day, nextCursor, tz = null) => `<nav class="ov-logs-nav" aria-label="More">`
         + (nextCursor ? chip(`${base}/${day}?cursor=${encodeURIComponent(nextCursor)}${tz ? `&tz=${encodeURIComponent(tz)}` : ''}`, 'arrow-down', 'More of this day') : '')
-        + chip(`${base}/${shiftDay(day, -1)}${tzQuery(tz)}`, 'arrow-left', dayChip(shiftDay(day, -1)))
-        + chip(`${base}/${shiftDay(day, 1)}${tzQuery(tz)}`, 'arrow-right', dayChip(shiftDay(day, 1)), true)
         + chip(`/logs${tzQuery(tz)}`, 'list', 'All chat logs') + '</nav>';
+    // One control for the day: the day as a button that opens openvibe-shared's picker (OpenVibePicker) on the days with lines,
+    // and an arrow on each side to the nearest day before and after that has lines. The arrows are links, so they work without
+    // script; the button waits disabled until the picker is there.
+    const dayWords = (day) => (day.slice(0, 4) === todayUtc().slice(0, 4) ? dayTitle(day).replace(/, \d{4}$/, '') : dayTitle(day));
+    const step = (base, to, tz, rel, glyph, words) => (to
+        ? `<a class="ov-logs-chip ov-logs-step" href="${esc(`${base}/${to}${tzQuery(tz)}`)}" rel="${rel}" aria-label="${esc(`${words}: ${dayWords(to)}`)}" title="${esc(dayWords(to))}">${icon(glyph)}</a>`
+        : `<span class="ov-logs-chip ov-logs-step" aria-disabled="true" title="${esc(`No ${words.toLowerCase()}`)}">${icon(glyph)}</span>`);
+    const dayPick = (base, day, near, tz) => `<nav class="ov-logs-daypick" aria-label="Days">`
+        + step(base, near.prev, tz, 'prev', 'arrow-left', 'Day before with lines')
+        + `<button type="button" class="ov-logs-chip" disabled data-ov-days="${esc(`/logs/days${base.slice(5)}`)}" data-base="${esc(base)}" data-day="${esc(day)}" data-q="${esc(tzQuery(tz))}" aria-label="${esc(`${dayWords(day)}. Pick another day`)}">${icon('calendar')} <span>${esc(dayWords(day))}</span></button>`
+        + step(base, near.next, tz, 'next', 'arrow-right', 'Day after with lines') + `</nav>${DAY_SCRIPT}`;
+    // The nearest days with lines on each side of a day, through the same rules as the page (archive.days).
+    const nearDays = async (scopeOpts, day) => {
+        const [prev, next] = await Promise.all([
+            archive.days(scopeOpts, { from: day, dir: 'desc', limit: 1 }),
+            archive.days(scopeOpts, { from: shiftDay(day, 1), until: shiftDay(todayUtc(), 1), dir: 'asc', limit: 1 }),
+        ]);
+        return { prev: prev[0] || null, next: next[0] || null };
+    };
 
     async function dayPage(req, res, { base, heading, scopeOpts, jsonLdHeadline, eyebrow = '', named = null }) {
         const day = req.params.day;
         if (!validDay(day)) return notFound(req, res, 'That date');
-        const page = await archive.messages({ ...scopeOpts, ...dayBounds(day), order: 'asc', limit: DAY_PAGE_ROWS, limitMax: DAY_PAGE_ROWS, cursor: one(req.query.cursor) || undefined });
+        const [page, near] = await Promise.all([
+            archive.messages({ ...scopeOpts, ...dayBounds(day), order: 'asc', limit: DAY_PAGE_ROWS, limitMax: DAY_PAGE_ROWS, cursor: one(req.query.cursor) || undefined }),
+            nearDays(scopeOpts, day),
+        ]);
         const comments = page.messages.slice(0, 50).map((m) => ({
             '@type': 'Comment', text: m.text, datePublished: isoOf(m.timestamp),
             url: `${site}/logs/m/${m.ref}`,
@@ -252,7 +283,8 @@ function createLogRoutes({ config, terms = null }) {
                 ...(list.mentions.length ? { mentions: linker.jsonLd(list.mentions) } : {}),
             }],
             body: (eyebrow ? `<p class="ov-logs-eyebrow">${eyebrow}</p>` : '') + `<h1>${esc(called)}</h1>`
-                + `<p class="ov-logs-sub">${esc(dayTitle(day))}, oldest first. ${zoneNote(tz)}</p>`
+                + dayPick(base, day, near, tz)
+                + `<p class="ov-logs-sub">Oldest first. ${zoneNote(tz)}</p>`
                 + list.html
                 + dayNav(base, day, page.nextCursor, tz),
         });
@@ -302,6 +334,7 @@ function createLogRoutes({ config, terms = null }) {
 
     // What the one search box offers under itself as you type (openvibe-shared ov-searchbox): a name that has public lines as
     // "Everything NAME said" (the archive's own person read, so only a name the log shows), and the words as a search.
+    // The answer never says the typed words back: the box shows them itself, and nothing the asker sent comes back as text.
     router.get('/logs/suggest', wrap(async (req, res) => {
         const q = String(one(req.query.q) || '').trim().slice(0, 80);
         res.set('Cache-Control', 'no-store');
@@ -311,26 +344,49 @@ function createLogRoutes({ config, terms = null }) {
         const href = name && `${personPath(who.kind === 'account' && who.subjectId ? who.subjectId : q)}${who.kind === 'relay' && who.platform ? `?platform=${encodeURIComponent(who.platform)}` : ''}`;
         return res.json({ sections: [
             ...(name ? [{ id: 'people', label: 'People', items: [{ label: `Everything ${name} said`, url: href, icon: 'person' }] }] : []),
-            { id: 'words', label: 'Words', items: [{ label: `Search for “${q}”`, url: `/logs/search?q=${encodeURIComponent(q)}`, icon: 'search' }] },
+            { id: 'words', label: 'Words', items: [{ label: 'Search the lines for these words', url: `/logs/search?q=${encodeURIComponent(q)}`, icon: 'search' }] },
         ] });
     }));
 
-    router.get('/logs/global/:day', wrap((req, res) => dayPage(req, res, { base: '/logs/global', heading: 'Global chat', scopeOpts: { scope: 'global' } })));
-    // 12-19 (the owner): public chat from outside platforms, logged where it was sent, banned or hidden senders included
-    router.get('/logs/relay/:platform/:day', wrap((req, res) => {
-        const plat = String(req.params.platform || '').toLowerCase();
-        if (!PLATFORM_NAMES[plat]) return notFound(req, res, 'That platform');
-        return dayPage(req, res, { base: `/logs/relay/${plat}`, heading: `${PLATFORM_NAMES[plat]} chat`, scopeOpts: { scope: 'relay', platform: plat } });
-    }));
-    router.get('/logs/relay/:platform/:channel/:day', wrap((req, res) => {
-        const plat = String(req.params.platform || '').toLowerCase();
-        if (!PLATFORM_NAMES[plat]) return notFound(req, res, 'That platform');
-        const ch = String(req.params.channel || '').slice(0, 120);
-        return dayPage(req, res, { base: `/logs/relay/${plat}/${encodeURIComponent(ch)}`, heading: `${PLATFORM_NAMES[plat]} channel ${ch}`, eyebrow: `${platformMark(plat)} ${esc(PLATFORM_NAMES[plat])}`, named: (m) => m.relayChannel && m.relayChannel.name, scopeOpts: { scope: 'relay', platform: plat, relayChannel: ch } });
-    }));
-    router.get('/logs/rooms/:room/:day', wrap((req, res) => dayPage(req, res, { base: `/logs/rooms/${encodeURIComponent(req.params.room.toLowerCase())}`, heading: `Room ${req.params.room.toLowerCase()}`, scopeOpts: { scope: 'room', roomSlug: req.params.room.toLowerCase(), standalone: true } })));
-    router.get('/logs/rooms/:server/:room/:day', wrap((req, res) => dayPage(req, res, { base: `/logs/rooms/${encodeURIComponent(req.params.server.toLowerCase())}/${encodeURIComponent(req.params.room.toLowerCase())}`, heading: `Room ${req.params.room.toLowerCase()}`, scopeOpts: { scope: 'room', serverSlug: req.params.server.toLowerCase(), channelSlug: req.params.room.toLowerCase() } })));
-    router.get('/logs/@:name/:day', wrap((req, res) => dayPage(req, res, { base: `/logs/@${encodeURIComponent(req.params.name)}`, heading: `Channel @${req.params.name}`, scopeOpts: { scope: 'channel', channel: req.params.name } })));
+    // Every place with day pages: its day pages at /logs<path>/:day, and the days it has lines at /logs/days<path> (what the
+    // day picker shows). A place answers null when its address names nothing (an unknown platform).
+    const lower = (req, k) => String(req.params[k] || '').toLowerCase();
+    const relayOf = (req) => (PLATFORM_NAMES[lower(req, 'platform')] ? lower(req, 'platform') : null);
+    const PLACE_PAGES = [
+        ['/global', () => ({ base: '/logs/global', heading: 'Global chat', scopeOpts: { scope: 'global' } })],
+        // 12-19 (the owner): public chat from outside platforms, logged where it was sent, banned or hidden senders included
+        ['/relay/:platform', (req, plat = relayOf(req)) => plat && { base: `/logs/relay/${plat}`, heading: `${PLATFORM_NAMES[plat]} chat`, scopeOpts: { scope: 'relay', platform: plat } }],
+        ['/relay/:platform/:channel', (req, plat = relayOf(req), ch = String(req.params.channel || '').slice(0, 120)) => plat && {
+            base: `/logs/relay/${plat}/${encodeURIComponent(ch)}`, heading: `${PLATFORM_NAMES[plat]} channel ${ch}`, eyebrow: `${platformMark(plat)} ${esc(PLATFORM_NAMES[plat])}`,
+            named: (m) => m.relayChannel && m.relayChannel.name, scopeOpts: { scope: 'relay', platform: plat, relayChannel: ch } }],
+        ['/rooms/:room', (req) => ({ base: `/logs/rooms/${encodeURIComponent(lower(req, 'room'))}`, heading: `Room ${lower(req, 'room')}`, scopeOpts: { scope: 'room', roomSlug: lower(req, 'room'), standalone: true } })],
+        ['/rooms/:server/:room', (req) => ({ base: `/logs/rooms/${encodeURIComponent(lower(req, 'server'))}/${encodeURIComponent(lower(req, 'room'))}`, heading: `Room ${lower(req, 'room')}`, scopeOpts: { scope: 'room', serverSlug: lower(req, 'server'), channelSlug: lower(req, 'room') } })],
+        ['/@:name', (req) => ({ base: `/logs/@${encodeURIComponent(req.params.name)}`, heading: `Channel @${req.params.name}`, scopeOpts: { scope: 'channel', channel: req.params.name } })],
+    ];
+    for (const [path, placeFor] of PLACE_PAGES) {
+        router.get(`/logs${path}/:day`, wrap((req, res) => {
+            const place = placeFor(req);
+            return place ? dayPage(req, res, place) : notFound(req, res, 'That platform');
+        }));
+        // The place's first and latest day with lines, and the days with lines around ?around= (a day; today when it is not
+        // one), newest first: its month and one on each side, `from` to `to`. Never kept, like the pages.
+        router.get(`/logs/days${path}`, wrap(async (req, res) => {
+            res.set('Cache-Control', 'no-store').set('X-Robots-Tag', 'noindex');
+            const place = placeFor(req);
+            if (!place) return res.status(404).json({ error: 'not_found' });
+            const today = todayUtc(), tomorrow = shiftDay(today, 1);
+            const [[first = null], [last = null]] = await Promise.all([
+                archive.days(place.scopeOpts, { from: '2000-01-01', until: tomorrow, dir: 'asc', limit: 1 }),
+                archive.days(place.scopeOpts, { from: tomorrow, dir: 'desc', limit: 1 }),
+            ]);
+            const asked = String(one(req.query.around) || '');
+            let around = validDay(asked) && asked < today ? asked : today;
+            if (first && around < first) around = first;
+            const from = monthStart(around, -1), until = monthStart(around, 2) < tomorrow ? monthStart(around, 2) : tomorrow;
+            const days = first ? (await archive.days(place.scopeOpts, { from, until, dir: 'asc', limit: DAYS_WINDOW_MAX })).reverse() : [];
+            return res.json({ today, first, last, from, to: shiftDay(until, -1), days });
+        }));
+    }
 
     router.get('/logs/u', (req, res) => {
         // Asked for in Markdown (/logs/u.md?name=…, ?format=markdown): the Markdown form of the page it lands on, as the layer

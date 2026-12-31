@@ -122,6 +122,7 @@ t('one box for words and names: a name the log shows is offered, nobody else', a
     const alice = await offer('alicepine');
     assert.deepStrictEqual(alice[0].items[0], { label: 'Everything Alice Pine said', url: `/logs/u/${SA}`, icon: 'person' });
     assert.strictEqual(alice[1].items[0].url, '/logs/search?q=alicepine', 'the words as a search');
+    assert.ok(!JSON.stringify(await offer('pinewords-typed')).replace('q=pinewords-typed', '').includes('pinewords-typed'), 'the typed words are never said back');
     const kick = await offer('KickPal');
     assert.strictEqual(kick[0].items[0].url, '/logs/u/KickPal?platform=kick', 'a relayed name opens on its platform');
     for (const q of ['carolpine', 'anon777', 'OffFan', 'hiddenstar', 'nobodypine']) {
