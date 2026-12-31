@@ -35,6 +35,15 @@ const SCRUB_LINES = 500;   // lines matched against one summary at a time (lines
 const norm = (s) => String(s == null ? '' : s).normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
 const sqlTime = (ms) => new Date(ms).toISOString().slice(0, 19).replace('T', ' ');
 const parseTs = (s) => { const t = Date.parse(String(s || '').replace(' ', 'T') + (/[zZ]|[+-]\d\d:?\d\d$/.test(String(s || '')) ? '' : 'Z')); return Number.isFinite(t) ? t : 0; };
+// A line's words as the AI may have read them: what it says now and every earlier version an edit kept (edit_history), so
+// a line edited and then deleted or taken out leaves the summary that quoted it before the edit too.
+const versions = (row) => {
+    let past = row && row.edit_history;
+    if (typeof past === 'string') { try { past = JSON.parse(past); } catch { past = []; } }
+    const out = [row && row.message];
+    if (Array.isArray(past)) for (const v of past) if (v && typeof v.message === 'string') out.push(v.message);
+    return [...new Set(out.filter((x) => typeof x === 'string' && x.trim()))];
+};
 
 /** lines: [{ id?, text }] → { ids, quotes(piece), text(prose), timeline(array) } */
 function matcher(lines) {
@@ -211,12 +220,14 @@ async function lines(database, { chat = [], relay = [], room = [] } = {}) {
     const copies = relay.length ? await relayCopies(database, relay) : { ids: [], extra: [] };
     const chatIds = [...new Set([...chat, ...copies.ids].map(Number).filter(Number.isSafeInteger))];
     if (chatIds.length) {
-        const rows = await database.all('SELECT id, message, timestamp, channel_user_id, is_global FROM chat_messages WHERE id = ANY(?)', [chatIds]);
+        const rows = await database.all('SELECT id, message, edit_history, timestamp, channel_user_id, is_global FROM chat_messages WHERE id = ANY(?)', [chatIds]);
         await database.run('UPDATE chat_messages SET ai_forgotten_at = ov_now() WHERE id = ANY(?) AND ai_forgotten_at IS NULL', [chatIds]);
         for (const r of rows) {
-            const line = { id: Number(r.id), text: r.message, ts: r.timestamp };
-            add('global', 0, line);
-            if (!Number(r.is_global) && r.channel_user_id != null) add('channel', Number(r.channel_user_id), line);
+            for (const text of versions(r)) {
+                const line = { id: Number(r.id), text, ts: r.timestamp };
+                add('global', 0, line);
+                if (!Number(r.is_global) && r.channel_user_id != null) add('channel', Number(r.channel_user_id), line);
+            }
         }
     }
     // The log line itself is stamped too: its later chat copies stay unread, also after a /logs/mine put-back.
@@ -226,9 +237,9 @@ async function lines(database, { chat = [], relay = [], room = [] } = {}) {
         if (x.channel != null) add('channel', x.channel, x);
     }
     if (room.length) {
-        const rows = await database.all('SELECT id, room_id, message, created_at FROM room_messages WHERE id = ANY(?)', [room.map(Number)]);
+        const rows = await database.all('SELECT id, room_id, message, edit_history, created_at FROM room_messages WHERE id = ANY(?)', [room.map(Number)]);
         await database.run('UPDATE room_messages SET ai_forgotten_at = ov_now() WHERE id = ANY(?) AND ai_forgotten_at IS NULL', [room.map(Number)]);
-        for (const r of rows) add('room', Number(r.room_id), { id: Number(r.id), text: r.message, ts: r.created_at });
+        for (const r of rows) for (const text of versions(r)) add('room', Number(r.room_id), { id: Number(r.id), text, ts: r.created_at });
     }
     // One order for every caller, so two removals at once never wait on each other's locks. A purge of a big range or of a
     // prolific writer reaches a scope with many lines: SCRUB_LINES at a time, in the same transaction and under the same lock.
@@ -248,10 +259,11 @@ async function guard(database, scope, subjectId, { readIds = [], startedAt = Dat
     const since = sqlTime(startedAt - GUARD_SLACK_MS);
     const rows = scope === 'room'
         // A room line deleted (rooms.js deleteMessage) is stamped ai_forgotten_at only; one taken out of the log, archive_removed_at.
-        ? await database.all(`SELECT id, message FROM room_messages WHERE room_id = ? AND (archive_removed_at IS NOT NULL OR ai_forgotten_at IS NOT NULL)
+        ? await database.all(`SELECT id, message, edit_history FROM room_messages WHERE room_id = ? AND (archive_removed_at IS NOT NULL OR ai_forgotten_at IS NOT NULL)
             AND (id = ANY(?) OR archive_removed_at >= ? OR ai_forgotten_at >= ?)`, [Number(subjectId), ids, since, since])
-        : await database.all('SELECT id, message FROM chat_messages WHERE ai_forgotten_at IS NOT NULL AND (id = ANY(?) OR ai_forgotten_at >= ?)', [ids, since]);
-    return matcher(rows.map((r) => ({ id: r.id, text: r.message })));
+        : await database.all('SELECT id, message, edit_history FROM chat_messages WHERE ai_forgotten_at IS NOT NULL AND (id = ANY(?) OR ai_forgotten_at >= ?)', [ids, since]);
+    // Every version: the AI may have read the line before it was edited, then deleted.
+    return matcher(rows.flatMap((r) => versions(r).map((text) => ({ id: r.id, text }))));
 }
 
 /**
@@ -291,8 +303,9 @@ async function catchUp(database, { batch = 200 } = {}) {
  * Lines deleted for good before this release (a moderator's delete, a purge, a writer's own delete, a room line's delete)
  * were never forgotten: the summaries' memory carries their words from run to run. At boot each one that still has its
  * words (the expiry sweep clears an expired line's) and no ai_forgotten_at is forgotten now, a batch per transaction, read
- * again under its row lock (migrations 0169 and 0170 keep the read small). Holding a line back is not a delete
- * (deleted_at stays empty) and is left alone. Answers how many lines it forgot.
+ * again under its row lock (migrations 0169 and 0170 keep the read small). A chat line's writer's AI notes go with it (an
+ * account's, a relayed name's, an anon's), as with a delete today. Holding a line back is not a delete (deleted_at stays
+ * empty) and is left alone. Answers how many lines it forgot.
  */
 const DELETED_CHAT = "is_deleted = 1 AND deleted_at IS NOT NULL AND ai_forgotten_at IS NULL AND message <> ''";
 const DELETED_ROOM = "is_deleted = 1 AND ai_forgotten_at IS NULL AND message <> ''";
@@ -305,7 +318,8 @@ async function catchUpDeleted(database, { batch = 200 } = {}) {
             after = page[page.length - 1];
             total += await database.transaction(async () => {
                 const ids = (await database.all(`SELECT id FROM ${table} WHERE id = ANY(?) AND ${where} ORDER BY id FOR UPDATE`, [page])).map((r) => Number(r.id));
-                if (ids.length) await lines(database, { [key]: ids });
+                // A chat line goes as a delete now does (server/db/database.js forgetDeletedLines): its writer's AI notes too.
+                if (ids.length) await (key === 'chat' ? database.forgetDeletedLines(ids) : lines(database, { [key]: ids }));
                 return ids.length;
             });
         }

@@ -186,7 +186,8 @@ before changing behaviour.** Browser JavaScript does not change; nginx routes th
     A line deleted for good leaves them the same way, in the delete's transaction: a moderator's delete, a purge by time or
     of a person's or a relayed name's lines, a writer's own delete, and a room line's delete (also one taken back because
     Media would not keep its file). The writer's own AI notes go with it (an account's, a relayed name's, an anon's), as with
-    a line taken out on request. Lines deleted before this release are forgotten once at boot (migrations 0169, 0170).
+    a line taken out on request. Every earlier version of an edited line goes too. Lines deleted before this release are
+    forgotten once at boot, their writers' notes with them (migrations 0169, 0170).
     Somebody's hard moment is not content: a line in which a person writes that they are not safe, want to hurt or kill
     themselves, or are hurt goes into no AI note (Global, room, channel, profile, day notes, timeline, topics), nor do the
     same person's lines around it and the answers that repeat the matter; an answer from the model that speaks of it all the

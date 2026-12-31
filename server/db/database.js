@@ -1966,6 +1966,8 @@ module.exports = {
     keepTranslation,
     withoutTranslation,
     deleteChatMessage,
+    // For the boot catch-up of lines an older release deleted (server/ai/forget-words.js catchUpDeleted), in its transaction.
+    forgetDeletedLines: _forgetDeleted,
     holdLines,
     releaseHeldLine,
     heldSql,

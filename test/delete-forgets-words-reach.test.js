@@ -5,14 +5,16 @@
  * - lines a release before this one deleted are forgotten once at boot (catchUpDeleted), a held or expired line is not;
  * - the writer's own AI notes go with the line (an account's, a relayed name's, an anon's), and an anon's notes the AI is
  *   writing while one of the lines it read is deleted are not kept;
- * - a room line taken back because Media would not keep its file leaves the room summary an AI pass made meanwhile.
+ * - a room line taken back because Media would not keep its file leaves the room summary an AI pass made meanwhile;
+ * - a line edited and then deleted leaves the summaries that quoted it before the edit, also while the AI is answering;
+ * - the boot catch-up of lines an older release deleted takes their writers' AI notes too.
  */
 const assert = require('assert');
 const { ids } = require('openvibe-contracts');
 const { boot, suite, sqliteNow } = require('./helpers');
 
 const t = suite('delete-forgets-words-reach');
-let h, db, chatAi, aiClient, forgetWords, rooms, admin, alice, streamer, channelId, streamId;
+let h, db, chatAi, aiClient, forgetWords, rooms, edits, admin, alice, streamer, channelId, streamId;
 
 const chat = async (o) => Number((await db.run(`INSERT INTO chat_messages (stream_id, user_id, username, message, message_type, is_global, channel_user_id, timestamp, subject_id, source_platform, anon_id)
     VALUES (?, ?, ?, ?, 'chat', ?, ?, ?, ?, ?, ?)`, [o.stream_id ?? null, o.user_id ?? null, o.username, o.message, o.is_global ? 1 : 0, o.channel_user_id ?? null,
@@ -30,6 +32,7 @@ t('boot', async () => {
     aiClient = require('../server/ai/client');
     forgetWords = require('../server/ai/forget-words');
     rooms = require('../server/rooms/rooms');
+    edits = require('../server/chat/message-edits');
     admin = h.addUser('reachadmin', { role: 'admin' });
     streamer = h.addUser('reachstreamer', { role: 'streamer', subject: `usr_${'R'.repeat(26)}` });
     alice = h.addUser('reachalice', { subject: `usr_${'S'.repeat(26)}` });
@@ -130,4 +133,68 @@ t('a purge of more lines than a call takes arguments still forgets them (no Rang
     const row = await summary('channel', 9530);
     assert.ok(!said(row, 'quay'), JSON.stringify(row));
     assert.ok(said(row, 'kites'));
+});
+
+t('a line edited and then deleted leaves the channel summary that quoted it before the edit', async () => {
+    await chat({ stream_id: streamId, user_id: streamer.id, subject_id: streamer.subject_id, username: 'reachstreamer', message: 'tomatoes are ripe today', channel_user_id: streamer.id, timestamp: sqliteNow(-3 * 60e3) });
+    const line = await chat({ stream_id: streamId, user_id: alice.id, subject_id: alice.subject_id, username: 'reachalice', message: 'my home is 12 Linden Road so call me after nine', channel_user_id: streamer.id, timestamp: sqliteNow(-2 * 60e3) });
+    assert.ok(await chatAi._refreshChannel({ channel_id: streamer.id, max_id: line }), 'the job made the channel summary');
+    assert.ok(said(await summary('channel', streamer.id), 'linden'), 'the job quoted the line');
+    await edits.edit(line, alice, 'never mind');
+    const r = await ingress('reach-edited', { action: 'delete-message', id: line });
+    assert.strictEqual(r.status, 200, r.text);
+    const row = await summary('channel', streamer.id);
+    assert.ok(!said(row, 'linden'), JSON.stringify(row));
+    assert.ok(!said(await summary('global', 0), 'linden'), 'nor Global');
+});
+
+t('a line the AI read, then edited and deleted while it answers, is not written back', async () => {
+    const line = await chat({ stream_id: streamId, user_id: alice.id, subject_id: alice.subject_id, username: 'reachalice', message: 'the gate code is 5523 for everyone', channel_user_id: streamer.id, timestamp: sqliteNow(-10e3) });
+    let removed = null;
+    const structured = aiClient.structured;
+    aiClient.structured = async () => {
+        await edits.edit(line, alice, 'oops not here');   // read as it was; edited and deleted before the AI answers
+        removed = await ingress('reach-edited-late', { action: 'delete-message', id: line });
+        return { recent_overview: 'Chat is calm. Alice said “the gate code is 5523 for everyone”.', memory: 'gate code is 5523 for everyone', timeline: [{ label: 'calm evening', detail: '', mins_ago: 0 }] };
+    };
+    try { assert.ok(await chatAi._refreshChannel({ channel_id: streamer.id, max_id: line })); } finally { aiClient.structured = structured; }
+    assert.strictEqual(removed && removed.status, 200, removed && removed.text);
+    const row = await summary('channel', streamer.id);
+    assert.ok(!said(row, '5523'), JSON.stringify(row));
+});
+
+t('a room line edited and then deleted leaves the room summary and memory that quoted it before the edit', async () => {
+    await db.run("INSERT INTO rooms (id, slug, name, kind, visibility, owner_id) VALUES (9540, 'reach-9540', 'reach-9540', 'community', 'public', ?)", [alice.id]);
+    await db.run("INSERT INTO room_members (room_id, user_id, role) VALUES (9540, ?, 'owner') ON CONFLICT DO NOTHING", [alice.id]);
+    const room = await rooms.byId(9540);
+    const text = 'the shed code is 6620 near the pond';
+    const posted = await rooms.post(room, alice, text);
+    const id = Number(posted.id || (posted.message && posted.message.id));
+    await db.upsertChatAiSummary({ scope: 'room', subject_id: 9540, window: 'rolling', overview: `Talk about hedges. Someone said “${text}”.`, memory_json: '', timeline_json: '[]' });
+    await db.run('INSERT INTO room_memory (room_id, text) VALUES (9540, ?)', [text]);
+    await rooms.editMessage(room, alice, id, 'wrong room sorry');
+    await rooms.deleteMessage(room, alice, id);
+    const row = await summary('room', 9540);
+    assert.ok(!said(row, '6620'), JSON.stringify(row));
+    assert.ok(said(row, 'hedges'));
+    assert.ok(!(await db.all('SELECT text FROM room_memory WHERE room_id = 9540 AND removed_at IS NULL')).some((m) => /6620/.test(m.text)), 'nor the room memory');
+});
+
+t("the boot catch-up of lines an older release deleted takes their writers' AI notes too", async () => {
+    const bob = h.addUser('reachbob', { subject: `usr_${'T'.repeat(26)}` });
+    h.consent.allowed.add(bob.subject_id);
+    await h.ctx.sync();
+    const mine = await chat({ stream_id: streamId, user_id: bob.id, subject_id: bob.subject_id, username: 'reachbob', message: 'my locker code is 5521 at the gym', channel_user_id: streamer.id });
+    await profile('user', bob.id, 'my locker code is 5521 at the gym');
+    const ru = Number((await db.get("INSERT INTO relay_users (platform, username, display_name, message_count) VALUES ('kick', 'oldnotes', 'OldNotes', 9) RETURNING id")).id);
+    const relayed = await chat({ stream_id: streamId, username: '[Kick] OldNotes', message: 'my van is parked at 14 Elm Row tonight', channel_user_id: streamer.id, source_platform: 'kick' });
+    await profile('relay', ru, 'my van is parked at 14 Elm Row tonight');
+    const anon = await chat({ stream_id: streamId, username: 'anon4433', anon_id: 'anon4433', message: 'my spare key is under pot 27', channel_user_id: streamer.id });
+    await profile('anon', 4433, 'my spare key is under pot 27');
+    // As an older release left them: deleted without a word to any AI note.
+    await db.run('UPDATE chat_messages SET is_deleted = 1, deleted_at = ov_now() WHERE id = ANY(?)', [[mine, relayed, anon]]);
+    assert.strictEqual(await forgetWords.catchUpDeleted(db), 3);
+    assert.strictEqual(await summary('user', bob.id), undefined, "the account's notes go");
+    assert.strictEqual(await summary('relay', ru), undefined, "the relayed name's notes go");
+    assert.strictEqual(await summary('anon', 4433), undefined, "the anon's notes go");
 });
