@@ -334,6 +334,7 @@ function createLogRoutes({ config, terms = null }) {
 
     // What the one search box offers under itself as you type (openvibe-shared ov-searchbox): a name that has public lines as
     // "Everything NAME said" (the archive's own person read, so only a name the log shows), and the words as a search.
+    // The answer never says the typed words back: the box shows them itself, and nothing the asker sent comes back as text.
     router.get('/logs/suggest', wrap(async (req, res) => {
         const q = String(one(req.query.q) || '').trim().slice(0, 80);
         res.set('Cache-Control', 'no-store');
@@ -343,7 +344,7 @@ function createLogRoutes({ config, terms = null }) {
         const href = name && `${personPath(who.kind === 'account' && who.subjectId ? who.subjectId : q)}${who.kind === 'relay' && who.platform ? `?platform=${encodeURIComponent(who.platform)}` : ''}`;
         return res.json({ sections: [
             ...(name ? [{ id: 'people', label: 'People', items: [{ label: `Everything ${name} said`, url: href, icon: 'person' }] }] : []),
-            { id: 'words', label: 'Words', items: [{ label: `Search for “${q}”`, url: `/logs/search?q=${encodeURIComponent(q)}`, icon: 'search' }] },
+            { id: 'words', label: 'Words', items: [{ label: 'Search the lines for these words', url: `/logs/search?q=${encodeURIComponent(q)}`, icon: 'search' }] },
         ] });
     }));
 
