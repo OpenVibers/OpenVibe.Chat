@@ -40,6 +40,12 @@ const CSS = `.ov-logs{--l:color-mix(in srgb,currentColor 13%,transparent);--soft
 .ov-logs-list>.ov-logs-day:first-child{margin-top:.2rem}
 .ov-logs-in{gap:.4rem;margin:.75rem 0 .15rem;padding-left:.4rem}
 .ov-logs-day+.ov-logs-in{margin-top:.2rem}
+/* The room's line on a phone (12-31: a long name squeezed its badge to "R S" and broke "RobotStreame r"): the badge and the
+   site keep their words, the name takes what is left on one line. Its span clips, so the link's tap area stays whole. */
+.ov-logs-in>:not(a,span:not([class])),.ov-logs-in>small{flex:none;font-size:inherit;white-space:nowrap}
+.ov-logs-in>a,.ov-logs-in>span:not([class]){min-width:0}
+.ov-logs-in>a{display:flex}.ov-logs-by small{font-size:inherit}
+.ov-logs-in>a>span,.ov-logs-in>span:not([class]){overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .ov-logs-target{background:color-mix(in srgb,var(--accent,currentColor) 15%,transparent);box-shadow:inset 3px 0 var(--accent,currentColor)}
 .ov-logs-quote{margin:0 0 1.4rem;padding:1.15rem 1.15rem 1rem;border:1px solid var(--l);border-radius:1rem;background:var(--soft)}
 .ov-logs-quote blockquote{margin:0;padding:0;border:0;font-size:clamp(1.3rem,5.4vw,1.85rem);line-height:1.28;font-weight:650;letter-spacing:-.01em;overflow-wrap:anywhere;white-space:pre-wrap}
@@ -271,7 +277,7 @@ function placeOf(m, tz = null) {
     }
     return { key: `${m.source}|${m.roomId || ''}`, name: m.source === 'room' ? 'A public room' : 'A stream chat', href: null, platform: null };
 }
-const placeHtml = (p) => `${p.platform ? platformMark(p.platform) : icon(p.key === 'global' ? 'globe' : 'hash')} ${p.href ? `<a href="${esc(p.href)}">${esc(p.name)}</a>` : esc(p.name)}${p.platform ? ` on ${esc(platformName(p.platform))}` : ''}`;
+const placeHtml = (p) => `${p.platform ? platformMark(p.platform) : icon(p.key === 'global' ? 'globe' : 'hash')} ${p.href ? `<a href="${esc(p.href)}"><span>${esc(p.name)}</span></a>` : `<span>${esc(p.name)}</span>`}${p.platform ? ` <small>on ${esc(platformName(p.platform))}</small>` : ''}`;
 
 // What a person typed keeps Chat's Markdown-style syntax as typed and is escaped into one ordinary span, so the term
 // linker's HTML exclusions (code, links, headings, quotes) cannot see it. These parts are not the writer's prose: ```
