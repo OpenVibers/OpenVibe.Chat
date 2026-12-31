@@ -450,13 +450,35 @@ async function _oweGlobalFiles(ids) {
 /**
  * The words of lines deleted for good (a moderator's delete, a purge by time or by person, a writer's own delete) leave
  * the global and channel AI summaries that quote them and their timeline events, in the delete's transaction, as a line
- * taken out of the public log does (server/ai/forget-words.js). The lines are stamped ai_forgotten_at, so the job's write
+ * taken out of the public log does (server/ai/forget-words.js), and so do the AI notes about the person who wrote them
+ * (an account's, a relayed name's, an anon's). The lines are stamped ai_forgotten_at, so the job's write
  * drops what the AI answered of one deleted while it was answering. A forget that fails fails the delete: nothing is shown
  * gone while a summary still quotes it. Holding a line back and the expiry sweep (its words are cleared) forget nothing.
  */
 async function _forgetDeleted(ids) {
     const list = [...new Set((ids || []).map(Number).filter((n) => Number.isSafeInteger(n) && n > 0))];
-    if (list.length) await require('../ai/forget-words').lines(module.exports, { chat: list });
+    if (!list.length) return;
+    // The writers' own AI notes were made from these lines and go with them, as with a line taken out of the log on request
+    // (server/archive/removal.js), in the same order of locks: a relayed name's notes, the summaries, an account's notes.
+    // An anon's profile goes under its summary lock, which its write takes too (server/ai/chat-ai.js _refreshAnon).
+    const authors = await all(`SELECT DISTINCT user_id, CASE WHEN user_id IS NULL THEN anon_id END AS anon_id,
+        CASE WHEN user_id IS NULL THEN source_platform END AS platform, CASE WHEN user_id IS NULL AND source_platform IS NOT NULL THEN username END AS username
+        FROM chat_messages WHERE id = ANY(?)`, [list]);
+    const relayed = new Set(), accounts = new Set(), anons = new Set();
+    for (const a of authors) {
+        if (a.user_id != null) accounts.add(Number(a.user_id));
+        else if (a.platform) relayed.add(`${String(a.platform).toLowerCase()}\n${String(a.username || '').replace(/^\s*\[[A-Za-z]+\]\s*/, '').toLowerCase()}`);
+        else if (anonSubjectId(a.anon_id)) anons.add(anonSubjectId(a.anon_id));
+    }
+    for (const k of [...relayed].sort()) { const [platform, name] = k.split('\n'); await forgetRelayNotes(platform, name); }
+    const forgetWords = require('../ai/forget-words');
+    await forgetWords.lines(module.exports, { chat: list });
+    for (const uid of [...accounts].sort((a, b) => a - b)) await require('../ai/person-memory').forgetRemovedLine(uid);
+    for (const sid of [...anons].sort((a, b) => a - b)) {
+        await forgetWords.lock(module.exports, 'anon', sid);
+        await run("DELETE FROM chat_ai_summaries WHERE scope = 'anon' AND subject_id = ?", [sid]);
+        await run("DELETE FROM chat_timeline_events WHERE scope = 'anon' AND subject_id = ?", [sid]);
+    }
 }
 async function deleteChatMessage(id, deletedBy = null) {
     return await transaction(async () => {

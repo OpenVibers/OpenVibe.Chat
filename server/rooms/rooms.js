@@ -521,6 +521,8 @@ async function postSteps(room, user, text, { now = Date.now(), ai = true, timezo
             // Taken back with its files owed to Media (the ones it kept already, and this one), then asked.
             const owed = await db.tx(async () => {
                 await db.run('UPDATE room_messages SET is_deleted = 1, deleted_by = ? WHERE id = ?', [user.id, id]);
+                // A delete like any other: an AI pass in the meantime may have read it (server/ai/forget-words.js).
+                await require('../ai/forget-words').lines(db, { room: [id] });
                 return await require('../media/attachment-deletes').owe(await messageAttachments.rowsOf(id));
             });
             takenBack = true;
