@@ -118,4 +118,23 @@ t('a room: a message deleted while it waited is not answered; one still there is
     assert.strictEqual(turns.length, start + 3, 'one more answer for the two messages, not two');
 });
 
+t('a room: of two waiting messages only the newest is taken back; the older one is still answered, once', async () => {
+    gate.hold = true;
+    const start = turns.length;
+    const had = (await aiMessages('kitchen-two')).length;
+    assert.strictEqual((await api('POST', '/kitchen-two/messages', ann, { message: '@pantry rice?' })).status, 201);
+    await until(() => turns.length === start + 1, 'the first answer starts');
+    assert.strictEqual((await api('POST', '/kitchen-two/messages', ann, { message: '@pantry brown or white?' })).status, 201);
+    const gone = await api('POST', '/kitchen-two/messages', bob, { message: '@pantry or noodles?' });
+    assert.strictEqual(gone.status, 201, gone.text);
+    await sleep(100);
+    assert.strictEqual((await api('DELETE', `/kitchen-two/messages/${gone.body.id || gone.body.message.id}`, bob)).status < 300, true, 'bob takes back only the newest');
+    gate.release();
+    await until(async () => (await aiMessages('kitchen-two')).length === had + 2, 'the older waiting message is answered');
+    assert.ok(asked(start + 1).includes('brown or white?'), 'the answer is to the older message, which is still there');
+    assert.ok(!asked(start + 1).includes('or noodles?'), 'not to the one taken back');
+    await sleep(200);
+    assert.strictEqual(turns.length, start + 2, 'one more answer, not one per waiting message');
+});
+
 t.run(async () => { aiClient._reset(); aiMembers._reset(); if (h && h.close) await h.close(); });
