@@ -52,6 +52,7 @@ const PER_PERSON_HOUR_VIBE = 60;
 const MAX_TOOL_ROUNDS = 3;
 const MAX_CALLS_PER_ROUND = 4;
 const inFlight = new Set();          // room ids with an answer being written
+const waiting = new Map();          // room id → the newest message posted while its answer was written (answerAgain)
 const stoppers = new Map();          // a Vibe chat's room id → the AbortController of the answer being written (stop())
 const personHour = new Map();        // `${room}:${user}` → [timestamps]
 
@@ -462,23 +463,32 @@ async function afterPost(room, message, user, deps = {}) {
         if (task) await countReply(room);
         return task;
     }
-    if (inFlight.has(room.id)) return null;
-    const own = member.engine === 'own' && member.engine_subject;
-    if (vibe) {
-        if (!personOk(room.id, user.id, Date.now(), { vibe: true })) return await say('That is a lot of messages in one hour. Give me a few minutes, then ask again.');
-        if (!own && await require('./vibe').repliesToday(user) >= config.ai.vibeRepliesPerDay) {
-            return await say(`I have answered you ${config.ai.vibeRepliesPerDay} times today, which is the free limit. It resets at midnight UTC.`);
-        }
-    } else {
-        if (!personOk(room.id, user.id, Date.now())) return null;
-        if (!own && await repliesToday(room) >= config.ai.memberRepliesPerDay) {
-            return await say(`I have answered ${config.ai.memberRepliesPerDay} times in this room today, which is my limit. Ask me again tomorrow.`);
-        }
+    // One answer at a time in a room, taken before anything more is awaited, so two calls at once never both answer.
+    // A message posted while one is written (deps.later: rooms.post, whose caller does not wait for the answer) is kept
+    // as the room's next: when this answer ends, it is answered once more if it came after the history this one read.
+    if (inFlight.has(room.id)) {
+        const prev = waiting.get(room.id);
+        if (deps.later && (!prev || Number(message.id) > Number(prev.message.id))) waiting.set(room.id, { message, user, deps });
+        return null;
     }
     inFlight.add(room.id);
+    const turn = { read: null };   // the newest message id the answer's history held (null: it never read one)
+    const own = member.engine === 'own' && member.engine_subject;
     try {
+        if (vibe) {
+            if (!personOk(room.id, user.id, Date.now(), { vibe: true })) return await say('That is a lot of messages in one hour. Give me a few minutes, then ask again.');
+            if (!own && await require('./vibe').repliesToday(user) >= config.ai.vibeRepliesPerDay) {
+                return await say(`I have answered you ${config.ai.vibeRepliesPerDay} times today, which is the free limit. It resets at midnight UTC.`);
+            }
+        } else {
+            if (!personOk(room.id, user.id, Date.now())) return null;
+            if (!own && await repliesToday(room) >= config.ai.memberRepliesPerDay) {
+                return await say(`I have answered ${config.ai.memberRepliesPerDay} times in this room today, which is my limit. Ask me again tomorrow.`);
+            }
+        }
         broadcast({ type: 'room_ai_typing', room: room.slug, name: member.name });
         const history = await rooms.history(room, { limit: TRANSCRIPT });
+        turn.read = history.reduce((top, m) => Math.max(top, Number(m.id) || 0), 0);
         const context = await contextFor(member);
         // What OpenVibe AI said when it last refused this turn (ai/client.js refusalOf): Vibe's receipt when no answer comes.
         let refusal = null;
@@ -621,7 +631,29 @@ async function afterPost(room, message, user, deps = {}) {
     } finally {
         inFlight.delete(room.id);
         stoppers.delete(room.id);
+        const next = waiting.get(room.id);
+        waiting.delete(room.id);
+        if (next && (turn.read === null || Number(next.message.id) > turn.read)) {
+            setImmediate(() => { answerAgain(room.id, next).catch((err) => console.warn(`[Chat AI members] room ${room.id}: ${(err && err.message) || err}`)); });
+        }
     }
+}
+
+/**
+ * A person wrote while the room's answer was written, after the history it read: that message is answered once more,
+ * with the room, the message and the person's right to post there read again (archived, deleted, a ban or a role taken
+ * back in the meantime: no answer). afterPost reads the members, the switch and the limits again itself.
+ */
+async function answerAgain(roomId, { message, user, deps }) {
+    const rooms = require('./rooms');
+    const room = await rooms.byId(roomId);
+    if (!room) return null;
+    const now = await rooms.messageById(message.id);
+    if (!now || Number(now.is_deleted) || Number(now.room_id) !== Number(roomId)) return null;
+    if (rooms.siteBanned(user)) return null;
+    const a = await rooms.access(room, user);
+    if (!a.post && !(deps.agentView && a.kind === 'agent_stream' && a.read && a.role !== 'blocked')) return null;
+    return await afterPost(room, now, user, deps);
 }
 
 /**
@@ -685,6 +717,6 @@ const toWire = (m) => ({
     engine: m.engine || 'openvibe', model: modelOf(m), created_at: m.created_at, updated_at: m.updated_at,
 });
 
-function _reset() { inFlight.clear(); personHour.clear(); stoppers.clear(); }
+function _reset() { inFlight.clear(); waiting.clear(); personHour.clear(); stoppers.clear(); }
 
 module.exports = { PLAN_DAY, STOPPED_MARK, STOPPED_EMPTY, HELD_NOTICE, heldToLength, MAX_PER_ROOM, LIMITS, AiMemberError, enabled, actorMembersEnabled, list, byId, add, update, remove, dropKey, relabelKey, modelOf, mentioned, handleOf, afterPost, stop, transcriptOf, vibePrompt, toWire, _reset };

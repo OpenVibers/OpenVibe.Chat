@@ -1,0 +1,121 @@
+'use strict';
+/**
+ * A message sent while Vibe (or a room's AI member) is still answering is answered too (server/rooms/ai-members.js
+ * afterPost, answerAgain): the call that finds an answer running marks the room, and when that answer ends the newest
+ * message written after the history it read gets an answer of its own. The first answer is held open by the fake AI
+ * below, so the second message really comes while it is written. Two calls at once still make one answer; the same
+ * message again, or one deleted while it waited, gets none.
+ */
+const assert = require('assert');
+const { ids } = require('openvibe-contracts');
+const { boot, suite } = require('./helpers');
+
+const t = suite('AI members: a message written while an answer is written');
+let h, aiClient, aiMembers, ann, bob;
+const turns = [];
+// While `gate.hold` is on, each chat.member.turn waits for gate.release(); every answer says which turn it was.
+const gate = { hold: false, waiters: [], release() { this.hold = false; for (const w of this.waiters.splice(0)) w(); } };
+const say = (content) => ({ choices: [{ index: 0, message: { role: 'assistant', content }, finish_reason: 'stop' }] });
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+async function until(fn, label) {
+    for (let i = 0; i < 120; i++) { const v = await fn(); if (v) return v; await sleep(25); }
+    throw new Error(`timed out: ${label}`);
+}
+const api = (method, path, u, body) => h.http(method, `/api/chat/rooms${path}`, { token: u.token, body });
+const aiMessages = async (slug, u = ann) => ((await api('GET', `/${slug}/messages`, u)).body.messages || []).filter((m) => m.ai_member_id).map((m) => m.message).reverse();
+const asked = (i) => { const m = turns[i].input.messages; return JSON.stringify(m[m.length - 1].content); };
+
+t('boot', async () => {
+    h = await boot({ env: { CHAT_WEB_URL: 'https://openvibe.chat' } });
+    aiClient = require('../server/ai/client');
+    aiMembers = require('../server/rooms/ai-members');
+    ann = h.addUser('ann', { subject: ids.newId('user') });
+    bob = h.addUser('bob', { subject: ids.newId('user') });
+    for (const u of [ann, bob]) await h.ctx.upsertUser(h.live.users.get(u.id));
+    aiClient._setClient({
+        runs: {
+            create: async (workflow, input) => {
+                if (workflow !== 'chat.member.turn') return { run: { status: 'succeeded', output: { text: 'plain' } } };
+                turns.push({ input: JSON.parse(JSON.stringify(input)) });
+                const n = turns.length;
+                if (gate.hold) await new Promise((r) => gate.waiters.push(r));
+                return { run: { status: 'succeeded', output: say(`Answer ${n}.`) } };
+            },
+        },
+    });
+    assert.strictEqual((await api('POST', '/', ann, { name: 'Kitchen Two', visibility: 'public' })).status, 201);
+    assert.strictEqual((await api('POST', '/kitchen-two/ai-members', ann, { name: 'Pantry' })).status, 201);
+    assert.strictEqual((await api('POST', '/kitchen-two/join', bob, {})).status, 200);
+});
+
+t('Vibe: a question sent while "hi" is answered gets its own answer when that one is done', async () => {
+    gate.hold = true;
+    const before = turns.length;
+    const first = await h.http('POST', '/api/chat/vibe', { token: ann.token, body: { message: 'hi' } });
+    assert.strictEqual(first.status, 201, first.text);
+    const slug = first.body.room.slug;
+    await until(() => turns.length === before + 1, 'the first answer starts');
+    const start = before;
+    const second = await api('POST', `/${slug}/messages`, ann, { message: 'What is the capital of Peru?' });
+    assert.strictEqual(second.status, 201, second.text);
+    await sleep(150);
+    assert.strictEqual(turns.length, start + 1, 'one answer at a time');
+    gate.release();
+    const said = await until(async () => { const m = await aiMessages(slug); return m.length >= 2 ? m : null; }, 'Vibe answers the question too');
+    assert.strictEqual(turns.length, start + 2, 'one more answer, for the newer message');
+    assert.ok(asked(start + 1).includes('What is the capital of Peru?'), 'the second answer is to the question');
+    assert.deepStrictEqual(said, [`Answer ${start + 1}.`, `Answer ${start + 2}.`]);
+    await sleep(150);
+    assert.strictEqual(turns.length, start + 2, 'and nothing runs after that');
+});
+
+t('a room: two calls at once make one answer; the message the answer read, sent again, makes none', async () => {
+    const room = await h.db.get("SELECT * FROM rooms WHERE slug = 'kitchen-two'");
+    const user = await h.db.get('SELECT * FROM ctx_users WHERE id = ?', [ann.id]);
+    const posted = await require('../server/rooms/rooms').post(room, user, '@pantry what is for lunch?', { ai: false });
+    gate.hold = true;
+    const start = turns.length;
+    const runs = [aiMembers.afterPost(room, posted, user, { later: true }), aiMembers.afterPost(room, posted, user, { later: true })];
+    await until(() => turns.length > start, 'an answer starts');
+    await sleep(150);
+    assert.strictEqual(turns.length, start + 1, 'two calls at once start one answer');
+    // The very same message once more while it is answered (a retry of the same send): the answer already read it.
+    const again = await aiMembers.afterPost(room, posted, user, { later: true });
+    assert.strictEqual(again, null, 'it waits on the running answer');
+    gate.release();
+    const done = await Promise.all(runs);
+    assert.strictEqual(done.filter(Boolean).length, 1, 'one of the two calls answered');
+    await sleep(200);
+    assert.strictEqual(turns.length, start + 1, 'one answer, and no second one for a message it read');
+    assert.deepStrictEqual(await aiMessages('kitchen-two'), [`Answer ${start + 1}.`]);
+});
+
+t('a room: a message deleted while it waited is not answered; one still there is, once', async () => {
+    gate.hold = true;
+    const start = turns.length;
+    const had = (await aiMessages('kitchen-two')).length;
+    assert.strictEqual((await api('POST', '/kitchen-two/messages', ann, { message: '@pantry soup ideas?' })).status, 201);
+    await until(() => turns.length === start + 1, 'the first answer starts');
+    const gone = await api('POST', '/kitchen-two/messages', bob, { message: '@pantry and bread?' });
+    assert.strictEqual(gone.status, 201, gone.text);
+    await sleep(100);
+    assert.strictEqual((await api('DELETE', `/kitchen-two/messages/${gone.body.id || gone.body.message.id}`, bob)).status < 300, true, 'bob takes it back');
+    gate.release();
+    await until(async () => (await aiMessages('kitchen-two')).length === had + 1, 'the first answer is posted');
+    await sleep(200);
+    assert.strictEqual(turns.length, start + 1, 'the deleted message gets no answer');
+
+    gate.hold = true;
+    assert.strictEqual((await api('POST', '/kitchen-two/messages', ann, { message: '@pantry pasta?' })).status, 201);
+    await until(() => turns.length === start + 2, 'the next answer starts');
+    assert.strictEqual((await api('POST', '/kitchen-two/messages', bob, { message: '@pantry with tomatoes?' })).status, 201);
+    assert.strictEqual((await api('POST', '/kitchen-two/messages', bob, { message: '@pantry or cream?' })).status, 201);
+    await sleep(100);
+    gate.release();
+    await until(async () => (await aiMessages('kitchen-two')).length === had + 3, 'the newest waiting message is answered');
+    assert.ok(asked(start + 2).includes('or cream?'), 'the answer is to the newest message, which read both');
+    await sleep(200);
+    assert.strictEqual(turns.length, start + 3, 'one more answer for the two messages, not two');
+});
+
+t.run(async () => { aiClient._reset(); aiMembers._reset(); if (h && h.close) await h.close(); });
