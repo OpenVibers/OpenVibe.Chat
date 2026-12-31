@@ -3205,7 +3205,10 @@
       close();
       var handle = a.getAttribute('data-handle'), subject = a.getAttribute('data-subject'); if (!handle || !OV_SUBJECT.test(subject)) return;
       var li = a.closest('.oc-msg, .oc-bubble-row');
-      var shown = String((a.querySelector('.oc-name-text') || a).textContent || '').trim() || handle;
+      // Shared's temporary name particles are visual only. Read a copy without them, not the live name's text.
+      var plain = (a.querySelector('.oc-name-text') || a).cloneNode(true);
+      Array.prototype.forEach.call(plain.querySelectorAll('.ov-px-p'), function (p) { p.remove(); });
+      var shown = String(plain.textContent || '').trim() || handle;
       from = a;
       card = el('div', 'oc-pcard'); card.setAttribute('role', 'dialog'); card.setAttribute('aria-label', shown);
       var nc = a.style.getPropertyValue('--nc'); if (nc && nc !== 'inherit') card.style.setProperty('--nc', nc);
