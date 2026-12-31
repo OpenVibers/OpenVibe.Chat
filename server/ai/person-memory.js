@@ -5,6 +5,7 @@
 const db = require('../db/database');
 const consent = require('../net/consent');
 const ai = require('./client');
+const hard = require('./hard-moments');
 
 const CAP_USD = 0.25;
 const RESERVE_USD = 0.01;
@@ -137,7 +138,7 @@ async function summarize(source, prior, level, period) {
             await db.run(`INSERT INTO person_chat_memory_spend (day, spent_usd, calls) VALUES (?, ?, 1)
                 ON CONFLICT (day) DO UPDATE SET spent_usd = person_chat_memory_spend.spent_usd + excluded.spent_usd, calls = person_chat_memory_spend.calls + 1`,
             [new Date().toISOString().slice(0, 10), Math.max(cost, 0.000001)]);
-        } });
+        } }).then(hard.checked);   // a note that speaks of somebody's hard moment is not kept (server/ai/hard-moments.js)
     } catch { return null; }
 }
 
@@ -196,8 +197,9 @@ async function processDay(c) {
         await forget(c.user_id, false);
         return;
     }
-    // Mentions can name a person who opted out; strip them from the model input.
-    const source = allowed.map(m => ({ message: text(m.message, 200).replace(/@[A-Za-z0-9_]+/g, '@someone'), timestamp: m.timestamp, stream_id: m.stream_id }));
+    // Mentions can name a person who opted out; strip them from the model input. A hard moment and the lines around it are not
+    // read at all (server/ai/hard-moments.js): a day of nothing else keeps only its count.
+    const source = hard.leaveOut(allowed).map(m => ({ message: text(m.message, 200).replace(/@[A-Za-z0-9_]+/g, '@someone'), timestamp: m.timestamp, stream_id: m.stream_id }));
     const replyIds = [...new Set(allowed.map(m => Number(m.reply_to_id || 0)).filter(Boolean))];
     if (replyIds.length) {
         const peers = await db.all(`SELECT target.id, u.username, u.subject_id, COALESCE(s.opted_out, 0) AS opted_out
@@ -207,9 +209,9 @@ async function processDay(c) {
         const consented = await consent.allowedSubjects(peers.map(p => p.subject_id));
         const names = peers.filter(p => !Number(p.opted_out) && consented.has(p.subject_id) && p.username)
             .map(p => String(p.username)).slice(0, 8);
-        if (names.length) source[0].people = names;
+        if (names.length && source.length) source[0].people = names;
     }
-    const model = await summarize(source, prior, 'day', c.period_start);
+    const model = source.length ? await summarize(source, prior, 'day', c.period_start) : null;
     if (!await save(c.user_id, c.channel_user_id, 'day', c.period_start,
         build(source, model, prior, Number(prior?.message_count || 0) + allowed.length, messages[messages.length - 1].id), began)) return;
     // A closed day is due for rollup only after its final raw batch. This avoids five

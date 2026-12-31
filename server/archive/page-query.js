@@ -37,6 +37,33 @@ function archivePageQuery(branches, { after, before, cursor, dir, limit }) {
     return { sql: `SELECT * FROM (${parts.join(' UNION ALL ')}) AS _u ORDER BY ov_ts(_u.ts) ${dir}, _u.numeric_id ${dir}, _u.source ${dir} LIMIT ?`, params };
 }
 
+/** The UTC days on which one branch has rows that pass all of its rules, as a skip scan down its time index: each step is one
+ * ORDER BY key LIMIT 1 probe from the edge of the day before (or after), which stops at the first public row, so the read
+ * costs about one index probe per day with lines instead of a read of every line. `from` is a UTC day: 'desc' answers the days
+ * before it, 'asc' that day and the ones after, never `until` or later. Rows whose time is not an absolute one (archive_sort_ts
+ * NULL, a small indexed set) are read apart by ov_ts, as archivePageQuery reads them. Two statements; the caller merges them. */
+function archiveDaysQuery(branch, { from, until = null, dir = 'desc', limit }) {
+    const key = `archive_sort_ts(${branch.tsExpr})`, old = `ov_ts(${branch.tsExpr})`;
+    const desc = dir !== 'asc';
+    const start = `${from} 00:00:00`, stop = until ? `${until} 00:00:00` : null;
+    const rules = branch.parts.join(' AND ');
+    const step = (edge) => `(SELECT ${key} FROM ${branch.from} WHERE ${rules} AND ${key} IS NOT NULL AND ${key} ${desc ? '<' : '>='} ${edge}`
+        + `${stop ? ` AND ${key} < ?::timestamp` : ''} ORDER BY ${key} ${desc ? 'DESC' : 'ASC'}, ${branch.idExpr} ${desc ? 'DESC' : 'ASC'} LIMIT 1)`;
+    const bind = () => [...branch.params, ...(stop ? [stop] : [])];
+    const walk = {
+        sql: `WITH RECURSIVE walk(k) AS (SELECT ${step('?::timestamp')}
+            UNION ALL SELECT ${step(desc ? "date_trunc('day', walk.k)" : "date_trunc('day', walk.k) + interval '1 day'")} FROM walk WHERE walk.k IS NOT NULL)
+            SELECT to_char(k, 'YYYY-MM-DD') AS day FROM walk WHERE k IS NOT NULL LIMIT ?`,
+        params: [...branch.params, start, ...(stop ? [stop] : []), ...bind(), limit],
+    };
+    const odd = {
+        sql: `SELECT DISTINCT to_char(${old}, 'YYYY-MM-DD') AS day FROM ${branch.from} WHERE ${rules} AND ${key} IS NULL AND ${old} ${desc ? '<' : '>='} ?::timestamp`
+            + `${stop ? ` AND ${old} < ?::timestamp` : ''}`,
+        params: [...branch.params, start, ...(stop ? [stop] : [])],
+    };
+    return [walk, odd];
+}
+
 // The windows of candidates for a line's context: 64, 256, 1024, 4096 rows, then the one full read (a line beside a long run
 // of lines that are not public, such as old lines of accounts without a Network subject, costs what it cost before).
 const WINDOWS = [64, 256, 1024, 4096];
@@ -76,4 +103,4 @@ async function readArchiveNeighbours(db, branch, { ts, id, dir, n }, { windows =
     [...branch.params, found, ...branch.params, ts, ts, id, n, n]);
 }
 
-module.exports = { archivePageQuery, readArchiveNeighbours };
+module.exports = { archivePageQuery, archiveDaysQuery, readArchiveNeighbours };

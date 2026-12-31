@@ -122,6 +122,7 @@ function defaultModerationSettings(channelId) {
         sound_min_pitch_cents: -1200,
         sound_max_pitch_cents: 1200,
         sub_only: 0,
+        help_notice_enabled: 1,   // the owner hears it when somebody in the chat may need help (server/chat/help-notice.js)
     };
 }
 
