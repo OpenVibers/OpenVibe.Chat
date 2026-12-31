@@ -115,7 +115,9 @@ const openPicker = async (p) => {
 };
 
 const GEO = "(() => { const btn = document.getElementById('oc-emote-btn'); const br = btn.getBoundingClientRect(); const panel = document.querySelector('.oc-emote-panel'); const choices = [...document.querySelectorAll('.oc-emote-choice')]; const pr = panel.getBoundingClientRect(); const fr = document.getElementById('oc-compose').getBoundingClientRect(); return { trigger: [Math.round(br.width), Math.round(br.height)], heights: choices.map((c) => Math.round(c.getBoundingClientRect().height)), widths: choices.map((c) => Math.round(c.getBoundingClientRect().width)), srcs: choices.map((c) => { const i = c.querySelector('img'); return i ? i.getAttribute('src') : ''; }), drawn: choices.map((c) => { const i = c.querySelector('img'); return !!(i && i.complete && i.naturalWidth > 0); }), above: pr.bottom <= fr.top + 1, shown: panel.getClientRects().length > 0, onScreen: pr.top >= 0 && pr.bottom <= window.innerHeight && pr.left >= 0 && pr.right <= window.innerWidth, screen: [window.innerWidth, window.innerHeight] }; })()";
-const SEND = "(() => { const s = document.querySelector('.oc-send'); const cs = getComputedStyle(s); return { empty: document.getElementById('oc-compose').classList.contains('is-empty'), bg: cs.backgroundColor, tr: cs.transform, value: document.getElementById('oc-input').value }; })()";
+// The Send button as drawn: its colours, its transform and its size on the screen (the transform included), and whether
+// the page is under a finger (the harness emulates touch below 700 px).
+const SEND = "(() => { const s = document.querySelector('.oc-send'); const cs = getComputedStyle(s); const r = s.getBoundingClientRect(); return { empty: document.getElementById('oc-compose').classList.contains('is-empty'), bg: cs.backgroundColor, color: cs.color, tr: cs.transform, size: [r.width, r.height], coarse: matchMedia('(pointer: coarse)').matches, value: document.getElementById('oc-input').value }; })()";
 
 (async () => {
     await new Promise((ok) => server.listen(0, '127.0.0.1', ok));
@@ -164,7 +166,19 @@ const SEND = "(() => { const s = document.querySelector('.oc-send'); const cs = 
                 const lit = await p.evaluate(SEND);
                 assert.strictEqual(lit.value, 'ovWave', where + ': the code is in the box');
                 assert.strictEqual(lit.empty, false, where + ': a pick lights Send');
-                assert.notStrictEqual(lit.tr, grey.tr, where + ': the Send button follows the draft: ' + grey.tr + ' then ' + lit.tr);
+                // send-follows-draft: Send changes colour with the draft at every width. Under a finger it keeps its 44 px
+                // empty and filled (chat.css: no scale(.9) on a coarse pointer, as the shared box's Send); with a mouse
+                // the empty Send is still drawn a little smaller.
+                assert.strictEqual(grey.coarse, width < 700, where + ': the harness emulates touch below 700 px');
+                assert.notStrictEqual(lit.bg, grey.bg, where + ': send-follows-draft: the Send fill follows the draft: ' + grey.bg + ' then ' + lit.bg);
+                assert.notStrictEqual(lit.color, grey.color, where + ': send-follows-draft: the Send ink follows the draft: ' + grey.color + ' then ' + lit.color);
+                if (grey.coarse) {
+                    for (const [state, s] of [['empty', grey], ['filled', lit]]) {
+                        assert.ok(s.size[0] >= 44 && s.size[1] >= 44, where + ': send-follows-draft: the ' + state + ' Send stays a finger wide: ' + s.size.join('x') + ' ' + s.tr);
+                    }
+                } else {
+                    assert.notStrictEqual(lit.tr, grey.tr, where + ': send-follows-draft: with a mouse the Send scale follows the draft: ' + grey.tr + ' then ' + lit.tr);
+                }
 
                 // near-cap-unselected-text: the box allows 500 characters and a near-full draft (496, the caret inside it)
                 // has no room for a six-character emote. Every character the person wrote stays, the picker stays open

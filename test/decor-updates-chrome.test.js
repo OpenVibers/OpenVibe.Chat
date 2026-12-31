@@ -8,7 +8,6 @@ const assert = require('assert');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const http = require('http');
 const b = require('openvibe-shared/browser-harness');
 const { BUILTIN_THEMES } = require('openvibe-shared/builtin-themes');
 const { ids } = require('openvibe-contracts');
@@ -36,9 +35,7 @@ const R3 = 'room clear row';
 const MEDIA = 'med_01JZ00000000000000000000B1';
 let sepSeq = 0;
 
-const freePort = () => new Promise((resolve) => {
-    const s = http.createServer().listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => resolve(p)); });
-});
+const { freePort } = require('./helpers/free-port');
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 async function waitUntil(fn, label, ms = 12000) {
     const end = Date.now() + ms;

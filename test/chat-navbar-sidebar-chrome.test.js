@@ -48,11 +48,7 @@ const until = async (p, expr, ms = 8000, label = '') => {
     throw new Error((label ? label + ': ' : '') + 'Timed out: ' + expr);
 };
 const json = async (p, expr) => JSON.parse(await p.evaluate('JSON.stringify(' + expr + ')'));
-const freePort = () => new Promise((ok, fail) => {
-    const s = http.createServer();
-    s.once('error', fail);
-    s.listen(0, '127.0.0.1', () => { const port = s.address().port; s.close(() => ok(port)); });
-});
+const { freePort } = require('./helpers/free-port');
 
 const NAV_LINKS = [{ label: 'Global chat', href: '/' }];
 const navOpts = { mount: '#navbar-mount', service: 'chat', apiBase: 'https://openvibe.network', links: NAV_LINKS, dock: false, messages: false, recent: false, silentLogin: false, fedcm: false, notificationsRealtime: false, speculate: false };

@@ -12,7 +12,6 @@ if (process.env.OV_SKIP_BROWSER === '1' || !b.findChrome()) {
 }
 const { boot } = require('./helpers');
 const { ids } = require('openvibe-contracts');
-const { atLeast, hitTarget } = require('./helpers/hit-target');
 
 const FIRST = 9182, RUNTIME = 9183, BROKEN = 9184, PREVIEW = 9185, ROOM = 9187;
 const LIVE_AVATAR = 'https://openvibe.media/o/med_01M6SV8E153JZRS9AJHBGS6XYV';
@@ -94,17 +93,24 @@ async function frameOf(page, base) {
     };
 }
 
-const measure = '(' + function (roomMessage) {
-    const box = (node) => {
-        if (!node) return null;
-        const { x, y, width, height, right, bottom } = node.getBoundingClientRect();
-        // The unrounded CSS box beside the rectangle: a transform cannot add float32 noise to it (helpers/hit-target.js).
-        const s = getComputedStyle(node), add = (...k) => k.reduce((n, p) => n + (parseFloat(s[p]) || 0), 0);
-        const css = (v, ...edges) => Number.isFinite(parseFloat(v)) ? parseFloat(v) + (s.boxSizing === 'border-box' ? 0 : add(...edges)) : null;
-        return { x, y, width, height, right, bottom, mid: y + height / 2,
-            cssWidth: css(s.width, 'paddingLeft', 'paddingRight', 'borderLeftWidth', 'borderRightWidth'),
-            cssHeight: css(s.height, 'paddingTop', 'paddingBottom', 'borderTopWidth', 'borderBottomWidth') };
-    };
+// Chrome lays out in 1/64 px, but getBoundingClientRect hands the edges back through single-precision floats: far down
+// the page (y near 1020) an edge is off by one float step, and a 44 px button measured 43.99994 (CI, 360 px dark, the
+// live card's Reply). Each edge is read back on the layout grid it was placed on, so a size is the size the page drew.
+const layoutBox = function (r) {
+    if (!r) return null;
+    const grid = (v) => Math.round(v * 64) / 64;
+    const x = grid(r.x), y = grid(r.y), right = grid(r.right), bottom = grid(r.bottom);
+    const width = right - x, height = bottom - y;
+    return { x, y, width, height, right, bottom, mid: y + height / 2 };
+};
+// reply-on-grid: the rect CI measured for that Reply is the 44 px it was drawn at. No browser needed.
+{
+    const ci = layoutBox({ x: 69, y: 1020.7422485351562, right: 113, bottom: 1064.7421875 });
+    assert.deepStrictEqual([ci.width, ci.height], [44, 44], 'reply-on-grid: a 44 px button off by one float step reads 44: ' + JSON.stringify(ci));
+    assert.strictEqual(layoutBox({ x: 0, y: 10, right: 44, bottom: 53.5 }).height, 43.5, 'reply-on-grid: a button really drawn short still reads short');
+}
+const measure = '(' + function (roomMessage, layoutBox) {
+    const box = (node) => node ? layoutBox(node.getBoundingClientRect()) : null;
     const head = document.querySelector('.oc-col-main > .oc-chan-head');
     const picCards = [...document.querySelectorAll('.oc-ev--live:not(.oc-ev--nopic)')].map((a) => {
         const pic = a.querySelector('img'), title = box(a.querySelector('.oc-ev-title')), go = box(a.querySelector('.oc-ev-go')), rect = box(a);
@@ -174,7 +180,7 @@ const measure = '(' + function (roomMessage) {
         placeholder: getComputedStyle(input, '::placeholder').color, muted,
         overflow: Math.max(document.documentElement.scrollWidth - innerWidth, feed.scrollWidth - feed.clientWidth), width: innerWidth, height: innerHeight,
     };
-}.toString() + ')(' + ROOM + ')';
+}.toString() + ')(' + ROOM + ', ' + layoutBox.toString() + ')';
 
 function assertTitle(f, key) {
     const geometry = JSON.stringify({ text: f.titleText, title: f.title, dot: f.dot, whoWidth: f.hereWidth, overflow: f.overflow });
@@ -423,7 +429,7 @@ const pileOrder = (f) => f.pile.map(face => face.state || (face.guest ? 'guest' 
         assert.equal(f.palette, palettes[theme]['--bg-secondary'], key + ' uses the host’s palette');
         assert.ok(f.toolbar && f.head.height <= (approx < 900 ? 104 : 60), key + ' compact Global toolbar');
         const fits = (r) => r.width > 0 && r.left >= -1 && r.right <= f.width + 1 && r.bottom <= f.height + 1;
-        const hit = (r) => hitTarget(r);
+        const hit = (r) => r.width >= 44 && r.height >= 44;
         assert.equal(f.titleLabel.trim(), approx < 600 ? 'Global' : 'Global chat', key + ' responsive title');
         assert.equal(f.sparkle, approx >= 900, key + ' desktop-only sparkle');
         assertTitle(f, key);
@@ -479,7 +485,7 @@ const pileOrder = (f) => f.pile.map(face => face.state || (face.guest ? 'guest' 
         assert.equal(f.previews.length, 3, key + ' two live Shared previews plus an offline channel');
         assert.ok(f.previews.some(item => item.live && item.reply), key + ' a live address card offers Reply');
         const assertReply = item => {
-            assert.ok(hit(item.reply) && atLeast(item.reply.x, item.card.x) && atLeast(item.card.right, item.reply.right) && atLeast(item.reply.y, item.card.y) && atLeast(item.title.y, item.reply.bottom), key + ' Reply fits above the caption without shifting it: ' + JSON.stringify(item));
+            assert.ok(hit(item.reply) && item.reply.x >= item.card.x && item.reply.right <= item.card.right && item.reply.y >= item.card.y && item.reply.bottom <= item.title.y, key + ' Reply fits above the caption without shifting it: ' + JSON.stringify(item));
             const compact = item.card.width < 300;
             assert.equal(item.replyLabel, !compact, key + ' live preview Reply text only at 300px or wider: ' + JSON.stringify(item));
             assert.equal(item.replyIcon, compact, key + ' narrow live preview has only the Reply icon');
