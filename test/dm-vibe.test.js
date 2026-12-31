@@ -14,6 +14,7 @@ const { boot, suite } = require('./helpers');
 const t = suite('dm vibe');
 let h, ann, bob, conv, config, vibe, dmVibe;
 const asked = [];
+let failTurn = false;   // chat.member.turn fails: the plain reply (chat.member.reply) answers
 const send = (u, message) => h.http('POST', `/api/dm/conversations/${conv}/messages`, { token: u.token, body: { message } });
 const rows = () => h.db.all('SELECT id, sender_id, message, ai_name FROM dm_messages WHERE conversation_id = ? ORDER BY id', [conv]);
 const until = async (fn, ms = 5000) => { const end = Date.now() + ms; for (;;) { const v = await fn(); if (v || Date.now() > end) return v; await new Promise((r) => setTimeout(r, 50)); } };
@@ -28,7 +29,7 @@ t('boot', async () => {
     await h.ctx.upsertUser(h.live.users.get(ann.id));
     await h.ctx.upsertUser(h.live.users.get(bob.id));
     require('../server/ai/client')._setClient({
-        runs: { create: async (workflow, input) => { asked.push(JSON.stringify(input)); return { run: { status: 'succeeded', output: { choices: [{ message: { content: 'The **cube** goes on the map from the [scanner](https://example.org/scan) page.' } }] } } }; } },
+        runs: { create: async (workflow, input) => { asked.push(JSON.stringify(input)); if (failTurn && workflow === 'chat.member.turn') throw new Error('turn down'); return { run: { status: 'succeeded', output: { choices: [{ message: { content: 'The **cube** goes on the map from the [scanner](https://example.org/scan) page.' } }] } } }; } },
     });
     const r = await h.http('POST', '/api/dm/conversations', { token: ann.token, body: { user_ids: [bob.id] } });
     conv = (r.body.conversation || r.body).id;
@@ -58,6 +59,30 @@ t('@vibe: Vibe answers in the conversation, with the conversation as context, ke
     // Bob reads it as Vibe's.
     const page = await h.http('GET', `/api/dm/conversations/${conv}/messages?limit=50`, { token: bob.token });
     assert.ok(page.body.messages.some((m) => m.ai_name === 'Vibe'));
+});
+
+t('the asker\'s Vibe memory never goes into an answer everyone in the conversation reads', async () => {
+    const memory = require('../server/rooms/vibe-memory');
+    const a = h.live.users.get(ann.id);
+    assert.ok((await memory.add(a, 'Ann is planning a surprise party for Bob', { source: 'you' })).note);
+    const room = await h.db.get('SELECT id FROM rooms WHERE owner_id = ? AND assistant_source = ?', [ann.id, `dm:${conv}`]);
+    await h.db.run('UPDATE room_ai_members SET memory = ? WHERE room_id = ?', ['Ann hides the party from Bob', room.id]);
+    const count = async () => (await rows()).filter((m) => m.ai_name).length;
+    for (const fail of [false, true]) {
+        failTurn = fail;
+        asked.length = 0;
+        const had = await count();
+        try {
+            assert.strictEqual((await send(ann, '@vibe what should we do this weekend?')).status, 200);
+            assert.ok(await until(async () => (await count()) > had), 'Vibe answered');
+        } finally { failTurn = false; }
+        const sent = asked.join('\n');
+        assert.ok(sent.includes('what should we do this weekend?'), 'the question went to AI');
+        assert.ok(!sent.includes('surprise party') && !sent.includes('hides the party'), fail ? 'the plain reply carries no notes' : 'the prompt carries no notes');
+        if (fail) assert.ok(sent.includes('"asked_by":'), 'the plain reply answered');
+        if (!fail) assert.ok(sent.includes('- Memory: when they ask you to remember something'), 'the memory stays on: remember still saves');
+    }
+    await memory.clear(a);
 });
 
 t('the allowance spent: one line says so', async () => {

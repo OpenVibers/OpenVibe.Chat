@@ -492,9 +492,13 @@ async function afterPost(room, message, user, deps = {}) {
         // workflows/chat.js): its own transcript, the same turns kept whole or shortened by the same rule.
         const plainTranscript = transcriptOf(seen, vibe ? { each: 6000, total: PLAIN_TRANSCRIPT } : { total: PLAIN_TRANSCRIPT }) || '(no earlier messages)';
         const askedBy = (user.display_name || user.username || 'someone').slice(0, 80);
-        // Vibe's memory of the person (server/rooms/vibe-memory.js): only in their own chat, and only while it is on.
+        // Vibe's memory of the person (server/rooms/vibe-memory.js): only in their own chat, and only while it is on. An
+        // answer others read (deps.shared: @vibe in a DM, server/chat/dm-vibe.js) never sees their notes, nor the notes
+        // they gave Vibe in that chat (member.memory): '' keeps the memory on (remember still saves) with no notes read.
         const vibeMemory = require('./vibe-memory');
-        const memory = vibe && Number(room.owner_id) === Number(user.id) ? await vibeMemory.forPrompt(user) : null;
+        const notes = vibe && Number(room.owner_id) === Number(user.id) ? await vibeMemory.forPrompt(user) : null;
+        const memory = notes !== null && deps.shared ? '' : notes;
+        const speaker = deps.shared ? { ...member, memory: '' } : member;
         let text = '';
         const called = new Set();   // the tools the model called while answering
         const steps = vibe ? { steps: [], sources: [] } : null;   // "How Vibe did this" under the answer (how.js)
@@ -523,7 +527,7 @@ async function afterPost(room, message, user, deps = {}) {
         if (config.ai.memberTools) {
             const images = await picturesFor(message, history, user).catch(() => []);
             const files = require('./files').filesOf(message);
-            try { text = clean(await answerWithTools({ room, member, context, transcript, askedBy, text: String(message.message).slice(0, vibe ? 12000 : 2000), opts, subject: user.subject_id || null, images, files, user, messageId: message.id, memory, timezone: deps.timezone, called, onText, steps, results, signal: controller && controller.signal }) || '', vibe ? 8000 : 2000); } catch { text = ''; }
+            try { text = clean(await answerWithTools({ room, member: speaker, context, transcript, askedBy, text: String(message.message).slice(0, vibe ? 12000 : 2000), opts, subject: user.subject_id || null, images, files, user, messageId: message.id, memory, timezone: deps.timezone, called, onText, steps, results, signal: controller && controller.signal }) || '', vibe ? 8000 : 2000); } catch { text = ''; }
         }
         if (controller && controller.signal.aborted) {
             const sofar = clean(pending || '', 7900);
@@ -573,7 +577,7 @@ async function afterPost(room, message, user, deps = {}) {
         if (!text) {
             const out = await aiClient.structured('chat.member.reply', {
                 ai_name: member.name, persona: member.persona || '', room: String(room.name || room.slug).slice(0, 120),
-                memory: memory || member.memory || '', context: context ? context.text.slice(0, 4000) : '', context_source: context ? context.source.slice(0, 80) : '',
+                memory: memory || speaker.memory || '', context: context ? context.text.slice(0, 4000) : '', context_source: context ? context.source.slice(0, 80) : '',
                 transcript: plainTranscript, asked_by: askedBy, message: String(message.message).slice(0, 2000),
             }, opts);
             text = out && typeof out.text === 'string' ? clean(out.text, 2000) : '';
