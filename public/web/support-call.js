@@ -118,8 +118,17 @@
       }, function () { return false; });
     }
 
+    // A call lives in this document. Let the browser ask before a link, reload or tab close takes it away.
+    // Cancelling navigation leaves the call untouched; the browser owns the wording of its native prompt.
+    function confirmLeave(e) {
+      if (ended) return;
+      e.preventDefault();
+      e.returnValue = true;
+    }
+
     function stop(s, text) {
       if (ended) return;
+      window.removeEventListener?.('beforeunload', confirmLeave);
       if (screen) { screen.getTracks().forEach(function (t) { t.stop(); }); screen = null; }
       ended = true;
       peers.forEach(function (p, id) { closePeer(id); });
@@ -130,6 +139,7 @@
     }
 
     state('joining', 'Joining the call…');
+    window.addEventListener?.('beforeunload', confirmLeave);
     var ice = fetch('/api/chat/ice-servers', { credentials: 'same-origin' }).then(function (r) { return r.ok ? r.json() : null; })
       .then(function (d) { iceServers = turnOnly(d && d.iceServers); }).catch(function () { iceServers = []; });
     var mic = navigator.mediaDevices && navigator.mediaDevices.getUserMedia
