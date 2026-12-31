@@ -742,6 +742,8 @@ async function deleteMessage(room, user, messageId) {
         // The files it carried are owed to Media with the delete: a read that fails stops the delete, never "no files".
         // Owed after the write, so this message no longer counts as carrying them (another one still may).
         await db.run('UPDATE room_messages SET is_deleted = 1, deleted_by = ? WHERE id = ?', [user.id, m.id]);
+        // Its words leave the room's AI summary, memory and timeline with it (server/ai/forget-words.js); a failure stops the delete.
+        await require('../ai/forget-words').lines(db, { room: [m.id] });
         const files = await messageAttachments.rowsOf(m.id);
         await require('../media/attachment-deletes').owe(files);
         if (room.visibility === 'public') await announceDeleted(room, [m.id]);

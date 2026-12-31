@@ -447,6 +447,17 @@ async function _oweGlobalFiles(ids) {
     const rows = await all('SELECT attachment_id, owner_subject FROM global_message_attachments WHERE message_id = ANY(?) ORDER BY message_id, position', [list]);
     if (rows.length) await require('../media/attachment-deletes').oweAfterCommit(rows);
 }
+/**
+ * The words of lines deleted for good (a moderator's delete, a purge by time or by person, a writer's own delete) leave
+ * the global and channel AI summaries that quote them and their timeline events, in the delete's transaction, as a line
+ * taken out of the public log does (server/ai/forget-words.js). The lines are stamped ai_forgotten_at, so the job's write
+ * drops what the AI answered of one deleted while it was answering. A forget that fails fails the delete: nothing is shown
+ * gone while a summary still quotes it. Holding a line back and the expiry sweep (its words are cleared) forget nothing.
+ */
+async function _forgetDeleted(ids) {
+    const list = [...new Set((ids || []).map(Number).filter((n) => Number.isSafeInteger(n) && n > 0))];
+    if (list.length) await require('../ai/forget-words').lines(module.exports, { chat: list });
+}
 async function deleteChatMessage(id, deletedBy = null) {
     return await transaction(async () => {
         const res = await run(
@@ -455,6 +466,7 @@ async function deleteChatMessage(id, deletedBy = null) {
         );
         if (res.changes) {
             await _oweGlobalFiles([id]);
+            await _forgetDeleted([id]);
             await _announceDeleted([id]);
         }
         return res;
@@ -520,6 +532,7 @@ async function _softDeleteIds(ids, deletedBy) {
         );
     }
     await _oweGlobalFiles(ids);
+    await _forgetDeleted(ids);
     await _announceDeleted(ids);
 }
 
@@ -583,6 +596,7 @@ async function deleteChatMessagesByTimeRange(streamId, fromTime, toTime, deleted
             [deletedBy, ...params]
         );
         await _oweGlobalFiles(ids);
+        await _forgetDeleted(ids);
         await _announceDeleted(ids);
         // The ids too, so the purge reaches every surface that showed them (not only the stream's sockets).
         return Object.assign(res, { ids });

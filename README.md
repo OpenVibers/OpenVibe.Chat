@@ -183,6 +183,8 @@ before changing behaviour.** Browser JavaScript does not change; nginx routes th
     the global, channel and room summaries that quote it, their timeline events and the room's memory entries, in the same
     transaction; the job never reads it again, also after it is put back, nor a relayed line's chat copy that lands later
     (`server/ai/forget-words.js`). Lines taken out before this release are forgotten once at boot.
+    A line deleted for good leaves them the same way, in the delete's transaction: a moderator's delete, a purge by time or
+    of a person's or a relayed name's lines, a writer's own delete, and a room line's delete.
 
 ## How it fits the network
 

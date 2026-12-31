@@ -3,7 +3,8 @@
  * A line taken out of the public log leaves the AI summaries that quote it: the global summary, the summary of the
  * channel or room it was said in, and their timeline events. Both removal paths call lines() inside their own
  * transaction (server/archive/mine.js, server/archive/removal.js), so a failure here fails the removal and nothing claims
- * to be gone when it is not.
+ * to be gone when it is not. A line deleted for good is forgotten the same way, in the delete's transaction: every chat
+ * delete and purge (server/db/database.js _forgetDeleted) and a room line's delete (server/rooms/rooms.js deleteMessage).
  *
  * What counts as a quote: a timeline event that names the line's message id, or any piece (a sentence of the overview
  * or memory, a timeline label or detail) that holds three of the line's words in a row of which two are telling (a
@@ -238,7 +239,9 @@ async function guard(database, scope, subjectId, { readIds = [], startedAt = Dat
     const ids = readIds.map(Number).filter(Number.isSafeInteger);
     const since = sqlTime(startedAt - GUARD_SLACK_MS);
     const rows = scope === 'room'
-        ? await database.all('SELECT id, message FROM room_messages WHERE room_id = ? AND archive_removed_at IS NOT NULL AND (id = ANY(?) OR archive_removed_at >= ?)', [Number(subjectId), ids, since])
+        // A room line deleted (rooms.js deleteMessage) is stamped ai_forgotten_at only; one taken out of the log, archive_removed_at.
+        ? await database.all(`SELECT id, message FROM room_messages WHERE room_id = ? AND (archive_removed_at IS NOT NULL OR ai_forgotten_at IS NOT NULL)
+            AND (id = ANY(?) OR archive_removed_at >= ? OR ai_forgotten_at >= ?)`, [Number(subjectId), ids, since, since])
         : await database.all('SELECT id, message FROM chat_messages WHERE ai_forgotten_at IS NOT NULL AND (id = ANY(?) OR ai_forgotten_at >= ?)', [ids, since]);
     return matcher(rows.map((r) => ({ id: r.id, text: r.message })));
 }
