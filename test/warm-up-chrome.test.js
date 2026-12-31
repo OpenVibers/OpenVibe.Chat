@@ -36,6 +36,13 @@ t('the warm-up minifies what the page loads, its scripts\' requests too; the che
     const loaded = await page.evaluate(`performance.timeOrigin + performance.getEntriesByType('navigation')[0].loadEventEnd`);
     const during = calls.slice(warmed).filter((c) => c.at >= from && c.at <= loaded).map((c) => c.name);
     assert.deepEqual(during, [], 'minified while the check\'s page loaded');
+    // The wallet's style, which one load asks for and the next does not (12-31: purse.css above, on a loaded runner): asked
+    // for now, it was minified in the warm-up.
+    const styled = calls.length;
+    await until(page, `!!window.OpenVibePurse`, { label: 'the wallet\'s script ran' });
+    await page.evaluate(`OpenVibePurse.icon('coins'), 1`);
+    await until(page, `performance.getEntriesByType('resource').some((r) => r.name.includes('/purse.css') && r.responseEnd > 0)`, { label: 'the wallet\'s style came' });
+    assert.deepEqual(calls.slice(styled).map((c) => c.name).filter((n) => n.endsWith('purse.css')), [], 'the wallet\'s style was warmed too');
     await page.close(); await ctx.dispose();
 });
 

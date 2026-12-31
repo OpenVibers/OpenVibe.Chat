@@ -84,14 +84,7 @@ function cacheSharedMinify() {
     };
 }
 
-/** A free loopback port for a test server whose browser origin must match ALLOWED_ORIGINS. */
-function freePort() {
-    return new Promise((resolve, reject) => {
-        const s = http.createServer();
-        s.once('error', reject);
-        s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => resolve(p)); });
-    });
-}
+const { freePort } = require('./free-port');
 
 /** Real milliseconds for a wait the test expresses in virtual (page-clock) milliseconds. */
 function virtualWait(ms) {
