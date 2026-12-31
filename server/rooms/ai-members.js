@@ -660,7 +660,10 @@ async function answerAgain(roomId, waited) {
         if (!now || Number(now.is_deleted) || Number(now.room_id) !== Number(roomId)) continue;
         if (rooms.siteBanned(user)) continue;
         const a = await rooms.access(room, user);
-        if (!a.post && !(deps.agentView && a.kind === 'agent_stream' && a.read && a.role !== 'blocked')) continue;
+        // A viewer through the agent room's link (agent-room-view.js) has no role in the private room it is stored as, and
+        // rooms.post lets them post there all the same (postSteps, agentView): their waiting message is answered on the same
+        // terms, asked again here (not blocked; the site ban above), never on a read of the stored room they do not have.
+        if (!a.post && !(deps.agentView && a.kind === 'agent_stream' && a.role !== 'blocked')) continue;
         return await afterPost(room, now, user, deps);
     }
     return null;

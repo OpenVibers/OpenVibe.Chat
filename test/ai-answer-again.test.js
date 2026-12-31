@@ -137,4 +137,54 @@ t('a room: of two waiting messages only the newest is taken back; the older one 
     assert.strictEqual(turns.length, start + 2, 'one more answer, not one per waiting message');
 });
 
+t('an agent room: a link viewer with no role there, who wrote while the answer was written, gets an answer too', async () => {
+    // The stored room is private and the viewer (bob) has no role in it; agent-room-view.js lets him post through the
+    // stream's link (rooms.post agentView), so his message that waited is answered on the same terms as his first.
+    const agentRoom = require('../server/chat/agent-room');
+    const view = require('../server/chat/agent-room-view');
+    const rooms = require('../server/rooms/rooms');
+    for (const u of [ann, bob]) h.netModules.subjects.add(u.subject_id);
+    const id = ids.newId('agent_stream');
+    const room = await agentRoom.ensureRoom(`agent:${id}`, { name: 'Agent desk', subject: ann.subject_id, visibility: 'public' });
+    assert.strictEqual(room.visibility, 'private');
+    assert.strictEqual((await api('POST', `/${room.slug}/ai-members`, ann, { name: 'Pilot' })).status, 201);
+    const bobRow = await h.db.get('SELECT * FROM ctx_users WHERE id = ?', [bob.id]);
+    const seen = await rooms.access(room, bobRow);
+    assert.strictEqual(seen.role, null, 'bob has no role in the stored room');
+    assert.strictEqual(seen.read, false, 'and could not read it but through the link');
+    // Each answer the posts start (rooms.post calls ai-members.afterPost after the insert), so the test waits on the
+    // second one having been kept behind the running answer, not on time.
+    const started = [];
+    const original = aiMembers.afterPost;
+    aiMembers.afterPost = (...args) => { const p = original(...args); started.push({ deps: args[3], p }); return p; };
+    view._setAccessCheck(async () => 'public');
+    try {
+        gate.hold = true;
+        const start = turns.length;
+        const post = (message) => h.http('POST', `/api/chat/agent-rooms/${id}/messages`, { token: bob.token, body: { message } });
+        const first = await post('@pilot is the build green?');
+        assert.strictEqual(first.status, 201, first.text);
+        await until(() => turns.length === start + 1, 'the first answer starts');
+        const second = await post('@pilot and the deploy?');
+        assert.strictEqual(second.status, 201, second.text);
+        await until(() => started.length === 2, 'the second post asks for its answer');
+        assert.strictEqual(started[1].deps.agentView, true, 'as a post through the agent view');
+        assert.strictEqual(await started[1].p, null, 'it waits on the running answer');
+        assert.strictEqual(turns.length, start + 1, 'one answer at a time');
+        gate.release();
+        assert.ok(await started[0].p, 'the first message is answered');
+        const said = await until(async () => {
+            const m = (await rooms.history(room, { limit: 50 })).filter((x) => x.ai_member_id).map((x) => x.message);
+            return m.length >= 2 ? m : null;
+        }, 'the waiting message is answered too');
+        assert.deepStrictEqual(said.slice(-2).sort(), [`Answer ${start + 1}.`, `Answer ${start + 2}.`].sort());
+        assert.ok(asked(start + 1).includes('and the deploy?'), 'the second answer is to the message that waited');
+        assert.strictEqual(turns.length, start + 2, 'one more answer, for that message');
+    } finally {
+        aiMembers.afterPost = original;
+        view._setAccessCheck(null);
+        gate.release();
+    }
+});
+
 t.run(async () => { aiClient._reset(); aiMembers._reset(); if (h && h.close) await h.close(); });
