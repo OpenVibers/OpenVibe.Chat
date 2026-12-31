@@ -43,9 +43,10 @@ const express = require('express');
 const rateLimit = require('express-rate-limit');
 const seo = require('openvibe-shared/seo');
 const { renderPage, esc } = require('../web/layout');
+const { dayGroups } = require('../web/insight-block');
 const {
     CSS, SCRIPT, PLATFORM_NAMES, platformName, isoOf, dayTitle, dayChip, whenWords, exactWords, tzQuery, icon,
-    platformMark, personPath, authorHref, authorLabel, placeOf, placeHtml, messageList, platformPick, zoneNote, bars, linkedTexts, WHERE, START_CSS, MORE_SCRIPT, DAY_SCRIPT,
+    clockOf, platformMark, personPath, authorHref, authorLabel, placeOf, placeHtml, messageList, platformPick, zoneNote, bars, linkedTexts, WHERE, START_CSS, MORE_SCRIPT, DAY_SCRIPT,
 } = require('./look');
 const { createChatArchive, timeBound, LOG_OFF_SETTLE_MIN } = require('./archive');
 const { createBlackouts, MIN, MAX, BAR } = require('./blackouts');
@@ -205,16 +206,16 @@ function createLogRoutes({ config, terms = null }) {
         || ((req.method === 'GET' || req.method === 'HEAD') && (o.status || 200) === 200 && nobody(req, actor) ? publicCache : 'no-store');
     async function send(req, res, o) {
         const zone = tzOf(req);
-        o.body = `<div class="ov-logs${o.wide ? ' ov-logs-wide' : ''}"${zone ? ` data-tz="${esc(zone)}"` : ''}>${o.body}</div>${SCRIPT}`;
-        const actor = o.actor || await viewerOf(req).catch(() => ({ kind: 'anonymous' }));
-        // o.lines: the archive lines the page shows. A person on it who said no to AI training makes the page say no
-        // (./ai-training.js); the lines all stay and the page stays indexed.
-        const train = o.lines ? await aiTraining.pageTrains(o.lines, { subjects: o.subjects }) : undefined;
         // In another OpenVibe site's frame (../web/app-embed-pages.js), as every other page of Chat: Global's mood line and the
         // rooms lead here, and the browser said "can't open this page" instead (the owner, 12-31). The host has the bar, so the
         // page brings its own way back.
         const origins = require('../web/app-embed-pages').frameAncestorsFor(req, config);
-        if (origins) o.body = `<nav class="ov-logs-nav" aria-label="Back">${chip('/', 'arrow-left', 'Global chat')}</nav>${o.body}`;
+        const back = origins ? `<nav class="ov-logs-nav ov-logs-back" aria-label="Back">${chip('/', 'arrow-left', 'Global chat')}</nav>` : '';
+        o.body = `<div class="ov-logs${o.wide ? ' ov-logs-wide' : ''}"${zone ? ` data-tz="${esc(zone)}"` : ''}>${back}${o.body}</div>${SCRIPT}`;
+        const actor = o.actor || await viewerOf(req).catch(() => ({ kind: 'anonymous' }));
+        // o.lines: the archive lines the page shows. A person on it who said no to AI training makes the page say no
+        // (./ai-training.js); the lines all stay and the page stays indexed.
+        const train = o.lines ? await aiTraining.pageTrains(o.lines, { subjects: o.subjects }) : undefined;
         const html = renderPage({
             config, title: o.title, fullTitle: o.fullTitle, description: o.description,
             path: o.path, robots: o.robots, body: o.body, jsonLd: o.jsonLd, actor, wide: !!o.wide,
@@ -257,11 +258,35 @@ function createLogRoutes({ config, terms = null }) {
         return { prev: prev[0] || null, next: next[0] || null };
     };
 
+    // A day on Global is the whole day, as its mood line promises ("Full day"): the mood in full (today's), what happened, and
+    // the lines. Few write in Global itself; on a day nobody did, the lines are those of every public room, not an empty page.
+    const lineTime = (at, tz) => `<time data-clock datetime="${at.toISOString()}">${esc(clockOf(at.toISOString(), tz))}</time>`;
+    async function globalDay(day, tz) {
+        const start = Date.parse(`${day}T00:00:00Z`), today = day === todayUtc();
+        const [events, insight, own] = await Promise.all([
+            require('../chat/global-timeline').dayEvents({ since: start, before: start + 86400000, limit: 60 }).catch(() => []),
+            today ? require('../chat/room-insight').global().catch(() => null) : null,
+            archive.messages({ scope: 'global', ...dayBounds(day), limit: 1 }),
+        ]);
+        const mood = insight?.state === 'ready' && insight.overview?.text ? String(insight.overview.text) : '';
+        const moments = dayGroups(events, new Date(start + 86399000));
+        const said = (r) => (r.count > 1 ? `${r.person} ${r.kindWords[0]} ${r.count} ${r.kindWords[1]}` : r.label);
+        const href = (r) => (/^(\/(?!\/)|https:\/\/)/.test(r.href || '') ? r.href : null);
+        return {
+            own: own.messages.length > 0,
+            html: (mood ? `<section class="ov-logs-mood" aria-labelledby="ov-mood"><h2 id="ov-mood">Mood</h2><p>${esc(mood)}</p></section>` : '')
+                + (moments.length ? `<section class="ov-logs-moments" aria-labelledby="ov-moments"><h2 id="ov-moments">What happened</h2><ul>${moments.map((r) => `<li>${lineTime(r.at, tz)}`
+                    + ` <span>${href(r) ? `<a href="${esc(href(r))}">${esc(said(r))}</a>` : esc(said(r))}${r.count > 1 || !r.detail ? '' : ` <small>${esc(r.detail)}</small>`}</span></li>`).join('')}</ul></section>` : ''),
+        };
+    }
+
     async function dayPage(req, res, { base, heading, scopeOpts, jsonLdHeadline, eyebrow = '', named = null }) {
         const day = req.params.day;
         if (!validDay(day)) return notFound(req, res, 'That date');
+        const about = scopeOpts.scope === 'global' ? await globalDay(day, tzOf(req)) : null;
+        const everywhere = !!about && !about.own;
         const [page, near] = await Promise.all([
-            archive.messages({ ...scopeOpts, ...dayBounds(day), order: 'asc', limit: DAY_PAGE_ROWS, limitMax: DAY_PAGE_ROWS, cursor: one(req.query.cursor) || undefined }),
+            archive.messages({ ...(everywhere ? {} : scopeOpts), ...dayBounds(day), order: 'asc', limit: DAY_PAGE_ROWS, limitMax: DAY_PAGE_ROWS, cursor: one(req.query.cursor) || undefined }),
             nearDays(scopeOpts, day),
         ]);
         const comments = page.messages.slice(0, 50).map((m) => ({
@@ -272,9 +297,9 @@ function createLogRoutes({ config, terms = null }) {
         const tz = tzOf(req);
         // An outside channel is a number; its name comes with the lines (the newest one of this page).
         const last = page.messages[page.messages.length - 1], called = (named && last && named(last)) || heading;
-        const robots = page.messages.length ? 'index, follow' : 'noindex, follow';
+        const robots = page.messages.length && !everywhere ? 'index, follow' : 'noindex, follow';
         const linked = prose(page.messages, robots);
-        const list = page.messages.length ? { html: messageList(page.messages, { tz, place: placeOf(page.messages[0]).key, texts: linked.texts }), mentions: linked.mentions }
+        const list = page.messages.length ? { html: messageList(page.messages, { tz, ...(everywhere ? {} : { place: placeOf(page.messages[0]).key }), texts: linked.texts }), mentions: linked.mentions }
             : { html: '<p class="ov-logs-empty">No public archived messages this day.</p>', mentions: [] };
         return send(req, res, {
             title: `${called} — ${dayTitle(day)}`, path: `${base}/${day}`, robots,
@@ -290,6 +315,8 @@ function createLogRoutes({ config, terms = null }) {
             }],
             body: (eyebrow ? `<p class="ov-logs-eyebrow">${eyebrow}</p>` : '') + `<h1>${esc(called)}</h1>`
                 + dayPick(base, day, near, tz)
+                + (about ? about.html : '')
+                + (everywhere && page.messages.length ? `<h2 class="ov-logs-every">Every public room this day</h2>` : '')
                 + `<p class="ov-logs-sub">Oldest first. ${zoneNote(tz)}</p>`
                 + list.html
                 + dayNav(base, day, page.nextCursor, tz),
