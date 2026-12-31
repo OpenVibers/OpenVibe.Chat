@@ -42,7 +42,7 @@ const CSS = `.ov-logs{--l:color-mix(in srgb,currentColor 13%,transparent);--soft
 .ov-logs-day+.ov-logs-in{margin-top:.2rem}
 .ov-logs .ov-logs-back{margin:0 0 .9rem}
 .ov-logs-mood,.ov-logs-moments{margin:1.1rem 0}
-.ov-logs-mood h2,.ov-logs-moments h2,.ov-logs-every{margin:0 0 .4rem;font-size:.82rem;font-weight:650;color:var(--dim)}.ov-logs-every{margin-top:1.6rem}
+.ov-logs :is(.ov-logs-mood h2,.ov-logs-moments h2,h2.ov-logs-every){margin:0 0 .4rem;font-size:.82rem;font-weight:650;color:var(--dim)}.ov-logs h2.ov-logs-every{margin-top:1.6rem}
 .ov-logs-mood p{margin:0;line-height:1.55;overflow-wrap:anywhere}
 .ov-logs-moments ul{list-style:none;margin:0;padding:0}
 .ov-logs-moments li{display:grid;grid-template-columns:4.6rem 1fr;gap:.6rem;align-items:baseline;padding:.3rem 0}

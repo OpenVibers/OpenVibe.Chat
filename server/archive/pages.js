@@ -259,7 +259,7 @@ function createLogRoutes({ config, terms = null }) {
     };
 
     // A day on Global is the whole day, as its mood line promises ("Full day"): the mood in full (today's), what happened, and
-    // the lines. Few write in Global itself; on a day nobody did, the lines are those of every public room, not an empty page.
+    // the lines. Few write in Global itself; on a day nobody did, the lines are those of every public chat (rooms, streams, relayed channels), not an empty page.
     const lineTime = (at, tz) => `<time data-clock datetime="${at.toISOString()}">${esc(clockOf(at.toISOString(), tz))}</time>`;
     async function globalDay(day, tz) {
         const start = Date.parse(`${day}T00:00:00Z`), today = day === todayUtc();
@@ -271,7 +271,7 @@ function createLogRoutes({ config, terms = null }) {
         const mood = insight?.state === 'ready' && insight.overview?.text ? String(insight.overview.text) : '';
         const moments = dayGroups(events, new Date(start + 86399000));
         const said = (r) => (r.count > 1 ? `${r.person} ${r.kindWords[0]} ${r.count} ${r.kindWords[1]}` : r.label);
-        const href = (r) => (/^(\/(?!\/)|https:\/\/)/.test(r.href || '') ? r.href : null);
+        const href = (r) => (/^(?:\/(?![/\\])|https:\/\/)[^\\]*$/.test(r.href || '') ? r.href : null);
         return {
             own: own.messages.length > 0,
             html: (mood ? `<section class="ov-logs-mood" aria-labelledby="ov-mood"><h2 id="ov-mood">Mood</h2><p>${esc(mood)}</p></section>` : '')
@@ -287,7 +287,7 @@ function createLogRoutes({ config, terms = null }) {
         const everywhere = !!about && !about.own;
         const [page, near] = await Promise.all([
             archive.messages({ ...(everywhere ? {} : scopeOpts), ...dayBounds(day), order: 'asc', limit: DAY_PAGE_ROWS, limitMax: DAY_PAGE_ROWS, cursor: one(req.query.cursor) || undefined }),
-            nearDays(scopeOpts, day),
+            nearDays(everywhere ? {} : scopeOpts, day),
         ]);
         const comments = page.messages.slice(0, 50).map((m) => ({
             '@type': 'Comment', text: m.text, datePublished: isoOf(m.timestamp),
@@ -316,7 +316,7 @@ function createLogRoutes({ config, terms = null }) {
             body: (eyebrow ? `<p class="ov-logs-eyebrow">${eyebrow}</p>` : '') + `<h1>${esc(called)}</h1>`
                 + dayPick(base, day, near, tz)
                 + (about ? about.html : '')
-                + (everywhere && page.messages.length ? `<h2 class="ov-logs-every">Every public room this day</h2>` : '')
+                + (everywhere && page.messages.length ? `<h2 class="ov-logs-every">Every public chat this day</h2>` : '')
                 + `<p class="ov-logs-sub">Oldest first. ${zoneNote(tz)}</p>`
                 + list.html
                 + dayNav(base, day, page.nextCursor, tz),

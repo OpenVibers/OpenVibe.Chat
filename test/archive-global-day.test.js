@@ -35,7 +35,8 @@ const MOOD = 'Chill and lighthearted: <b>folks</b> share playful banter, and nob
             const d = new Date(since).toISOString().slice(0, 10); asked.push(d);
             if (d === EMPTY) return [];
             return [{ id: 1, ts: `${d}T08:15:00Z`, label: 'Ann went <live>', detail: 'orchid tour', href: 'https://openvibe.live/@ann' },
-                { id: 2, ts: `${d}T09:30:00Z`, label: 'A clip', detail: '', href: 'javascript:alert(1)' }];
+                { id: 2, ts: `${d}T09:30:00Z`, label: 'A clip', detail: '', href: 'javascript:alert(1)' },
+                { id: 3, ts: `${d}T09:40:00Z`, label: 'Elsewhere', detail: '', href: '/\\evil.example' }];
         };
         const get = async (d) => { const r = await fetch(`${h.base}/logs/global/${d}`, { headers: { Accept: 'text/html' } }); return { status: r.status, text: await r.text(), robots: r.headers.get('x-robots-tag') }; };
         const main = (t) => t.slice(t.indexOf('class="ov-logs'));
@@ -44,17 +45,19 @@ const MOOD = 'Chill and lighthearted: <b>folks</b> share playful banter, and nob
         assert.strictEqual(today.status, 200);
         assert.ok(body.includes('&lt;b&gt;folks&lt;/b&gt;') && body.includes('orchidend.'), "today's mood in full, escaped");
         assert.ok(/<time data-clock datetime="[^"]+T08:15:00\.000Z">/.test(body) && body.includes('<a href="https://openvibe.live/@ann">Ann went &lt;live&gt;</a>') && body.includes('orchid tour'), 'what happened, with its time and link');
-        assert.ok(body.includes('A clip') && !body.includes('javascript:'), 'only a real address is a link');
+        assert.ok(body.includes('A clip') && !body.includes('javascript:') && body.includes('Elsewhere') && !body.includes('evil.example'), 'only a real address is a link');
         assert.ok(body.indexOf('ov-logs-mood') < body.indexOf('ov-logs-moments') && body.indexOf('ov-logs-moments') < body.indexOf('todayorchid'), 'the mood, what happened, the lines');
 
         const rooms = main((await get(ROOMS)).text);
-        assert.ok(rooms.includes('Every public room this day') && rooms.includes('roomorchid line') && rooms.includes('ov-logs-in'), 'nobody in Global itself: every public room, under its name');
+        assert.ok(rooms.includes('Every public chat this day') && rooms.includes('roomorchid line') && rooms.includes('ov-logs-in'), 'nobody in Global itself: every public room, under its name');
         assert.ok(!rooms.includes('secretorchid'), 'never a private room');
         assert.ok(!rooms.includes('ov-logs-mood'), 'the mood is of today');
         assert.match((await get(ROOMS)).text, /<meta name="robots" content="noindex/, 'the same lines stand on their rooms\' own pages: this one stays out of the index');
 
+        assert.ok(rooms.includes(`href="/logs/global/${OWN}" rel="next"`), 'the arrows go to the nearest day of what is shown');
+
         const own = await get(OWN);
-        assert.ok(own.text.includes('ownorchid line') && !own.text.includes('besideorchid') && !own.text.includes('Every public room this day'), "Global's own lines alone, as before");
+        assert.ok(own.text.includes('ownorchid line') && !own.text.includes('besideorchid') && !own.text.includes('Every public chat this day'), "Global's own lines alone, as before");
         assert.match(own.text, /<meta name="robots" content="index/, 'and indexed');
 
         const none = main((await get(EMPTY)).text);
