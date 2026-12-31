@@ -383,7 +383,7 @@ function createApp({ chatServer, relay, events = null, callServer = null, settin
     if (config.archivePages.enabled) {
         const archiveApi = require('./archive/api');
         app.use('/api/v1/archive', archiveApi.noStore, limits.identify, archiveApi.tierEligible,
-            archiveApi.envelope429(limits.reads('chat.archive.read')), archiveApi.createArchiveApi());
+            archiveApi.envelope429(limits.reads('chat.archive.read')), archiveApi.createArchiveApi({ config }));
     }
 
     // The person's chat settings: the Network user modules Chat owns (server/prefs/stores.js).
