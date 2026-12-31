@@ -11,7 +11,7 @@ const { ids } = require('openvibe-contracts');
 const { boot, suite } = require('./helpers');
 
 const t = suite('AI members: a message written while an answer is written');
-let h, aiClient, aiMembers, ann, bob;
+let h, aiClient, aiMembers, ann, bob, vibeSlug;
 const turns = [];
 // While `gate.hold` is on, each chat.member.turn waits for gate.release(); every answer says which turn it was.
 const gate = { hold: false, waiters: [], release() { this.hold = false; for (const w of this.waiters.splice(0)) w(); } };
@@ -54,6 +54,7 @@ t('Vibe: a question sent while "hi" is answered gets its own answer when that on
     const first = await h.http('POST', '/api/chat/vibe', { token: ann.token, body: { message: 'hi' } });
     assert.strictEqual(first.status, 201, first.text);
     const slug = first.body.room.slug;
+    vibeSlug = slug;
     await until(() => turns.length === before + 1, 'the first answer starts');
     const start = before;
     const second = await api('POST', `/${slug}/messages`, ann, { message: 'What is the capital of Peru?' });
@@ -207,6 +208,33 @@ t('an agent room: a link viewer with no role there, who wrote while the answer w
         view._setAccessCheck(null);
         gate.release();
     }
+});
+
+t('Vibe: a line written in the chat while a shared @vibe answer (a DM) is written is answered after it, with the chat read', async () => {
+    // A shared answer (deps.shared, server/chat/dm-vibe.js) reads none of the asker's Vibe chat, so it has read no
+    // message there: the line written meanwhile is answered when it ends, as the asker's own turn with that chat read.
+    const rooms = require('../server/rooms/rooms');
+    rooms._reset();
+    const room = await h.db.get('SELECT * FROM rooms WHERE slug = ?', [vibeSlug]);
+    const user = await h.db.get('SELECT * FROM ctx_users WHERE id = ?', [ann.id]);
+    const posted = await rooms.post(room, user, 'which train to Lyon?', { ai: false });
+    gate.hold = true;
+    const start = turns.length;
+    const had = (await aiMessages(vibeSlug)).length;
+    const shared = aiMembers.afterPost(room, posted, user, { shared: { question: 'which train to Lyon?', lines: ['bob: shall we go Friday?'] } });
+    await until(() => turns.length === start + 1, 'the shared answer starts');
+    assert.ok(!JSON.stringify(turns[start].input).includes('capital of Peru'), 'the shared answer reads none of the private chat');
+    const mine = await api('POST', `/${vibeSlug}/messages`, ann, { message: 'pistachio is my favourite' });
+    assert.strictEqual(mine.status, 201, mine.text);
+    await sleep(100);
+    assert.strictEqual(turns.length, start + 1, 'one answer at a time');
+    gate.release();
+    assert.ok(await shared, 'the shared answer is posted');
+    await until(async () => (await aiMessages(vibeSlug)).length === had + 2, 'the line written meanwhile is answered');
+    assert.ok(asked(start + 1).includes('pistachio is my favourite'), 'the second answer is to that line');
+    assert.ok(JSON.stringify(turns[start + 1].input).includes('capital of Peru'), 'as the asker\'s own turn, the chat read');
+    await sleep(150);
+    assert.strictEqual(turns.length, start + 2, 'and nothing runs after that');
 });
 
 t.run(async () => { aiClient._reset(); aiMembers._reset(); if (h && h.close) await h.close(); });
