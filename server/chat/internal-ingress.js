@@ -9,6 +9,7 @@ const db = require('../db/database');
 const ctx = require('../live-context');
 const dm = require('./dm');
 const expiry = require('./expiry');
+const helpNotice = require('./help-notice');
 const serviceAuth = require('../net/service-auth');
 const streamEvents = require('./stream-events');
 const { createRelayClaims, CLAIM_CODE_RE, platformOf, relaySender } = require('../archive/claims');
@@ -177,7 +178,19 @@ async function writeMessage(b) {
     return { id, stream_id: b.stream_id || null, channel_user_id: channelUserId, first_chat: !!saved.first_chat };
 }
 
+// A relayed person's line goes past the help check first, whatever becomes of it (shown, hidden, expired), as a line typed
+// here does (server/chat/help-notice.js): a hit tells the room's owner and moderators once the line went where it goes.
+// A claim proof, a DM, a bot's or the AI's line and every other type are not a person's chat line there.
 async function deliverMessage(chatServer, b, result) {
+    const person = !result.suppressed && !b.dm && (b.message_type || 'chat') === 'chat' && b.source_platform;
+    const hit = person ? await helpNotice.relayed({ platform: b.source_platform, username: b.username, text: b.message,
+        streamId: result.stream_id, channelUserId: result.channel_user_id, lineId: result.id, bot: !!(b.frame && (b.frame.is_bot || b.frame.is_ai)) },
+    chatServer._now ? chatServer._now() : Date.now()).catch(() => null) : null;
+    try { return await fanoutMessage(chatServer, b, result); }
+    finally { if (hit) await helpNotice.tell(chatServer, hit).catch(() => console.warn('[HelpNotice] not told')); }
+}
+
+async function fanoutMessage(chatServer, b, result) {
     if (result.suppressed) return;
     if (b.dm) {
         // The same message shape as dm-routes: the saved row plus the sender's account fields.
@@ -508,6 +521,13 @@ async function writeModeration(b) {
 
 async function deliverModeration(chatServer, b, result) {
     if (result.rows) return broadcastDeletes(chatServer, result.rows);
+    // A logged relay line (a hidden sender's too) is a person's line in the stream it came through: the help check, as for
+    // the bridge's copy of it (deliverMessage), which makes the same message one line. A repeat the log did not keep: nothing.
+    if (b.action === 'relay-log' && result.changes && b.stream_id) {
+        const hit = await helpNotice.relayed({ platform: b.platform, username: b.username, text: b.message, streamId: b.stream_id },
+            chatServer._now ? chatServer._now() : Date.now()).catch(() => null);
+        if (hit) await helpNotice.tell(chatServer, hit).catch(() => console.warn('[HelpNotice] not told'));
+    }
     if (b.action === 'disconnect') { await ctx.invalidateBans(); return chatServer.disconnectUser({ userId: b.user_id, ip: b.ip, streamId: b.stream_id }); }
     if (['approve-ip-messages', 'deny-ip-messages', 'review-pending-ip'].includes(b.action) && b.channel_id) ctx.invalidateApprovals(b.channel_id);
 }

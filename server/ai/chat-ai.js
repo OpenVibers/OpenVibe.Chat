@@ -28,6 +28,9 @@ const globalTimeline = require('../chat/global-timeline');
 const consent = require('../net/consent');
 const memory = require('../rooms/memory');
 const forgetWords = require('./forget-words');
+// Somebody's hard moment is not content: every note reads its lines through hard.leaveOut, and an answer that speaks of it
+// all the same (hard.checked) is not saved (server/ai/hard-moments.js).
+const hard = require('./hard-moments');
 
 // ── Tunables (Live's) ────────────────────────────────────────────────────────
 const TICK_MS = config.ai.tickMs;
@@ -141,7 +144,7 @@ function _isPlaceholder(s) { return /^(short title|one sentence|label|title|deta
 function _cleanTimeline(arr) {
     if (!Array.isArray(arr)) return [];
     return arr
-        .filter(t => t && t.label && !_isPlaceholder(t.label))
+        .filter(t => t && t.label && !_isPlaceholder(t.label) && !hard.speaksOf(t.label) && !hard.speaksOf(t.detail))
         .sort((a, b) => _parseSqlTime(a.ts) - _parseSqlTime(b.ts));
 }
 
@@ -241,7 +244,7 @@ async function _saveSummary(scope, subjectId, window, { rows, startedAt, parsed,
 // as it was. A read that fails is not "every line left out": null, nothing read, nothing marked.
 async function _readable(scope, subjectId, raw, lastId) {
     let rows;
-    try { rows = await consent.roomRows(raw, { strict: true }); } catch { return null; }
+    try { rows = await consent.roomRows(hard.leaveOut(raw), { strict: true }); } catch { return null; }
     if (!rows.length && Number(lastId) > 0) {
         await db.run(`INSERT INTO chat_ai_summaries (scope, subject_id, "window", last_message_id) VALUES (?, ?, 'rolling', ?)
             ON CONFLICT (scope, subject_id, "window") DO UPDATE SET last_message_id = GREATEST(chat_ai_summaries.last_message_id, excluded.last_message_id)`,
@@ -295,18 +298,18 @@ async function _refreshGlobal() {
     // (consent.roomRows, 2026-11-13; it read only those who allowed AI training, so it read nobody and the room's line
     // was three days old). A person's own profile still asks Network for consent (filterRows, below).
     const batch = await db.getChatMessagesForAi({ sinceTs: windowStart, order: 'desc', limit: MAX_BATCH_MESSAGES, publicGlobal: true });
-    const rows = await consent.roomRows(batch.filter(globalTimeline.sourceOk));
+    const rows = await consent.roomRows(hard.leaveOut(batch).filter(globalTimeline.sourceOk));
     if (!rows.length) return false;
     const chatRows = rows.filter(row => row.message_type !== 'system' && row.source_platform !== 'ai');
     const sources = new Map(chatRows.map(row => [Number(row.id), globalTimeline.sourceContext(row)]));
     let parsed = {};
     if (chatRows.length) {
-        parsed = await aiClient.structured(WORKFLOW_GLOBAL, {
+        parsed = hard.checked(await aiClient.structured(WORKFLOW_GLOBAL, {
             window_label: windowLabel, prior_memory: '', recent_labels: [],
             messages: _msgData(chatRows, { includeChannel: true, sources, now }),
-        }) || extractive.globalFrom(chatRows, {
+        })) || hard.checked(extractive.globalFrom(chatRows, {
             windowLabel, priorMemory: '', now, kindFor: row => sources.get(Number(row.id)).kind,
-        }) || {};
+        })) || {};
     }
 
     // The overview and the moments come from chatRows only: those are the lines that must still be readable at the write.
@@ -354,16 +357,16 @@ async function _refreshRoom(room) {
     const { label: windowLabel, start: windowStart } = _windowOf(rows, now);
     // The room's memory is part of what the summariser reads: standing facts from earlier summaries.
     const shared = await memory.forPrompt(room).catch(() => '');
-    const priorMemory = [prior ? (prior.memory_json || '') : '', shared].filter(Boolean).join('\n');
+    const priorMemory = hard.cleanText([prior ? (prior.memory_json || '') : '', shared].filter(Boolean).join('\n'));
     let priorTl = [];
     try { priorTl = JSON.parse(prior ? (prior.timeline_json || '[]') : '[]'); } catch { priorTl = []; }
 
     let parsed = await aiClient.structured(WORKFLOW_GLOBAL, {
         window_label: windowLabel, prior_memory: _clip(priorMemory, MEMORY_MAX_CHARS),
-        recent_labels: priorTl.slice(-8).map(t => _clip(t.label, 200)).filter(Boolean),
+        recent_labels: priorTl.slice(-8).map(t => _clip(t.label, 200)).filter(l => l && !hard.speaksOf(l)),
         messages: _msgData(rows, { now }),
     });
-    if (!parsed) parsed = extractive.globalFrom(rows, { windowLabel, priorMemory, now });
+    parsed = hard.checked(parsed) || hard.checked(extractive.globalFrom(rows, { windowLabel, priorMemory, now })) || {};
     if (!parsed) return false;
 
     const newCount = _newSince(rows, prior);
@@ -410,16 +413,16 @@ async function _refreshChannel(channel) {
     if (!rows || !rows.length) return false;
     const now = Date.now();
     const { label: windowLabel, start: windowStart } = _windowOf(rows, now);
-    const priorMemory = prior ? (prior.memory_json || '') : '';
+    const priorMemory = hard.cleanText(prior ? (prior.memory_json || '') : '');
     let priorTl = [];
     try { priorTl = JSON.parse(prior ? (prior.timeline_json || '[]') : '[]'); } catch { priorTl = []; }
 
     let parsed = await aiClient.structured(WORKFLOW_GLOBAL, {
         window_label: windowLabel, prior_memory: _clip(priorMemory, MEMORY_MAX_CHARS),
-        recent_labels: priorTl.slice(-8).map(t => _clip(t.label, 200)).filter(Boolean),
+        recent_labels: priorTl.slice(-8).map(t => _clip(t.label, 200)).filter(l => l && !hard.speaksOf(l)),
         messages: _msgData(rows, { now }),
     });
-    if (!parsed) parsed = extractive.globalFrom(rows, { windowLabel, priorMemory, now });
+    parsed = hard.checked(parsed) || hard.checked(extractive.globalFrom(rows, { windowLabel, priorMemory, now })) || {};
     if (!parsed) return false;
 
     const newCount = _newSince(rows, prior);
@@ -484,16 +487,19 @@ async function _refreshUser(uid, maxId, out = {}) {
         if (answered) await _markUserChecked(uid, readUpTo);
         return false;
     }
+    // After the consent, so that a withdrawn one erases the profile also when every line here is left out.
+    dayRows = hard.leaveOut(dayRows);
+    if (!dayRows.length) { out.nothing = true; await _markUserChecked(uid, readUpTo); return false; }
 
     const uname = dayRows[dayRows.length - 1].username || `user#${uid}`;
-    const priorMemory = prior ? (prior.memory_json || '') : '';
+    const priorMemory = hard.cleanText(prior ? (prior.memory_json || '') : '');
     const totalSeen = (prior ? (prior.message_count || 0) : 0);
 
     let parsed = await aiClient.structured(WORKFLOW_PROFILE, {
         subject_kind: 'user', name: _clip(uname, 120), recent_24h: has24h, seen: totalSeen, prior_memory: _clip(priorMemory, USER_MEMORY_MAX_CHARS),
         messages: _msgData(dayRows, { now }),
     });
-    if (!parsed) parsed = extractive.profileFrom(dayRows, { name: uname, subjectKind: 'user', priorMemory, has24h, seen: totalSeen, now });
+    parsed = hard.checked(parsed) || hard.checked(extractive.profileFrom(dayRows, { name: uname, subjectKind: 'user', priorMemory, has24h, seen: totalSeen, now })) || {};
     if (!parsed) return false;
 
     const newCount = await db.countChatMessagesSince(prior ? (prior.last_message_id || 0) : 0, uid);
@@ -563,16 +569,17 @@ async function _refreshRelayUser(ru) {
     let dayRows = await db.getRelayChatMessagesForAi({ platform: ru.platform, rawUsername: ru.username, sinceTs: dayStart, afterTs: began.since, notesFrom, order: 'asc', limit: MAX_BATCH_MESSAGES });
     let has24h = dayRows.length > 0;
     if (!dayRows.length) dayRows = await db.getRelayChatMessagesForAi({ platform: ru.platform, rawUsername: ru.username, afterTs: began.since, notesFrom, order: 'desc', limit: 80 });
+    dayRows = hard.leaveOut(dayRows);
     if (!dayRows.length) return false;
 
     const uname = ru.display_name || ru.username;
-    const priorMemory = prior ? (prior.memory_json || '') : '';
+    const priorMemory = hard.cleanText(prior ? (prior.memory_json || '') : '');
 
     let parsed = await aiClient.structured(WORKFLOW_PROFILE, {
         subject_kind: 'relay', name: _clip(uname, 120), platform: _clip(ru.platform, 40), recent_24h: has24h, prior_memory: _clip(priorMemory, USER_MEMORY_MAX_CHARS),
         messages: _msgData(dayRows, { now }),
     });
-    if (!parsed) parsed = extractive.profileFrom(dayRows, { name: uname, subjectKind: 'relay', priorMemory, has24h, seen: ru.message_count || 0, now });
+    parsed = hard.checked(parsed) || hard.checked(extractive.profileFrom(dayRows, { name: uname, subjectKind: 'relay', priorMemory, has24h, seen: ru.message_count || 0, now })) || {};
     if (!parsed) return false;
 
     const nowIso = _sqlTime(now);
@@ -624,14 +631,15 @@ async function _refreshAnon(anonId) {
     let dayRows = await db.getAnonChatMessagesForAi({ anonId, sinceTs: dayStart, order: 'asc', limit: MAX_BATCH_MESSAGES });
     let has24h = dayRows.length > 0;
     if (!dayRows.length) dayRows = await db.getAnonChatMessagesForAi({ anonId, order: 'desc', limit: 80 });
+    dayRows = hard.leaveOut(dayRows);
     if (!dayRows.length) return false;
 
-    const priorMemory = prior ? (prior.memory_json || '') : '';
+    const priorMemory = hard.cleanText(prior ? (prior.memory_json || '') : '');
     let parsed = await aiClient.structured(WORKFLOW_PROFILE, {
         subject_kind: 'anon', name: _clip(anonId, 120), recent_24h: has24h, prior_memory: _clip(priorMemory, USER_MEMORY_MAX_CHARS),
         messages: _msgData(dayRows, { now }),
     });
-    if (!parsed) parsed = extractive.profileFrom(dayRows, { name: anonId, subjectKind: 'anon', priorMemory, has24h, seen: 0, now });
+    parsed = hard.checked(parsed) || hard.checked(extractive.profileFrom(dayRows, { name: anonId, subjectKind: 'anon', priorMemory, has24h, seen: 0, now })) || {};
     if (!parsed) return false;
 
     const nowIso = _sqlTime(now);

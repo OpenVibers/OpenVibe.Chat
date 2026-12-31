@@ -57,7 +57,7 @@ const js = (v) => JSON.stringify(v);
         // A computer without a mouse (CI's) says "no hover", and the row's buttons then wait for a long press, as they should: this Chrome has one.
         const mouse = '--blink-settings=primaryHoverType=2,availableHoverTypes=2,primaryPointerType=4,availablePointerTypes=4';
         browser = await b.launch({ tmpDir: tmp, args: [mouse, '--no-proxy-server', '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1'] });
-        const report = [], sendSizes = new Set();   // the box's Send button is the page's own, not the reply's: reported, not judged here
+        const report = [], sendSizes = new Set();   // the box's Send button under a finger, as each reply was sent
         // Both widths and both themes in two passes (the runner gives a file 60 s).
         for (const [width, theme] of [[390, 'dark'], [1280, 'light']]) {
             const touch = width === 390;
@@ -95,6 +95,8 @@ const js = (v) => JSON.stringify(v);
                 await p.evaluate(`document.querySelector(${js(row)}).scrollIntoView({ block: 'center' })`);
                 await settle(60);
                 const button = cardButton ? `${row} .oc-card-reply` : `${row} .ovm-act-reply`;
+                // A worn effect throws its characters into the name as the pointer comes: they are no part of whom you answer.
+                if (!cardButton) await p.evaluate(`(() => { const n = document.querySelector(${js(`${row} .oc-name`)}); if (n) (n.querySelector('.oc-name-text') || n).insertAdjacentHTML('beforeend', '<span class="ov-px-p" aria-hidden="true">\u2726</span>'); })()`);
                 if (!touch) {
                     // The keyboard first: the row (or the card's button) takes focus, R (or Enter) answers it, Escape lets go.
                     const target = cardButton ? button : row;
@@ -126,17 +128,20 @@ const js = (v) => JSON.stringify(v);
                 await press(p, btn);
                 assert.ok(await fast.waitFor(p, `(() => { const e = document.querySelector('#oc-replying'); return !!e && !e.hidden && e.textContent.includes(${js(bar)}); })()`, { timeout: 3000 }),
                     `${cell} ${label}: the box says what is answered: ${await p.evaluate("document.querySelector('#oc-replying')?.textContent")}`);
+                const named = await p.evaluate("document.querySelector('#oc-replying').textContent");
+                assert.ok(!named.includes('\u2726'), `${cell} ${label}: only the name: ${named}`);
                 // Written and sent with Enter.
                 tick += 60000;
                 const words = `Answer to the ${label} at ${cell}`;
                 await p.evaluate(`(() => { const i = document.querySelector(${js(input)}); i.focus(); i.value = ''; i.dispatchEvent(new Event('input', { bubbles: true })); })()`);
                 await p.send('Input.insertText', { text: words });
                 if (sendButton) {
-                    // On a phone the person taps Send (and the stream's chat has no Enter to send: see the PR).
+                    // On a phone the person taps Send, right after writing: it is 44 px from the first letter.
                     const send = await p.evaluate(`(() => { const f = document.querySelector(${js(input)}).form; const b = f && Array.from(f.querySelectorAll('button')).find((x) => x.type === 'submit' && x.getBoundingClientRect().width > 0);
                         if (!b) return null; b.setAttribute('data-test-send', '1'); const r = b.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2, w: r.width, h: r.height }; })()`);
                     assert.ok(send && send.w > 0 && send.h > 0, `${cell} ${label}: Send is there ${js(send)}`);
                     sendSizes.add(`${label.split(' ')[0]} ${Math.round(send.w)}x${Math.round(send.h)}`);
+                    assert.ok(send.w >= 44 && send.h >= 44, `${cell} ${label}: Send is 44 px under a finger ${js(send)}`);
                     await press(p, send);
                 } else for (const type of ['rawKeyDown', 'char', 'keyUp']) await p.send('Input.dispatchKeyEvent', { type, key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13, text: type === 'char' ? '\r' : undefined });
                 const sent = `Array.from(document.querySelectorAll('#oc-feed .oc-msg')).find((li) => (li.querySelector('.oc-text')?.textContent || '').includes(${js(words)}))`;
@@ -164,7 +169,7 @@ const js = (v) => JSON.stringify(v);
             await p.close();
 
             p = await page(`/channel/${owner.username}`, `(() => !!document.querySelector('#oc-feed [data-id="${donation}"] ') && !!document.querySelector('#oc-input:not(:disabled)'))()`);
-            await reply(p, 'stream donation', { row: `#oc-feed [data-id="${donation}"]`, bar: 'Line Author gave 5 coins', quote: 'Line Author gave 5 coins', input: '#oc-input', sendButton: true });
+            await reply(p, 'stream donation', { row: `#oc-feed [data-id="${donation}"]`, bar: 'Line Author gave 5 coins', quote: 'Line Author gave 5 coins', input: '#oc-input' });
             await p.close();
 
             p = await page('/r/reply-corner', LIVE);

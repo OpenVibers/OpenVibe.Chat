@@ -162,8 +162,8 @@ curl -fsS "${site}/logs/sitemap.xml" | head -20
             // The search page is intentionally noindex (no Markdown twin), so keep its HTML URL.
             { title: 'Search the archive', url: abs('/logs/search'), html: true, note: 'whole-word search of public messages with filters for place, platform, author and time; the public JSON API is GET /api/v1/archive/search' },
             // /logs/u is a form entry point that redirects back to the index without ?name=; point at the index's
-            // person lookup form and name the /logs/u/<name> pattern (or its required ?name= parameter) to reach a listing.
-            { title: 'A person\'s public messages', url: abs('/logs'), html: true, note: 'use the person lookup form on the archive index, or open /logs/u/<name> directly (GET /logs/u?name=<name>); a person or relayed name, newest first, with permalinks to each message' },
+            // search box (which offers a name's page) and name the /logs/u/<name> pattern (or its required ?name= parameter) to reach a listing.
+            { title: 'A person\'s public messages', url: abs('/logs'), html: true, note: 'type the name in the archive index\'s search box, or open /logs/u/<name> directly (GET /logs/u?name=<name>); a person or relayed name, newest first, with permalinks to each message' },
         ] };
         const optional = [
             { title: 'What shipped on OpenVibe.Chat and Party', url: abs('/updates') },
