@@ -11,8 +11,9 @@
  *   GET /logs/rooms/:server/:room/:day          one UTC day of a public server channel
  *   GET /logs/@:name/:day                       a stream channel's day (empty until Live confirms
  *                                               which streams are public — the archive's CHAT_SCOPED)
- *   GET /logs/days/<place>                      the days a place's day pages have public lines (JSON, no-store), for the
- *                                               day picker; <place> is global, rooms/…, @name or relay/… as above
+ *   GET /logs/days/<place> (?around=)           the days a place's day pages have public lines around a day, and its first
+ *                                               and latest (JSON, no-store), for the day picker; <place> is global,
+ *                                               rooms/…, @name or relay/… as above
  *   GET /logs/u/:name (?platform=)              a person's archived messages, newest first, paged
  *   GET /logs/u?name=                           form entry point, redirects to /logs/u/:name
  *   GET /logs/m/:ref                            one message with context, the permalink
@@ -80,7 +81,9 @@ const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
 // What the one box's placeholder walks through ("Search …"): each says it takes words and names alike.
 const SEARCH_EXAMPLES = ['words or a name', 'a line or a name', 'a word or a person'];
 const START_LINES = 40; // the newest lines the start page answers with, and each "Older lines" page after them
-const DAYS_LISTED = 1000; // the days the day picker lists, newest first (about three years; the first day is always offered)
+// The day picker lists the asked day's month and the month on each side, day by day (at most 92 days, one index probe each,
+// whatever the place's age); every other month is one row that opens the picker on it.
+const DAYS_WINDOW_MAX = 92;
 const DAY_PAGE_ROWS = 200; // internal cursor-paged /logs day size; the public API caps pages at 100
 const SITEMAP_MAX_URLS = 49999; // XML sitemaps allow at most 50,000 URLs; keep one slot margin
 /** A real calendar day in YYYY-MM-DD form (2026-02-31 is not a day). */
@@ -95,6 +98,11 @@ function shiftDay(day, delta) {
     return d.toISOString().slice(0, 10);
 }
 const todayUtc = () => new Date().toISOString().slice(0, 10);
+/** The first day of the month `delta` months from a day's month. */
+function monthStart(day, delta) {
+    const d = new Date(Date.UTC(Number(day.slice(0, 4)), Number(day.slice(5, 7)) - 1 + delta, 1));
+    return d.toISOString().slice(0, 10);
+}
 /** Inclusive UTC bounds for one day, in the ISO form the archive's ov_ts reads, to the microsecond it keeps. */
 const dayBounds = (day) => ({ after: `${day}T00:00:00.000000Z`, before: `${day}T23:59:59.999999Z` });
 /** One selector of a page's address (?platform=, ?cursor=, ?tz=). Given twice (?platform=youtube&platform=kick) it is its
@@ -359,16 +367,23 @@ function createLogRoutes({ config, terms = null }) {
             const place = placeFor(req);
             return place ? dayPage(req, res, place) : notFound(req, res, 'That platform');
         }));
-        // Newest first, up to about three years, and the first day the place has lines; never kept, like the pages.
+        // The place's first and latest day with lines, and the days with lines around ?around= (a day; today when it is not
+        // one), newest first: its month and one on each side, `from` to `to`. Never kept, like the pages.
         router.get(`/logs/days${path}`, wrap(async (req, res) => {
             res.set('Cache-Control', 'no-store').set('X-Robots-Tag', 'noindex');
             const place = placeFor(req);
             if (!place) return res.status(404).json({ error: 'not_found' });
             const today = todayUtc(), tomorrow = shiftDay(today, 1);
-            const days = await archive.days(place.scopeOpts, { from: tomorrow, dir: 'desc', limit: DAYS_LISTED });
-            const first = days.length < DAYS_LISTED ? days[days.length - 1] || null
-                : (await archive.days(place.scopeOpts, { from: '2000-01-01', until: tomorrow, dir: 'asc', limit: 1 }))[0] || null;
-            return res.json({ today, first, days });
+            const [[first = null], [last = null]] = await Promise.all([
+                archive.days(place.scopeOpts, { from: '2000-01-01', until: tomorrow, dir: 'asc', limit: 1 }),
+                archive.days(place.scopeOpts, { from: tomorrow, dir: 'desc', limit: 1 }),
+            ]);
+            const asked = String(one(req.query.around) || '');
+            let around = validDay(asked) && asked < today ? asked : today;
+            if (first && around < first) around = first;
+            const from = monthStart(around, -1), until = monthStart(around, 2) < tomorrow ? monthStart(around, 2) : tomorrow;
+            const days = first ? (await archive.days(place.scopeOpts, { from, until, dir: 'asc', limit: DAYS_WINDOW_MAX })).reverse() : [];
+            return res.json({ today, first, last, from, to: shiftDay(until, -1), days });
         }));
     }
 
