@@ -493,7 +493,14 @@ async function afterPost(room, message, user, deps = {}) {
         const transcript = transcriptOf(seen, vibe ? { each: 6000, total: 24000 } : {}) || '(no earlier messages)';
         // The plain reply (chat.member.reply, below) takes at most PLAIN_TRANSCRIPT characters (OpenVibe.AI
         // workflows/chat.js): its own transcript, the same turns kept whole or shortened by the same rule.
-        const plainTranscript = transcriptOf(seen, vibe ? { each: 6000, total: PLAIN_TRANSCRIPT } : { total: PLAIN_TRANSCRIPT }) || '(no earlier messages)';
+        // An answer others read: the conversation's own lines (dm-vibe.js, oldest first) are its earlier messages, the
+        // newest kept, and its message is the asker's question alone, so a long conversation never pushes the question
+        // past the plain reply's 2,000 characters. Nothing of the asker's private chat is in either.
+        const shared = deps.shared && typeof deps.shared === 'object' ? deps.shared : null;
+        const plainTranscript = (shared && Array.isArray(shared.lines)
+            ? require('../chat/dm-vibe').newest(shared.lines.map(String), PLAIN_TRANSCRIPT).join('\n')
+            : transcriptOf(seen, vibe ? { each: 6000, total: PLAIN_TRANSCRIPT } : { total: PLAIN_TRANSCRIPT })) || '(no earlier messages)';
+        const plainMessage = String(shared && typeof shared.question === 'string' ? shared.question : message.message).slice(0, 2000);
         const askedBy = (user.display_name || user.username || 'someone').slice(0, 80);
         // Vibe's memory of the person (server/rooms/vibe-memory.js): only in their own chat, and only while it is on. An
         // answer others read (deps.shared: @vibe in a DM, server/chat/dm-vibe.js) never sees their notes, nor the notes
@@ -581,7 +588,7 @@ async function afterPost(room, message, user, deps = {}) {
             const out = await aiClient.structured('chat.member.reply', {
                 ai_name: member.name, persona: member.persona || '', room: String(room.name || room.slug).slice(0, 120),
                 memory: memory || speaker.memory || '', context: context ? context.text.slice(0, 4000) : '', context_source: context ? context.source.slice(0, 80) : '',
-                transcript: plainTranscript, asked_by: askedBy, message: String(message.message).slice(0, 2000),
+                transcript: plainTranscript, asked_by: askedBy, message: plainMessage,
             }, opts);
             text = out && typeof out.text === 'string' ? clean(out.text, 2000) : '';
         }

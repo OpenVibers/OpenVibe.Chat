@@ -14,6 +14,7 @@ const { boot, suite } = require('./helpers');
 const t = suite('dm vibe');
 let h, ann, bob, conv, config, vibe, dmVibe;
 const asked = [];
+const calls = [];   // each run asked of AI, with its workflow: { workflow, input }
 let failTurn = false;   // chat.member.turn fails: the plain reply (chat.member.reply) answers
 const send = (u, message) => h.http('POST', `/api/dm/conversations/${conv}/messages`, { token: u.token, body: { message } });
 const rows = () => h.db.all('SELECT id, sender_id, message, ai_name FROM dm_messages WHERE conversation_id = ? ORDER BY id', [conv]);
@@ -29,7 +30,7 @@ t('boot', async () => {
     await h.ctx.upsertUser(h.live.users.get(ann.id));
     await h.ctx.upsertUser(h.live.users.get(bob.id));
     require('../server/ai/client')._setClient({
-        runs: { create: async (workflow, input) => { asked.push(JSON.stringify(input)); if (failTurn && workflow === 'chat.member.turn') throw new Error('turn down'); return { run: { status: 'succeeded', output: { choices: [{ message: { content: 'The **cube** goes on the map from the [scanner](https://example.org/scan) page.' } }] } } }; } },
+        runs: { create: async (workflow, input) => { asked.push(JSON.stringify(input)); calls.push({ workflow, input }); if (failTurn && workflow === 'chat.member.turn') throw new Error('turn down'); return { run: { status: 'succeeded', output: { choices: [{ message: { content: 'The **cube** goes on the map from the [scanner](https://example.org/scan) page.' } }] } } }; } },
     });
     const r = await h.http('POST', '/api/dm/conversations', { token: ann.token, body: { user_ids: [bob.id] } });
     conv = (r.body.conversation || r.body).id;
@@ -102,6 +103,51 @@ t('what the asker says to Vibe in private in "Vibe in your chat with …" never 
     assert.ok(sent.includes('any plans for Saturday?'), 'the question went to AI');
     assert.ok(sent.includes('what should we do this weekend?'), 'the conversation itself (and Vibe\'s answers in it) still goes with the question');
     assert.ok(!sent.includes('red bike') && !sent.includes('bike-receipt'), 'the private lines, the private answer and the picture stay in the asker\'s chat');
+});
+
+t('long-context-fallback: the plain reply gets the whole question and the newest shared lines, never the private chat', async () => {
+    // Five long lines in the conversation, then a short question: the combined post is past 2,000 characters, and the
+    // plain reply (chat.member.reply) takes 2,000 of its message. The question goes apart from the conversation's lines.
+    const dm = require('../server/chat/dm');
+    for (let i = 1; i <= 5; i++) await dm.sendMessage(conv, i % 2 ? bob.id : ann.id, `line${i} ${'x'.repeat(443)}`);
+    const count = async () => (await rows()).filter((m) => m.ai_name).length;
+    failTurn = true;
+    calls.length = 0;
+    const had = await count();
+    try {
+        assert.strictEqual((await send(bob, '@vibe what is the capital of Peru?')).status, 200);
+        assert.ok(await until(async () => (await count()) > had), 'Vibe answered');
+    } finally { failTurn = false; }
+    const reply = calls.filter((c) => c.workflow === 'chat.member.reply').map((c) => c.input);
+    assert.strictEqual(reply.length, 1, 'the plain reply answered');
+    assert.strictEqual(reply[0].message, '@vibe what is the capital of Peru?', 'the plain reply\'s message is the question, whole');
+    const tr = reply[0].transcript;
+    assert.ok(tr.includes('line1 ') && tr.indexOf('line1 ') < tr.indexOf('line5 ') && /line5 x+$/.test(tr), 'the conversation\'s lines are its earlier messages, oldest first');
+    assert.ok(tr.length <= 12000);
+    assert.ok(!tr.includes('capital of Peru'), 'the question is not repeated as an earlier message');
+    assert.ok(!/red bike|bike-receipt|surprise party|hides the party|Your note says/.test(JSON.stringify(reply[0])), 'nothing of the asker\'s private chat or notes');
+});
+
+t('a long conversation and a long question: the question stays whole, the older lines give way', async () => {
+    const dm = require('../server/chat/dm');
+    for (let i = 1; i <= 20; i++) await dm.sendMessage(conv, i % 2 ? bob.id : ann.id, `old${i} ${'y'.repeat(494)}`);
+    const tail = 'the end of the question, kept?';
+    const long = `@vibe ${'z'.repeat(2000 - 6 - tail.length)}${tail}`;
+    assert.strictEqual(long.length, 2000);
+    calls.length = 0;
+    const count = async () => (await rows()).filter((m) => m.ai_name).length;
+    const had = await count();
+    assert.strictEqual((await send(bob, long)).status, 200);
+    assert.ok(await until(async () => (await count()) > had), 'Vibe answered');
+    const turn = JSON.stringify(calls.filter((c) => c.workflow === 'chat.member.turn').map((c) => c.input));
+    assert.ok(turn.includes(tail), 'the question\'s last words reach the turn');
+    assert.ok(turn.includes('old20 ') && !turn.includes('old1 '), 'the newest lines kept, the oldest gone');
+    const posted = await h.db.get("SELECT m.message FROM room_messages m JOIN rooms r ON r.id = m.room_id WHERE r.owner_id = ? AND r.assistant_source = ? AND m.ai_member_id IS NULL ORDER BY m.id DESC LIMIT 1", [bob.id, `dm:${conv}`]);
+    assert.ok(posted && posted.message.length <= 12000 && posted.message.endsWith(tail), 'the post in the asker\'s chat ends with the question');
+    const { newest } = require('../server/chat/dm-vibe');
+    assert.deepStrictEqual(newest(['aa', 'bb', 'cc'], 5), ['bb', 'cc']);
+    assert.deepStrictEqual(newest(['aa', 'bb', 'cc'], 4), ['cc']);
+    assert.deepStrictEqual(newest(['aa', 'bb', 'cc'], 8), ['aa', 'bb', 'cc']);
 });
 
 t('the allowance spent: one line says so', async () => {
