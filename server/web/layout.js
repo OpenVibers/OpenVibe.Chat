@@ -382,9 +382,9 @@ ${o.upload ? `<script src="${ovServe.url('ov-upload.js')}" defer></script>` : ''
 ${o.app ? `<script src="${asset('vibe-md.js')}" defer></script>\n<script src="${asset(o.appScript || 'vibe.js')}" defer></script>` : ''}
 ${String(o.body || '').includes('data-vb-speak') ? `<script src="${ovServe.url('ov-speak.js')}" defer></script>\n<script src="${asset('vibe-speak.js')}" defer></script>` : ''}
 </head>
-<body class="${[cls, o.app ? 'oc-app-body' : '', o.embedded ? 'oc-embedded' : ''].filter(Boolean).join(' ')}"${scale}>
+<body class="${[cls, o.app ? 'oc-app-body' : '', o.embedded ? 'oc-embedded' : '', o.textPane ? 'oc-text-pane' : ''].filter(Boolean).join(' ')}"${scale}>
 <a class="oc-skip" href="#main">Skip to content</a>
-${o.embedded ? '' : frame.finishedNav ? frame.finishedNav({ name: siteName, service: siteService, home: '/', url: `${config.web.baseUrl}${o.path || '/'}`, navbar }) : frame.serverNav({ name: siteName, service: siteService, home: '/', links: siteLinks.map(({ label, href }) => ({ label, href })) })}
+${o.embedded || o.textPane ? '' : frame.finishedNav ? frame.finishedNav({ name: siteName, service: siteService, home: '/', url: `${config.web.baseUrl}${o.path || '/'}`, navbar }) : frame.serverNav({ name: siteName, service: siteService, home: '/', links: siteLinks.map(({ label, href }) => ({ label, href })) })}
 <main id="main" class="${o.app ? 'vb-wrap' : `oc-main${o.shell ? ' oc-main--shell' : (o.wide ? ' oc-main--wide' : '')}`}"${o.mainAttrs ? ` ${o.mainAttrs}` : ''}${views.length ? ` ${views[0]}` : ''}>
 ${views.slice(1).map((a) => `<span hidden ${a}></span>`).join('')}<noscript><p class="oc-account">${who}</p></noscript>
 ${trail}${frame.inlineIcons ? frame.inlineIcons(o.body || '') : o.body || ''}

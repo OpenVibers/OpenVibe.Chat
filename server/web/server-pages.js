@@ -55,7 +55,7 @@ function mountServerPages(router, h) {
         try { return await fn(req, res, next); } catch (err) {
             // A Community forum refusing (not a forum, not a moderator, Community down) is the person's to fix like a room's:
             // back to the form with the reason (12-11: it was a 500 'Internal server error').
-            if (err instanceof rooms.RoomError || err instanceof require('../rooms/community-forum').ForumError) return res.redirect(303, `${req.back || '/servers'}?error=${encodeURIComponent(err.message)}`);
+            if (err instanceof rooms.RoomError || err instanceof require('../rooms/community-forum').ForumError) return res.redirect(303, `${req.back || '/servers'}${(req.back || '').includes('?') ? '&' : '?'}error=${encodeURIComponent(err.message)}`);
             return next(err);
         }
     };
@@ -342,8 +342,10 @@ ${sheet}`,
         }
         let composer;
         const back = `/s/${server.slug}/${pick.slug}`;
+        const textPane = req.query['text-pane'] === '1' && pick.kind === 'text' && !isVoice;
+        const composeBack = textPane ? `${back}?text-pane=1` : back;
         if (!me) composer = `<p class="oc-signin"><a class="oc-button" href="/auth/login?next=${encodeURIComponent(back)}">Sign in with OpenVibe</a> to join the conversation.</p>`;
-        else if (rcan.post) composer = shell.composer({ action: back, label: `Message ${isVoice ? '' : '#'}${room.name}`, placeholder: `Message ${isVoice ? '' : '#'}${room.name}`, add: pictureComposer ? pictureComposer(room, back) : '', media: true });
+        else if (rcan.post) composer = shell.composer({ action: composeBack, label: `Message ${isVoice ? '' : '#'}${room.name}`, placeholder: `Message ${isVoice ? '' : '#'}${room.name}`, add: pictureComposer ? pictureComposer(room, composeBack) : '', media: true });
         else if (!can.member) composer = `<form method="post" action="/s/${esc(server.slug)}/join"><button type="submit">Join ${esc(server.name)}</button></form>`;
         else composer = notice('error', 'You cannot write here right now.');
         const ais = require('../rooms/ai-members').enabled() ? (await require('../rooms/ai-members').list(room)).filter((a) => Number(a.enabled)) : [];
@@ -385,18 +387,34 @@ ${sheet}`,
         const insightHtml = insight ? insightBlock(insight) : '';
         const serverEmojis = config.emotes.serverEmojiEnabled ? await require('../db/database').all('SELECT code, media_url FROM emotes WHERE server_id = ? ORDER BY lower(code)', [server.id]) : [];
         const emojiMap = new Map(serverEmojis.map((e) => [e.code.toLowerCase(), { url: e.media_url }]));
+        const roomData = {
+            ...(publicServer ? { openRef } : {}),
+            view: 'room', room: room.slug, back: `/s/${server.slug}`, kind: room.kind, pics: require('../rooms/pictures').enabled() ? require('../rooms/pictures').publicUrl() : null, ai: ais.map((a) => a.handle), latest: msgs.length ? msgs[msgs.length - 1].id : 0, historyMore: roomPage.more,
+            me: me ? me.id : null, moderate: rcan.moderate, post: rcan.post, role: rcan.role,
+            commandServer: config.slashCommands.enabled ? server.slug : null, roomOwner: SUBJECT_RE.test(String(server.owner_subject || '')) ? server.owner_subject : null,
+            serverEmojiSlug: config.emotes.serverEmojiEnabled ? server.slug : null,
+            serverEmojis: serverEmojis.map((e) => ({ name: e.code, url: e.media_url })),
+        };
+        const textFeed = `<ol class="oc-feed oc-srv-feed" id="oc-feed" aria-live="polite" aria-label="Messages in ${esc(room.name)}"><li id="oc-history-state" class="oc-muted" hidden aria-live="polite"></li>${msgs.map((m) => roomMessage(m, rcan, room.slug, me, emojiMap)).join('\n') || `<li class="oc-empty oc-muted">${isVoice ? 'The voice channel\'s chat is empty.' : `This is the start of #${esc(room.name)}.`}</li>`}</ol>\n${composer}`;
+        if (textPane) {
+            // Same route, same current server/channel checks and room data. Only the presentation is isolated;
+            // never make a second call strip or re-execute the outer page's scripts.
+            const marker = `<span hidden data-oc-text-pane="${esc(back)}" data-oc-room-name="${esc(room.name)}" data-oc-room-topic="${esc(room.topic || '')}" data-oc-room-title="#${esc(room.name)} · ${esc(server.name)}" data-oc-viewer="${esc(me ? me.id : '')}"></span>`;
+            return await page(req, res, 200, { actor, shell: true, textPane: true, footer: 'none', title: `#${room.name} · ${server.name}`, path: back, privatePage: true, active: 'servers', robots: 'noindex,follow', script: true, callScript: false, ringScript: false,
+                upload: require('../rooms/pictures').enabled(), scripts: require('../rooms/pictures').enabled() ? ['picture-upload.js'] : [], lines: msgs,
+                viewOpens, viewOpensAfterJoin: true, page: { ...roomData, textPane: true },
+                body: marker + `<template data-oc-pane-members>${shell.membersColumn({ groups: roleGroups })}</template>` + shell.shell({ main: `${insightHtml}${insight ? insightTicker(insight) : ''}${invitePanel}<span class="oc-live" id="oc-live" hidden>● live</span>${aiHere}${errorOf(req)}${req.query.saved ? notice('ok', String(req.query.saved).slice(0, 200)) : ''}${textFeed}`, mainLabel: `#${room.name}` }),
+            });
+        }
+        const stripText = pick.kind === 'text' && !isVoice && voiceChannels.length > 0;
         await page(req, res, 200, {
-            actor, shell: true, footer: 'none', title: `${isVoice ? (isStage ? 'Stage · ' : '') : '#'}${room.name} · ${server.name}`, path: canonicalPath, privatePage: hidden, active: 'servers', upload: require('../rooms/pictures').enabled(), scripts: require('../rooms/pictures').enabled() ? ['picture-upload.js'] : [],
+            actor, shell: true, footer: 'none', title: `${isVoice ? (isStage ? 'Stage · ' : '') : '#'}${room.name} · ${server.name}`, path: canonicalPath, privatePage: hidden, active: 'servers', upload: require('../rooms/pictures').enabled(), scripts: [...(require('../rooms/pictures').enabled() ? ['picture-upload.js'] : []), ...(stripText ? ['server-text-pane.js'] : [])],
             robots: server.visibility === 'public' ? 'index, follow' : 'noindex, nofollow', script: true, callScript: callReady || voiceChannels.length > 0, lines: msgs,
             description: server.description || `${server.name}, a server on OpenVibe.Chat with ${server.member_count} member${Number(server.member_count) === 1 ? '' : 's'}.`,
             viewOpens, viewOpensAfterJoin: true,
             page: {
-                ...(publicServer ? { openRef } : {}),
-                view: 'room', room: room.slug, back: `/s/${server.slug}`, kind: room.kind, pics: require('../rooms/pictures').enabled() ? require('../rooms/pictures').publicUrl() : null, ai: ais.map((a) => a.handle), latest: msgs.length ? msgs[msgs.length - 1].id : 0, historyMore: roomPage.more,
-                me: me ? me.id : null, moderate: rcan.moderate, post: rcan.post, role: rcan.role,
-                commandServer: config.slashCommands.enabled ? server.slug : null, roomOwner: SUBJECT_RE.test(String(server.owner_subject || '')) ? server.owner_subject : null,
-                serverEmojiSlug: config.emotes.serverEmojiEnabled ? server.slug : null,
-                serverEmojis: serverEmojis.map((e) => ({ name: e.code, url: e.media_url })),
+                ...roomData,
+                ...(stripText ? { serverText: { slug: server.slug, path: back } } : {}),
                 ...(callReady ? { call: { channel: `room-${room.slug}`, join: rcan.join, talk: rcan.talk } } : {}),
                 ...(!isVoice && voiceChannels.length ? { voiceChannels } : {}),
             },
@@ -428,8 +446,7 @@ ${aiHere}${errorOf(req)}${req.query.saved ? notice('ok', String(req.query.saved)
 ${isVoice ? callPanel(room, rcan, me) : ''}
 ${!isVoice && voiceChannels.length ? '<div id="oc-call-strip" class="oc-call-strip" hidden></div>' : ''}
 ${!isVoice && voiceChannels.length ? `<div class="oc-voice-bar" aria-label="Voice channels">${voiceChannels.map((v) => `<span class="oc-voice-bar-item"><span class="oc-voice-bar-name">${esc(v.name)}</span>${(occupants[v.slug] || []).length ? `<span class="oc-muted">· ${(occupants[v.slug] || []).length} in</span>` : ''}<button type="button" class="oc-voice-join" data-oc-voice-join="${esc(v.channel)}" data-oc-voice-talk="${v.talk ? '1' : '0'}" aria-label="Join ${esc(v.name)}" aria-pressed="false">Join</button></span>`).join('')}</div>` : ''}
-<ol class="oc-feed oc-srv-feed" id="oc-feed" aria-live="polite" aria-label="Messages in ${esc(room.name)}"><li id="oc-history-state" class="oc-muted" hidden aria-live="polite"></li>${msgs.map((m) => roomMessage(m, rcan, room.slug, me, emojiMap)).join('\n') || `<li class="oc-empty oc-muted">${isVoice ? 'The voice channel\'s chat is empty.' : `This is the start of #${esc(room.name)}.`}</li>`}</ol>
-${composer}`,
+${textFeed}`,
                 mainLabel: `${isVoice ? (isStage ? 'Stage: ' : '') : '#'}${room.name}`,
                 members: shell.membersColumn({ groups: roleGroups }),
                 membersLabel: `People in ${server.name}`,
@@ -837,12 +854,13 @@ ${errorOf(req)}${action}</section>`,
         const room = server ? await servers.channelBySlug(server, req.params.channel) : null;
         if (!room || !(await rooms.access(room, actor.user)).read) return res.redirect(303, '/servers');
         if (room.forum_space) return res.redirect(303, `/s/${server.slug}/${room.channel_slug}`);
-        req.back = `/s/${server.slug}/${room.channel_slug}`;
+        const pane = req.query['text-pane'] === '1' && room.kind !== 'call';
+        req.back = `/s/${server.slug}/${room.channel_slug}${pane ? '?text-pane=1' : ''}`;
         const command = await require('../chat/room-slash').parse(room, actor.user, req.body && req.body.message);
-        if (command.handled && !command.text) return res.redirect(303, `/s/${server.slug}/${room.channel_slug}?saved=${encodeURIComponent(command.reply)}#oc-compose`);
+        if (command.handled && !command.text) return res.redirect(303, `${req.back}${pane ? '&' : '?'}saved=${encodeURIComponent(command.reply)}#oc-compose`);
         const message = await rooms.post(room, actor.user, command.handled ? command.text : req.body && req.body.message);
         require('../chat/chat-server').broadcastToRoom(room.id, { type: 'room_message', room: room.slug, message });
-        res.redirect(303, `/s/${server.slug}/${room.channel_slug}#oc-compose`);
+        res.redirect(303, `${req.back}#oc-compose`);
     }));
 }
 

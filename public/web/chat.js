@@ -85,7 +85,7 @@
   if (cfg.commandServer && input && form) {
     var commandMenu = el('div', 'oc-command-menu'); commandMenu.setAttribute('role', 'listbox'); commandMenu.setAttribute('aria-label', 'Commands'); commandMenu.id = 'oc-command-menu'; commandMenu.hidden = true;
     input.setAttribute('aria-controls', 'oc-command-menu');
-    form.insertBefore(commandMenu, input);
+    form.insertBefore(commandMenu, form.firstChild);
     var commandTimer = 0;
     input.addEventListener('input', function () {
       window.clearTimeout(commandTimer);
@@ -178,7 +178,7 @@
           serverEmojis = new Map(body.emojis.map(function (e) { return [String(e.name).toLowerCase(), e]; })); showChoices();
         }).catch(function () {});
     });
-    form.insertBefore(picker, input);
+    input.parentNode.insertBefore(picker, input);
   }
   var latest = Number(cfg.latest) || 0;
   var LIVE = 'https://openvibe.live';
@@ -2682,20 +2682,20 @@
   }
   function startRoom() {
     var live = document.getElementById('oc-live');
-    var ws = null, delay = 1000, opened = false;
+    var ws = null, delay = 1000, opened = false, retired = false, reconnectTimer = null;
     var api = '/api/chat/rooms/' + encodeURIComponent(cfg.room);
     // A workspace room's queue (server/web/workspace-pages.js): its panel reloads when the socket says it changed.
     // (11-28: this lived in startGlobal, which never calls it, so a room's room_task message threw "refreshQueue is not
     // defined" and the queue never reloaded.)
     var queueBox = document.getElementById('oc-queue'), queueTimer = null;
     function refreshQueue() {
-      if (!queueBox || queueTimer) return;
+      if (retired || !queueBox || queueTimer) return;
       queueTimer = setTimeout(function () {
         queueTimer = null;
         if (queueBox.querySelector('form :focus, details[open] input:not(:placeholder-shown), details[open] textarea:not(:placeholder-shown)')) return;
         fetch(queueBox.getAttribute('data-queue'), { credentials: 'same-origin', cache: 'no-store' })
           .then(function (r) { return r.ok ? r.text() : null; })
-          .then(function (html) { if (html) queueBox.innerHTML = html; })
+          .then(function (html) { if (!retired && html) queueBox.innerHTML = html; })
           .catch(function () {});
       }, 400);
     }
@@ -2705,8 +2705,9 @@
       return li;
     }
     window.OvChatHistory.attach(feed, document.getElementById('oc-history-state'), function (before) {
+      if (retired) return Promise.resolve(null);
       return fetch(api + '/messages?before=' + encodeURIComponent(before) + '&limit=50', { credentials: 'same-origin' })
-        .then(function (r) { return r.ok ? r.json() : null; });
+        .then(function (r) { return !retired && r.ok ? r.json() : null; });
     }, renderHistoryRoom, cfg.historyMore);
     // The messages deleted while this page is open: a catch-up or a recovery that raced the deletion never shows one again.
     var gone = {};
@@ -2721,6 +2722,7 @@
       behind = behind == null ? from : Math.min(behind, from);
     }
     function lookBack(from) {
+      if (retired) return;
       markBehind(from);
       if (behindTimer) return;
       behindTimer = setTimeout(function () { behindTimer = null; catchUpRoom(); }, behindDelay);
@@ -2728,6 +2730,7 @@
     }
     // A room message read back from the server, in id order, never one this page was told is deleted, never twice.
     function placeRoomMessage(m) {
+      if (retired) return;
       var id = Number(m && m.id) || 0;
       if (!(id > 0) || m.is_deleted || gone[id] || feed.querySelector('[data-id="' + id + '"]')) return;
       var li = roomItem(m); if (!li) return;
@@ -2736,11 +2739,13 @@
       latest = Math.max(latest, id);
     }
     function catchUpRoom() {
+      if (retired) return;
       var from = behind == null ? latest : Math.min(behind, latest);
       behind = null;
       return fetch(api + '/messages?after=' + from + '&limit=100', { credentials: 'same-origin' })
         .then(function (r) { if (r.status >= 500 || r.status === 429) throw new Error('the room could not be read: ' + r.status); return r.ok ? r.json() : null; })
         .then(function (d) {
+          if (retired) return;
           var list = (d && d.messages) || [];
           behindDelay = 2000;
           list.forEach(placeRoomMessage);
@@ -2752,7 +2757,7 @@
     // One stored message by its id (a send the room took, though its broadcast never came). Not the cursor: a newer
     // message may already have moved `latest` past it. The read skips a deleted message, and it lands in id order.
     function recoverRoomMessage(id) {
-      if (!(id > 0) || gone[id] || feed.querySelector('[data-id="' + id + '"]')) return;
+      if (retired || !(id > 0) || gone[id] || feed.querySelector('[data-id="' + id + '"]')) return;
       fetch(api + '/messages?after=' + (id - 1) + '&limit=1', { credentials: 'same-origin' })
         .then(function (r) { if (r.status >= 500 || r.status === 429) throw new Error('the message could not be read: ' + r.status); return r.ok ? r.json() : null; })
         .then(function (d) {
@@ -2762,10 +2767,12 @@
         .catch(function () {});
     }
     function connect() {
+      if (retired) return;
       ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws/chat');
       answered = null;
-      ws.onopen = function () { delay = 1000; ws.send(JSON.stringify({ type: 'join_room', room: cfg.room, token: sessionToken() })); if (opened) catchUpRoom(); opened = true; };
+      ws.onopen = function () { if (retired) return; delay = 1000; ws.send(JSON.stringify({ type: 'join_room', room: cfg.room, token: sessionToken() })); if (opened) catchUpRoom(); opened = true; };
       ws.onmessage = function (ev) {
+        if (retired) return;
         var m; try { m = JSON.parse(ev.data); } catch (e) { return; }
         if (m.type === 'room_joined') {
           if (live) live.hidden = false;
@@ -2804,26 +2811,27 @@
           showError(m.message);
         } else if (m.type === 'room_left') {
           stopViewOpens();
-          showError('You can no longer read this room.'); setTimeout(function () { location.href = cfg.back || '/rooms'; }, 1500);
+          showError('You can no longer read this room.'); setTimeout(function () { if (!retired) location.href = cfg.back || '/rooms'; }, 1500);
         } else if (m.type === 'room_access' && m.room === cfg.room && m.can) {
           if (m.counted === false) stopViewOpens();
           // Your role changed (a moderator made you a member, a speaker, a viewer…): the page shows what you may do now.
           if (!!m.can.post !== !!cfg.post || !!m.can.moderate !== !!cfg.moderate || (m.role || null) !== (cfg.role || null)) {
             cfg.moderate = !!m.can.moderate; cfg.post = !!m.can.post;
-            showError('Your role in this room changed.'); setTimeout(function () { location.reload(); }, 1200);
+            showError('Your role in this room changed.'); setTimeout(function () { if (!retired) location.reload(); }, 1200);
           }
         } else if (m.type === 'auth_revoked') {
           showError('You were signed out. Sign in again to keep chatting.');
         }
       };
       ws.onclose = function () {
+        if (retired) return;
         if (live) live.hidden = true;
         pauseViewOpens();
         // A send this socket carried and never heard back about may or may not be stored: it is listed as not
         // confirmed, never left waiting unseen (the answer would come on this socket, which is gone). The catch-up
         // when the socket opens again reads from its cursor, so a stored one shows even behind a newer message.
         Object.keys(pending).forEach(function (ref) { var send = pending[ref]; delete pending[ref]; markBehind(send.after); if (input) hold(send, false); });
-        setTimeout(connect, delay); delay = Math.min(delay * 2, 30000);
+        reconnectTimer = setTimeout(connect, delay); delay = Math.min(delay * 2, 30000);
       };
     }
     connect();
@@ -2896,6 +2904,29 @@
         input.value = ''; input.dispatchEvent(new Event('input', { bubbles: true })); input.focus();
         clearPickedFiles(form);
       });
+    }
+    // A strip call stays in the outer document. Only its text room retires when the new room is ready.
+    // Never throw away a draft, picked file, edit, or a send awaiting its receipt just to change channels.
+    if (cfg.serverText || cfg.textPane) {
+      function canLeaveText() {
+        var c = form && form.__ovcComposer;
+        return !retired && (!input || !input.value.trim()) && !replying && !Object.keys(pending).length && !held
+          && !pickedFiles(form).length && !(c && typeof c.files === 'function' && c.files().length)
+          && !(form && (form.__plainEdit || form.classList.contains('is-busy') || form.classList.contains('is-running')))
+          && !document.querySelector('dialog[open]') && !Array.prototype.some.call(document.querySelectorAll('.oc-pic-form input[type=file]'), function (f) { return f.files && f.files.length; });
+      }
+      window.OVChatTextRoom = {
+        canLeave: canLeaveText,
+        retire: function () {
+          if (!canLeaveText()) return false;
+          retired = true;
+          clearTimeout(reconnectTimer); clearTimeout(behindTimer); clearTimeout(queueTimer); clearThinking();
+          pauseViewOpens();
+          if (ws) { ws.onopen = ws.onmessage = ws.onclose = null; try { ws.close(); } catch (_) {} }
+          if (live) live.hidden = true;
+          return true;
+        }
+      };
     }
     if (feed) feed.addEventListener('submit', function (e) {
       var f = e.target; if (!f.classList || !f.classList.contains('oc-del')) return;
