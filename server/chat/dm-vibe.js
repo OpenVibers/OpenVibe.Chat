@@ -17,6 +17,7 @@ const config = require('../config');
 
 const MENTION = /(^|[^\w@])@vibe\b/i;
 const CONTEXT = 20;
+const QUESTION = 12000;   // the most of a post Vibe reads (ai-members.js afterPost: a Vibe turn's text)
 const mentions = (text) => MENTION.test(String(text || ''));
 
 /** Vibe's Markdown as the conversation's plain text: links as "words (address)", no emphasis marks or heading hashes. */
@@ -30,6 +31,18 @@ function plain(md) {
         .replace(/\n{3,}/g, '\n\n')
         .trim()
         .slice(0, 4000);
+}
+
+/** The newest of `lines` (oldest first) that fit in `room` characters joined by newlines; older lines give way whole. */
+function newest(lines, room) {
+    const kept = [];
+    let used = -1;
+    for (let i = lines.length - 1; i >= 0; i--) {
+        if (used + lines[i].length + 1 > room) break;
+        kept.unshift(lines[i]);
+        used += lines[i].length + 1;
+    }
+    return kept;
 }
 
 async function deliver(convId, row, deps) {
@@ -55,17 +68,24 @@ async function answer(conv, message, user, deps = {}) {
     // The newest messages come back newest first: oldest first here, as people read them.
     const history = (await dm.getMessages(conv.id, CONTEXT + 1)).filter((m) => Number(m.id) !== Number(message.id))
         .sort((a, b) => Number(a.id) - Number(b.id)).slice(-CONTEXT);
-    const lines = history.map((m) => `${m.ai_name || m.display_name || m.username || 'someone'}: ${String(m.message || '').replace(/\s+/g, ' ').slice(0, 500)}`);
-    const asker = user.display_name || user.username || 'someone';
-    const question = `${lines.length ? `My direct conversation with ${label} so far:\n${lines.join('\n')}\n\n` : ''}${asker} asks you there: ${String(message.message).slice(0, 2000)}`;
+    const all = history.map((m) => `${String(m.ai_name || m.display_name || m.username || 'someone').slice(0, 40)}: ${String(m.message || '').replace(/\s+/g, ' ').slice(0, 500)}`);
+    const asker = String(user.display_name || user.username || 'someone').slice(0, 80);
+    const asked = String(message.message).slice(0, 2000);
+    const ask = `${asker} asks you there: ${asked}`;
+    const head = `My direct conversation with ${label} so far:\n`;
+    // The question is kept whole; the conversation's older lines give way first, so the post fits in QUESTION.
+    const lines = newest(all, QUESTION - ask.length - head.length - 2);
+    const question = `${lines.length ? `${head}${lines.join('\n')}\n\n` : ''}${ask}`;
     const rooms = deps.rooms || require('../rooms/rooms');
     const aiMembers = deps.aiMembers || require('../rooms/ai-members');
     const room = await require('./internal-vibe').chatFor(user, { kind: 'dm', id: String(conv.id), name: label });
-    const posted = await rooms.post(room, user, question.slice(0, 12000), { ai: false });
+    const posted = await rooms.post(room, user, question, { ai: false });
     // Everyone in the conversation reads the answer: the answers the asker compared in that chat stay theirs (shared).
-    const reply = await aiMembers.afterPost(room, posted, user, { shared: true });
+    // The asker's own words and the conversation's lines go along apart, so the plain reply (chat.member.reply, whose
+    // message is at most 2,000 characters) gets the question whole and only the shared lines, never the private chat.
+    const reply = await aiMembers.afterPost(room, posted, user, { shared: { question: asked, lines } });
     const text = plain(reply && reply.message);
     return say(text || 'I could not answer just now. Try again in a minute.');
 }
 
-module.exports = { answer, mentions, plain };
+module.exports = { answer, mentions, plain, newest };
