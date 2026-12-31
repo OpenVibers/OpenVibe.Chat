@@ -90,7 +90,7 @@ t('a log opens in the frame of the OpenVibe site that shows the chat, and only t
         const r = await fetch(h.base + p, framed(LIVE)), html = await r.text();
         assert.match(r.headers.get('content-security-policy'), /frame-ancestors https:\/\/openvibe\.live(;|$)/, `${p}: that site may frame it`);
         assert.strictEqual(r.headers.get('cache-control'), 'no-store', `${p}: a framed page is not kept`);
-        assert.match(html, /<nav class="ov-logs-nav" aria-label="Back"><a class="ov-logs-chip" href="\/">/, `${p}: its own way back to Global`);
+        assert.match(html, /<nav class="ov-logs-nav ov-logs-back" aria-label="Back"><a class="ov-logs-chip" href="\/">/, `${p}: its own way back to Global`);
         const evil = await fetch(h.base + p, framed('https://evil.example'));
         assert.match(evil.headers.get('content-security-policy'), /frame-ancestors 'self'/, `${p}: a cookie naming another site opens no frame`);
         const plain = await fetch(h.base + p, { headers: { Accept: 'text/html' } }), own = await plain.text();

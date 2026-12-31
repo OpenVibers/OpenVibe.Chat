@@ -654,7 +654,7 @@ async function boot({ env = {} } = {}) {
     };
     /** The environment a process this test spawns needs to reach the same database (a script, a second Chat). */
     h.childDbEnv = async () => (globalThis.__ovChatTestChildEnv ? await globalThis.__ovChatTestChildEnv() : {});
-    h.freePort = () => new Promise((r) => { const s = http.createServer().listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => r(p)); }); });
+    h.freePort = require('./helpers/free-port').freePort;
     // port 0 (or none): the system picks a free one as the child listens (no window in which another test's server takes
     // it); child.port says which. Ready means this child said it listens on that port: test files run side by side, and a
     // /health answer alone may come from another file's Chat that holds the port (this child then dies of EADDRINUSE).
