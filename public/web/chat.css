@@ -217,6 +217,12 @@ h2 { font-size: 1.15rem; margin: 1.4em 0 .5em; }
 .oc-voice-count { margin-left: 6px; font-size: .8em; }
 .oc-call-strip[hidden] { display: none; }
 .oc-call-strip .oc-call { margin-top: 0; }
+/* The question a link asks while a call is on (call.js askLeave): stay, or leave the call and open the link. */
+.oc-call-leave-ask { padding: 16px; }
+.oc-edits-sheet.oc-call-leave-ask > p { margin: 0; }
+.oc-edits-sheet.oc-call-leave-ask > .oc-call-leave-row { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 10px; margin-top: 14px; }
+.oc-call-leave-row button { min-height: 44px; min-width: 44px; padding: 0 16px; border-radius: 999px; border: 1px solid var(--oc-line); background: var(--oc-panel-2); color: var(--oc-text); font: inherit; cursor: pointer; }
+.oc-call-leave-row button:first-child { background: var(--oc-accent); border-color: var(--oc-accent); color: var(--oc-on-accent); }
 .oc-call-people { list-style: none; margin: 6px 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px 14px; }
 /* The call stage (public/web/call.js, 2026-12-02): a tile per person, one control bar, the devices sheet, full screen. */
 .oc-stage {
