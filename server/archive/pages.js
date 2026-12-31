@@ -210,15 +210,21 @@ function createLogRoutes({ config, terms = null }) {
         // o.lines: the archive lines the page shows. A person on it who said no to AI training makes the page say no
         // (./ai-training.js); the lines all stay and the page stays indexed.
         const train = o.lines ? await aiTraining.pageTrains(o.lines, { subjects: o.subjects }) : undefined;
+        // In another OpenVibe site's frame (../web/app-embed-pages.js), as every other page of Chat: Global's mood line and the
+        // rooms lead here, and the browser said "can't open this page" instead (the owner, 12-31). The host has the bar, so the
+        // page brings its own way back.
+        const origins = require('../web/app-embed-pages').frameAncestorsFor(req, config);
+        if (origins) o.body = `<nav class="ov-logs-nav" aria-label="Back">${chip('/', 'arrow-left', 'Global chat')}</nav>${o.body}`;
         const html = renderPage({
             config, title: o.title, fullTitle: o.fullTitle, description: o.description,
             path: o.path, robots: o.robots, body: o.body, jsonLd: o.jsonLd, actor, wide: !!o.wide,
             inlineStyles: [CSS, ...(o.wide ? [START_CSS] : []), ...(o.styles || [])], ...(train === undefined ? {} : { train }),
+            ...(origins ? { embedded: true, embedOrigins: origins } : {}),
         });
         if (train === false) noTraining(res);
         res.status(o.status || 200)
-            .set('Cache-Control', cacheOf(req, o, actor))
-            .set('Content-Security-Policy', contentSecurityPolicy(null, undefined, false, inlineScriptHashes(html), "'self'"))
+            .set('Cache-Control', origins ? 'no-store' : cacheOf(req, o, actor)).vary('Cookie')
+            .set('Content-Security-Policy', contentSecurityPolicy(null, undefined, false, inlineScriptHashes(html), origins ? origins.join(' ') : "'self'"))
             .type('html').send(html);
     }
     const notFound = (req, res, what) => send(req, res, {

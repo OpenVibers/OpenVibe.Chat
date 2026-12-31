@@ -229,7 +229,9 @@ function pageOpts({ order, limit, platform, cursor }) {
     return { opts: { order, limit: capped, platform: platform || undefined, cursor: cursor || undefined } };
 }
 
-function createArchiveApi({ relayClaims = null } = {}) {
+function createArchiveApi({ relayClaims = null, config = null } = {}) {
+    // A taken-out notice is public only when the logs page already makes it public.
+    const originOpen = !!(config && config.logsOrigin && config.logsOrigin.open && config.archivePages && config.archivePages.enabled && !config.archivePages.staffOnly);
     const archive = createChatArchive(require('../db/database'));
     const router = express.Router();
 
@@ -639,7 +641,12 @@ function createArchiveApi({ relayClaims = null } = {}) {
             if (!Number.isInteger(context) || context < 0) return bad(res, 'context must be a non-negative integer');
         }
         const found = await archive.message(String(req.params.id || ''), { context: context == null ? 10 : context });
-        if (!found) return res.status(404).json({ ok: false, error: 'Message not found in the public archive' });
+        if (!found) {
+            if (originOpen && await archive.removed(String(req.params.id || '')).catch(() => false)) {
+                return res.status(404).json({ ok: false, error: 'This line was taken out of the log', removed: true });
+            }
+            return res.status(404).json({ ok: false, error: 'Message not found in the public archive' });
+        }
         return send(res, { ok: true, message: messageV1(found.message), before: found.before.map(messageV1), after: found.after.map(messageV1) });
     }));
 
