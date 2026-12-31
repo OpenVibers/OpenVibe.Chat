@@ -82,6 +82,24 @@ t('boot', async () => {
     await cm([9010, null, 9105, null, 'legacyzed', 'legacyorchid visible', 'chat', 1, 0, 0, null, null, null, T(13), null]);
 });
 
+// The owner, 12-31 ("clicking this is broken"): Global's mood line, in the chat framed on openvibe.live, led to the day's log
+// and the browser said it can't open the page: only Chat itself might frame a log.
+t('a log opens in the frame of the OpenVibe site that shows the chat, and only there', async () => {
+    const LIVE = 'https://openvibe.live', framed = (site) => ({ headers: { Accept: 'text/html', cookie: `ov_embed=${encodeURIComponent(site)}` } });
+    for (const p of [`/logs/global/${DAY}`, '/logs/m/none']) {   // a day, and a page that is not there (one limit of 120 a minute for this whole file)
+        const r = await fetch(h.base + p, framed(LIVE)), html = await r.text();
+        assert.match(r.headers.get('content-security-policy'), /frame-ancestors https:\/\/openvibe\.live(;|$)/, `${p}: that site may frame it`);
+        assert.strictEqual(r.headers.get('cache-control'), 'no-store', `${p}: a framed page is not kept`);
+        assert.match(html, /<nav class="ov-logs-nav ov-logs-back" aria-label="Back"><a class="ov-logs-chip" href="\/">/, `${p}: its own way back to Global`);
+        const evil = await fetch(h.base + p, framed('https://evil.example'));
+        assert.match(evil.headers.get('content-security-policy'), /frame-ancestors 'self'/, `${p}: a cookie naming another site opens no frame`);
+        const plain = await fetch(h.base + p, { headers: { Accept: 'text/html' } }), own = await plain.text();
+        assert.match(plain.headers.get('content-security-policy'), /frame-ancestors 'self'/, `${p}: on its own as before`);
+        assert.ok(!/<nav[^>]*openvibe-navbar/.test(html) && !/<footer[^>]*ov-footer/.test(html) && /<nav[^>]*openvibe-navbar/.test(own), `${p}: the host has the bar and the footer`);
+        assert.ok(!own.includes('aria-label="Back"'), `${p}: no second way back there`);
+        assert.match(plain.headers.get('vary') || '', /Cookie/i, `${p}: one address, two answers`);
+    }
+});
 t('/logs index: one search box and the recent global day', async () => {
     const r = await req('/logs');
     assert.strictEqual(r.status, 200);
