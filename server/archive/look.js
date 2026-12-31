@@ -51,6 +51,11 @@ const CSS = `.ov-logs{--l:color-mix(in srgb,currentColor 13%,transparent);--soft
 .ov-logs .ov-logs-chip{display:inline-flex;align-items:center;gap:.45rem;min-height:2.75rem;padding:0 .95rem;border:1px solid var(--l);border-radius:999px;background:transparent;color:inherit;font:inherit;font-size:.92rem;cursor:pointer}
 .ov-logs .ov-logs-chip:hover,.ov-logs .ov-logs-chip:focus-visible{background:var(--soft);text-decoration:none}
 .ov-logs-nav{margin:1.4rem 0 0}
+.ov-logs-daypick{display:flex;align-items:center;gap:.5rem;margin:.6rem 0 .9rem}
+.ov-logs-daypick button.ov-logs-chip{flex:0 1 auto;min-width:0;font-weight:600}.ov-logs-daypick button span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ov-logs-daypick button:disabled{cursor:default}
+.ov-logs .ov-logs-step{justify-content:center;flex:none;width:2.75rem;padding:0}
+.ov-logs .ov-logs-step[aria-disabled]{opacity:.4;cursor:default}
 .ov-logs-days{display:flex;flex-wrap:wrap;gap:.45rem;margin:0;padding:0;list-style:none}
 .ov-logs-rooms{list-style:none;margin:0;padding:0}
 .ov-logs-rooms a{display:flex;align-items:center;justify-content:space-between;gap:1rem;min-height:2.75rem;padding:.3rem .4rem;border-bottom:1px solid var(--l);color:inherit}
@@ -120,6 +125,23 @@ var n=new DOMParser().parseFromString(t,'text/html').querySelector('.ov-logs-now
 var days=l.querySelectorAll('.ov-logs-day'),last=days.length?days[days.length-1].textContent:'',f=m.firstElementChild;if(f&&f.classList.contains('ov-logs-day')&&f.textContent===last)f.remove();
 while(m.firstChild)l.appendChild(m.firstChild);var b=n.querySelector('[data-more]');if(b)a.parentNode.replaceChild(document.importNode(b,true),a);else a.remove();busy=false;watch()}).catch(function(){busy=false})},{rootMargin:'900px 0px'});
 function watch(){io.disconnect();var a=s.querySelector('[data-more]');if(a)io.observe(a)}watch()})()</script>`;
+
+// The day control's button (pages.js dayPick) opens openvibe-shared's picker on the place's days: today and the first day on
+// top, then every day by month, newest first, the days without public lines greyed out. Picking one opens its address.
+const DAY_SCRIPT = `<script>(function(){var b=document.querySelector('[data-ov-days]');if(!b)return;
+function f(d,o){return new Intl.DateTimeFormat('en-US',Object.assign({timeZone:'UTC'},o)).format(new Date(d+'T12:00:00Z'))}
+function row(d,has,name,line){return{id:d,name:name,line:line||(has[d]?'':'No public lines'),svg:String(Number(d.slice(8))),keywords:[f(d,{month:'long',day:'numeric',year:'numeric'}),d],disabled:!has[d]}}
+function sections(j){var has={},s=[],m=null;j.days.forEach(function(d){has[d]=1});
+var top=[row(j.today,has,'Today',has[j.today]?f(j.today,{weekday:'long',month:'long',day:'numeric'}):'No lines yet today')];
+if(j.first)top.push(row(j.first,has,'First day',f(j.first,{weekday:'long',month:'long',day:'numeric',year:'numeric'})));s.push({title:'',rows:top});
+var end=j.days.length?j.days[j.days.length-1]:j.today,d=new Date(j.today+'T12:00:00Z');
+for(var id=j.today;id>=end;d.setUTCDate(d.getUTCDate()-1),id=d.toISOString().slice(0,10)){var t=f(id,{month:'long',year:'numeric'});if(!m||m.title!==t){m={title:t,rows:[]};s.push(m)}m.rows.push(row(id,has,f(id,{weekday:'long'})))}
+return s}
+function on(){if(!window.OpenVibePicker||!window.fetch)return;b.disabled=false;b.setAttribute('aria-haspopup','dialog');b.setAttribute('aria-expanded','false');
+b.addEventListener('click',function(){b.setAttribute('aria-expanded','true');OpenVibePicker.open({anchor:b,title:'Pick a day',searchLabel:'Find a day',value:b.getAttribute('data-day'),
+load:function(){return fetch(b.getAttribute('data-ov-days'),{credentials:'same-origin'}).then(function(r){return r.ok?r.json():Promise.reject(r.status)}).then(sections)},
+loadError:'The days could not be loaded just now',onPick:function(r){location.assign(b.getAttribute('data-base')+'/'+r.id+b.getAttribute('data-q'))}})})}
+if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',on);else on()})()</script>`;
 
 /** Stored timestamps arrive as 'YYYY-MM-DD HH:MM:SS' or ISO; one ISO form for <time datetime>. */
 function isoOf(ts) {
@@ -309,5 +331,5 @@ var c=r.querySelector('[data-copy]');if(c&&navigator.clipboard){c.hidden=false;c
 
 module.exports = {
     CSS, SCRIPT, PLATFORM_NAMES, platformName, isoOf, clockOf, dayTitle, dayChip, whenWords, exactWords, tzQuery, icon,
-    platformMark, personPath, authorHref, authorLabel, placeOf, placeHtml, messageList, platformPick, zoneNote, bars, linkedTexts, WHERE, START_CSS, MORE_SCRIPT,
+    platformMark, personPath, authorHref, authorLabel, placeOf, placeHtml, messageList, platformPick, zoneNote, bars, linkedTexts, WHERE, START_CSS, MORE_SCRIPT, DAY_SCRIPT,
 };
