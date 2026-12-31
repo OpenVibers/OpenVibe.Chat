@@ -156,6 +156,7 @@ async function reaction({ room, message, actor, reaction: kind }) {
     if (!room || !message || !actor || !message.user_id || !REACTIONS.includes(kind)) return;
     const recipient = Number(message.user_id);
     if (!recipient || samePerson(recipient, actor.id)) return;
+    if (!await stillIn(recipient, { roomId: room.id })) return;  // no activity without current membership
     try {
         const existing = await db.get("SELECT id FROM chat_activity WHERE user_id = ? AND kind = 'reaction' AND message_id = ? AND actor_user_id = ?",
             [recipient, message.id, actor.id]);
