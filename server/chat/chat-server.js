@@ -30,6 +30,7 @@ const permissions = require('../auth/permissions');
 const wordFilter = require('./word-filter');
 const globalStandard = require('./global-standard');
 const heldLines = require('./held-lines');
+const helpNotice = require('./help-notice');
 const ttsEngine = require('./tts-engine');
 const soundboard = require('./soundboard-service');
 const reservedCommands = require('./reserved-commands');
@@ -1246,9 +1247,16 @@ class ChatServer {
     }
 
     /**
-     * Handle a chat message
+     * Handle a chat message. Every line goes past the help check first, whatever becomes of it (server/chat/help-notice.js):
+     * text only; a hit tells the room's owner and its moderators once the line has gone where it goes.
      */
     async handleChatMessage(ws, client, msg, channelSend = null) {
+        const hit = helpNotice.arrived(client, msg && msg.message, msg, this._now());
+        try { return await this._handleChatLine(ws, client, msg, channelSend); }
+        finally { if (hit) await helpNotice.tell(this, hit).catch(() => console.warn('[HelpNotice] not told')); }
+    }
+
+    async _handleChatLine(ws, client, msg, channelSend) {
         const privateReply = (frame) => {
             if (channelSend && !channelSend.finished) {
                 channelSend.finished = true;
@@ -1358,7 +1366,7 @@ class ChatServer {
                                 } else {
                                     // Hold the message for streamer approval
                                     const username = client.user ? client.user.display_name : guestLabels.nameOf(client);
-                                    await db.holdMessageForApproval({
+                                    const waiting = await db.holdMessageForApproval({
                                         channelId: channel.id,
                                         streamId: modStreamId,
                                         ip: client.ip,
@@ -1367,6 +1375,7 @@ class ChatServer {
                                         username,
                                         message: text,
                                     });
+                                    helpNotice.saw(msg, { pendingId: Number(waiting && waiting.lastInsertRowid) || null });
                                     privateReply({
                                         type: 'system',
                                         message: 'This channel has IP approval mode enabled. Your message is being held for review by the streamer.',
@@ -1533,7 +1542,7 @@ class ChatServer {
                 channelSendId: channelSend?.id,
                 held: held && { why: held.why, hide: true },
             });
-            if (result.lastInsertRowid) { chatMsg.id = Number(result.lastInsertRowid); line.id = chatMsg.id; if (held) this._rememberHeld([chatMsg.id], held); }
+            if (result.lastInsertRowid) { chatMsg.id = Number(result.lastInsertRowid); line.id = chatMsg.id; if (held) this._rememberHeld([chatMsg.id], held); helpNotice.saw(msg, { lineId: chatMsg.id }); }
             if (channelSend && result.lastInsertRowid) {
                 channelSend.finished = true;
                 this._channelSendResult(ws, channelSend.id, { status: 'sent', id: String(result.lastInsertRowid) });
