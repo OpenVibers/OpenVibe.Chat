@@ -754,7 +754,14 @@
       stopReply(); var bar = document.getElementById('oc-replying'); if (bar) bar.replaceChildren();
     }
   }
-  function nameOf(li) { var n = li && li.querySelector('.oc-name'); return n ? String(n.textContent || '').trim() : 'someone'; }
+  // The name alone: a worn effect throws its characters into the name as the pointer comes (openvibe-shared items.js), and that is
+  // the moment Reply is pressed ("Replying to Ann\u2726\u2727", 12-30).
+  function nameOf(li) {
+    var n = li && li.querySelector('.oc-name'); if (!n) return 'someone';
+    n = (n.querySelector('.oc-name-text') || n).cloneNode(true);
+    Array.prototype.forEach.call(n.querySelectorAll('[aria-hidden="true"]'), function (e) { e.remove(); });
+    return String(n.textContent || '').trim() || 'someone';
+  }
   function hideReplySource(li) {
     return roomCards && li && li.hasAttribute('data-ai');
   }

@@ -95,6 +95,8 @@ const js = (v) => JSON.stringify(v);
                 await p.evaluate(`document.querySelector(${js(row)}).scrollIntoView({ block: 'center' })`);
                 await settle(60);
                 const button = cardButton ? `${row} .oc-card-reply` : `${row} .ovm-act-reply`;
+                // A worn effect throws its characters into the name as the pointer comes: they are no part of whom you answer.
+                if (!cardButton) await p.evaluate(`(() => { const n = document.querySelector(${js(`${row} .oc-name`)}); if (n) (n.querySelector('.oc-name-text') || n).insertAdjacentHTML('beforeend', '<span class="ov-px-p" aria-hidden="true">\u2726</span>'); })()`);
                 if (!touch) {
                     // The keyboard first: the row (or the card's button) takes focus, R (or Enter) answers it, Escape lets go.
                     const target = cardButton ? button : row;
@@ -126,6 +128,8 @@ const js = (v) => JSON.stringify(v);
                 await press(p, btn);
                 assert.ok(await fast.waitFor(p, `(() => { const e = document.querySelector('#oc-replying'); return !!e && !e.hidden && e.textContent.includes(${js(bar)}); })()`, { timeout: 3000 }),
                     `${cell} ${label}: the box says what is answered: ${await p.evaluate("document.querySelector('#oc-replying')?.textContent")}`);
+                const named = await p.evaluate("document.querySelector('#oc-replying').textContent");
+                assert.ok(!named.includes('\u2726'), `${cell} ${label}: only the name: ${named}`);
                 // Written and sent with Enter.
                 tick += 60000;
                 const words = `Answer to the ${label} at ${cell}`;
