@@ -93,12 +93,24 @@ async function frameOf(page, base) {
     };
 }
 
-const measure = '(' + function (roomMessage) {
-    const box = (node) => {
-        if (!node) return null;
-        const { x, y, width, height, right, bottom } = node.getBoundingClientRect();
-        return { x, y, width, height, right, bottom, mid: y + height / 2 };
-    };
+// Chrome lays out in 1/64 px, but getBoundingClientRect hands the edges back through single-precision floats: far down
+// the page (y near 1020) an edge is off by one float step, and a 44 px button measured 43.99994 (CI, 360 px dark, the
+// live card's Reply). Each edge is read back on the layout grid it was placed on, so a size is the size the page drew.
+const layoutBox = function (r) {
+    if (!r) return null;
+    const grid = (v) => Math.round(v * 64) / 64;
+    const x = grid(r.x), y = grid(r.y), right = grid(r.right), bottom = grid(r.bottom);
+    const width = right - x, height = bottom - y;
+    return { x, y, width, height, right, bottom, mid: y + height / 2 };
+};
+// reply-on-grid: the rect CI measured for that Reply is the 44 px it was drawn at. No browser needed.
+{
+    const ci = layoutBox({ x: 69, y: 1020.7422485351562, right: 113, bottom: 1064.7421875 });
+    assert.deepStrictEqual([ci.width, ci.height], [44, 44], 'reply-on-grid: a 44 px button off by one float step reads 44: ' + JSON.stringify(ci));
+    assert.strictEqual(layoutBox({ x: 0, y: 10, right: 44, bottom: 53.5 }).height, 43.5, 'reply-on-grid: a button really drawn short still reads short');
+}
+const measure = '(' + function (roomMessage, layoutBox) {
+    const box = (node) => node ? layoutBox(node.getBoundingClientRect()) : null;
     const head = document.querySelector('.oc-col-main > .oc-chan-head');
     const picCards = [...document.querySelectorAll('.oc-ev--live:not(.oc-ev--nopic)')].map((a) => {
         const pic = a.querySelector('img'), title = box(a.querySelector('.oc-ev-title')), go = box(a.querySelector('.oc-ev-go')), rect = box(a);
@@ -168,7 +180,7 @@ const measure = '(' + function (roomMessage) {
         placeholder: getComputedStyle(input, '::placeholder').color, muted,
         overflow: Math.max(document.documentElement.scrollWidth - innerWidth, feed.scrollWidth - feed.clientWidth), width: innerWidth, height: innerHeight,
     };
-}.toString() + ')(' + ROOM + ')';
+}.toString() + ')(' + ROOM + ', ' + layoutBox.toString() + ')';
 
 function assertTitle(f, key) {
     const geometry = JSON.stringify({ text: f.titleText, title: f.title, dot: f.dot, whoWidth: f.hereWidth, overflow: f.overflow });
