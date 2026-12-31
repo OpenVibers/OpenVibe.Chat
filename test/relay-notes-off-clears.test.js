@@ -120,4 +120,62 @@ t('a channel where only off names talk is not counted as busy: the other channel
     assert.strictEqual(Number(back.new_msgs), 30);
 });
 
+t('off while a channel summary is being written: the write does not put back the words the scrub took', async () => {
+    const CH = 990103;
+    const say = (o, ago) => db.run(`INSERT INTO chat_messages (user_id, username, message, message_type, is_global, channel_user_id, timestamp, subject_id, source_platform)
+        VALUES (?, ?, ?, 'chat', 0, ?, ?, ?, ?)`, [o.user ? o.user.id : null, o.username || o.user.username, o.text, CH, sqliteNow(-ago), o.user ? o.user.subject_id : null, o.platform || null]);
+    // The name said it an hour ago and the channel memory kept it; since then others filled the window the pass reads.
+    await say({ username: '[Twitch] QuietFan', platform: 'twitch', text: 'quietfan breeds violet axolotls' }, 3600e3);
+    for (let i = 0; i < 130; i++) await say({ user: alice, text: `alice chats along ${i}` }, 600e3 - i * 1000);
+    await db.run(`INSERT INTO chat_ai_summaries (scope, subject_id, "window", overview, memory_json, timeline_json, window_start, last_message_id)
+        VALUES ('channel', ?, 'rolling', ?, ?, ?, ?, 0)`, [CH, 'Alice chats.', 'QuietFan said quietfan breeds violet axolotls. Alice chats along.',
+        JSON.stringify([{ ts: sqliteNow(-3600e3), label: 'quietfan breeds violet axolotls', detail: 'QuietFan said it' }]), sqliteNow(-7200e3)]);
+    const memoryNow = async () => (await db.getChatAiSummary('channel', CH, 'rolling')).memory_json;
+    let scrubbed = null;
+    // The AI answers after the owner turned the name Off: it repeats the memory it was handed in its overview and a label in a
+    // new moment, and learned no memory of its own, so the write would keep the memory it read.
+    aiClient._setClient({ runs: { create: async (workflow, input) => {
+        await save(plain, 'twitch/quietfan', 'off');
+        scrubbed = await memoryNow();
+        const timeline = input.recent_labels.map((label) => ({ label, detail: 'seen again', mins_ago: 0 }));
+        return { run: { status: 'succeeded', output: { recent_overview: input.prior_memory, memory: '', timeline } } };
+    } } });
+    try { assert.strictEqual(await chatAi._refreshChannel({ channel_id: CH }), true); } finally { aiClient._reset(); }
+    assert.ok(scrubbed !== null && !scrubbed.includes('violet axolotls'), `the Off scrubbed the memory first: ${scrubbed}`);
+    const row = await db.getChatAiSummary('channel', CH, 'rolling');
+    const events = await db.all("SELECT label FROM chat_timeline_events WHERE scope = 'channel' AND subject_id = ?", [CH]);
+    assert.ok(!JSON.stringify([row.overview, row.memory_json, row.timeline_json, events]).includes('violet axolotls'), `the write put the words back: ${JSON.stringify([row, events])}`);
+    assert.match(row.memory_json, /Alice chats along/, `the others' words are kept: ${JSON.stringify(row)} / ${scrubbed}`);
+});
+
+t('a name turned off before this release leaves the channel summary once, at the boot catch-up', async () => {
+    const CH = 990104, relayNotes = require('../server/ai/relay-notes');
+    const say = (o) => db.run(`INSERT INTO chat_messages (user_id, username, message, message_type, is_global, channel_user_id, timestamp, subject_id, source_platform)
+        VALUES (?, ?, ?, 'chat', 0, ?, ?, ?, ?)`, [o.user ? o.user.id : null, o.username || o.user.username, o.text, CH, sqliteNow(-3600e3), o.user ? o.user.subject_id : null, o.platform || null]);
+    await say({ username: '[Twitch] QuietFan', platform: 'twitch', text: 'quietfan collects amber zeppelins' });
+    await say({ user: alice, text: 'alice grows emerald cacti' });
+    await db.run(`INSERT INTO chat_ai_summaries (scope, subject_id, "window", overview, memory_json, timeline_json, window_start, last_message_id)
+        VALUES ('channel', ?, 'rolling', ?, ?, '[]', ?, 0)`, [CH, 'QuietFan said quietfan collects amber zeppelins. Alice grows emerald cacti.',
+        'QuietFan said quietfan collects amber zeppelins. Alice grows emerald cacti.', sqliteNow(-7200e3)]);
+    // QuietFan is off and was scrubbed by the last test; the release before this one saved its Off without the mark (and
+    // without the scrub, so the channel summary above still keeps its words). ÜberFan's Off was saved here and is done.
+    await db.run("UPDATE relay_name_claims SET shared_forgotten_since = NULL WHERE platform = 'twitch' AND name_key = 'quietfan'");
+    const row = () => db.getChatAiSummary('channel', CH, 'rolling');
+    assert.strictEqual(await relayNotes.catchUp(), 1, 'only the name whose Off was never taken out');
+    const after = await row();
+    assert.ok(!JSON.stringify([after.overview, after.memory_json]).includes('amber zeppelins'), JSON.stringify(after));
+    assert.ok(after.memory_json.includes('emerald cacti') && after.overview.includes('emerald cacti'), 'others keep their words');
+    assert.strictEqual(await relayNotes.catchUp(), 0, 'once');
+
+    // Turned public and Off again by a release without the mark: notes_since moved, so it is done again.
+    await db.run("UPDATE relay_name_claims SET notes_since = '2026-12-31 00:00:00.000001' WHERE platform = 'twitch' AND name_key = 'quietfan'");
+    await db.run(`UPDATE chat_ai_summaries SET memory_json = 'QuietFan said quietfan collects amber zeppelins.' WHERE scope = 'channel' AND subject_id = ?`, [CH]);
+    assert.strictEqual(await relayNotes.catchUp(), 1);
+    assert.ok(!(await row()).memory_json.includes('amber zeppelins'));
+    // A name turned back on meanwhile is left alone.
+    await save(plain, 'twitch/quietfan', 'public');
+    await db.run("UPDATE relay_name_claims SET shared_forgotten_since = NULL WHERE platform = 'twitch' AND name_key = 'quietfan'");
+    assert.strictEqual(await relayNotes.catchUp(), 0);
+});
+
 t.run(() => h && h.close());

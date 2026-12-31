@@ -102,6 +102,10 @@ async function start() {
     require('./ai/forget-words').catchUp(db)
         .then((n) => { if (n) console.log(`[ChatAI] forgot ${n} line(s) taken out of the log before`); })
         .catch((e) => console.warn('[ChatAI] forgetting lines taken out before failed:', e.message));
+    // Relayed names whose notes were turned off before this release leave the Global and channel summaries once the same way.
+    require('./ai/relay-notes').catchUp()
+        .then((n) => { if (n) console.log(`[ChatAI] took ${n} name(s) turned off before out of the shared summaries`); })
+        .catch((e) => console.warn('[ChatAI] taking names turned off before out of the shared summaries failed:', e.message));
     require('./ai/person-memory').start();
     // Workspace rooms' queues (server/rooms/workspace.js): the OpenVibe.Actor tasks they started, followed every 10 s.
     require('./rooms/workspace').start();

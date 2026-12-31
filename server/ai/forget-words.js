@@ -34,6 +34,24 @@ const norm = (s) => String(s == null ? '' : s).normalize('NFKC').toLowerCase().r
 const sqlTime = (ms) => new Date(ms).toISOString().slice(0, 19).replace('T', ' ');
 const parseTs = (s) => { const t = Date.parse(String(s || '').replace(' ', 'T') + (/[zZ]|[+-]\d\d:?\d\d$/.test(String(s || '')) ? '' : 'Z')); return Number.isFinite(t) ? t : 0; };
 
+// Sentences end at . ! ? or a new line outside quote marks, so a quote with a full stop in it goes as one.
+function sentences(s) {
+    const parts = [];
+    let start = 0, inQuote = false;
+    for (let i = 0; i < s.length; i++) {
+        const c = s[i];
+        if (c === '“' || c === '«') inQuote = true;
+        else if (c === '”' || c === '»') inQuote = false;
+        else if (c === '"') inQuote = !inQuote;
+        if (c === '\n' || (!inQuote && /[.!?]/.test(c) && (i + 1 === s.length || /[\s”"»]/.test(s[i + 1])))) {
+            while (i + 1 < s.length && /[\s”"»]/.test(s[i + 1]) && s[i + 1] !== '\n') i++;
+            parts.push(s.slice(start, i + 1)); start = i + 1; inQuote = false;
+        }
+    }
+    if (start < s.length) parts.push(s.slice(start));
+    return parts;
+}
+
 /** lines: [{ id?, text }] → { ids, quotes(piece), text(prose), timeline(array) } */
 function matcher(lines) {
     const ids = new Set(), runs = new Set(), whole = new Set(), short = [];
@@ -65,23 +83,6 @@ function matcher(lines) {
         const units = [n, norm(raw.replace(/\s×\d+\s*$/, '')), ...lead(raw).split(' · ').map(norm)];
         for (const m of String(piece).matchAll(/[“"«]([^”"»]{1,400})[”"»]/g)) units.push(norm(m[1]));
         return units.some((u) => u && (whole.has(u) || (u.length >= WHOLE_MIN && long.some((l) => l.startsWith(u) || ` ${l} `.includes(` ${u} `)))));
-    };
-    // Sentences end at . ! ? or a new line outside quote marks, so a quote with a full stop in it goes as one.
-    const split = (s) => {
-        const parts = [];
-        let start = 0, inQuote = false;
-        for (let i = 0; i < s.length; i++) {
-            const c = s[i];
-            if (c === '“' || c === '«') inQuote = true;
-            else if (c === '”' || c === '»') inQuote = false;
-            else if (c === '"') inQuote = !inQuote;
-            if (c === '\n' || (!inQuote && /[.!?]/.test(c) && (i + 1 === s.length || /[\s”"»]/.test(s[i + 1])))) {
-                while (i + 1 < s.length && /[\s”"»]/.test(s[i + 1]) && s[i + 1] !== '\n') i++;
-                parts.push(s.slice(start, i + 1)); start = i + 1; inQuote = false;
-            }
-        }
-        if (start < s.length) parts.push(s.slice(start));
-        return parts;
     };
     // The last entry of a piece as the extractive memory writes it ("Latest: a · b"), normalised.
     const lastUnit = (raw) => norm(lead(raw).split(' · ').pop());
@@ -117,7 +118,7 @@ function matcher(lines) {
     };
     const text = (prose) => {
         const s = String(prose == null ? '' : prose);
-        const parts = split(s);
+        const parts = sentences(s);
         const gone = drop(parts);
         const kept = parts.filter((p, k) => !gone[k]);
         return kept.length === parts.length ? s : kept.join('').trim();
@@ -230,6 +231,35 @@ async function lines(database, { chat = [], relay = [], room = [] } = {}) {
 }
 
 /**
+ * What was taken out of one summary between the job's read of its row (before) and its write (now, under the summary's lock):
+ * the sentences of the overview and memory, and the timeline moments, that it had and has not any more. A relayed name turned
+ * Off is scrubbed so without stamping its lines (server/ai/relay-notes.js forgetShared), so guard() does not know them; the
+ * AI was handed that memory and those labels, and the write would put their words back. Answers { text, timeline } that
+ * drop what quotes them, or null when nothing was taken out.
+ */
+function takenOut(before, now) {
+    if (!before) return null;
+    const pieces = [];
+    for (const f of ['overview', 'memory_json']) {
+        const kept = new Set(sentences(String((now && now[f]) || '')).map(norm));
+        for (const p of sentences(String(before[f] || ''))) if (norm(p) && !kept.has(norm(p))) pieces.push(p);
+    }
+    const tl = (row) => { try { const a = JSON.parse((row && row.timeline_json) || '[]'); return Array.isArray(a) ? a.filter(Boolean) : []; } catch { return []; } };
+    const keptTl = new Set(tl(now).map((e) => JSON.stringify([e.label, e.detail])));
+    for (const e of tl(before)) if (!keptTl.has(JSON.stringify([e.label, e.detail]))) pieces.push(e.label, e.detail);
+    const texts = pieces.filter((p) => norm(p));
+    if (!texts.length) return null;
+    // The pieces are whole sentences already: a sentence of the answer goes when it quotes one, and the next one stays (the
+    // matcher's window for a line with a full stop of its own would take the sentence after a removed one as well).
+    const m = matcher(texts.map((text) => ({ text })));
+    const text = (prose) => {
+        const s = String(prose == null ? '' : prose), parts = sentences(s), kept = parts.filter((p) => !m.quotes(p));
+        return kept.length === parts.length ? s : kept.join('').trim();
+    };
+    return { text, timeline: m.timeline };
+}
+
+/**
  * For the AI job's write, in its transaction: takes the summary's lock, then answers a matcher over the lines it read
  * that were forgotten since, and every line forgotten since it began (the AI may echo older words from the prior memory).
  */
@@ -276,4 +306,4 @@ async function catchUp(database, { batch = 200 } = {}) {
     return total;
 }
 
-module.exports = { lines, guard, matcher, scrub, catchUp, COPY_OF_LOG_LINE };
+module.exports = { lines, guard, takenOut, matcher, scrub, catchUp, COPY_OF_LOG_LINE };

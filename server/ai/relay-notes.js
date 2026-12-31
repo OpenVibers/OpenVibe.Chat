@@ -6,7 +6,8 @@
  * (still made, read only by the owner) or 'off' (deleted, none made). Only a proven claim chooses: a code still waiting
  * chooses nothing. A lookup that fails throws, so a caller never takes it for public. Coming back from off stamps notes_since
  * (migration 0118): the AI reads only lines after it, and a write it began before then is deleted (server/ai/chat-ai.js).
- * Going off also takes the name's words out of the Global and channel summaries (forgetShared).
+ * Going off also takes the name's words out of the Global and channel summaries (forgetShared); a name turned off before
+ * this release is done once at boot (catchUp).
  */
 const db = require('../db/database');
 const { platformOf, nameKeyOf, relaySender, senderSql } = require('../archive/claims');
@@ -93,13 +94,38 @@ async function setVisibility(owner, platform, name, choice) {
         // Leaving off stamps the time (the old row's value is read under the row lock, so two saves at once stamp it once), in
         // ov_now() text plus microseconds: two returns in one second still differ, and a line in that second sorts before it.
         const saved = await db.get(`UPDATE relay_name_claims SET notes = ?,
-                notes_since = CASE WHEN notes = 'off' AND ? <> 'off' THEN to_char(clock_timestamp() AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS.US') ELSE notes_since END
+                notes_since = CASE WHEN notes = 'off' AND ? <> 'off' THEN to_char(clock_timestamp() AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS.US') ELSE notes_since END,
+                shared_forgotten_since = CASE WHEN ? = 'off' THEN COALESCE(notes_since, '') ELSE shared_forgotten_since END
             WHERE platform = ? AND name_key = ? AND subject_id = ? AND verified_at IS NOT NULL
-            RETURNING id`, [choice, choice, pf, key, String(owner)]);
+            RETURNING id`, [choice, choice, choice, pf, key, String(owner)]);
         if (!saved) return false;
         if (choice === 'off') { await forget(pf, key); await forgetShared(pf, key); }
         return true;
     });
+}
+
+// A claim whose Off was never taken out of the shared summaries (migration 0169): saved before this release, or by a release
+// rolled back to, which also turns a name public and off again without marking it.
+const OFF_NOT_FORGOTTEN = "notes = 'off' AND verified_at IS NOT NULL AND shared_forgotten_since IS DISTINCT FROM COALESCE(notes_since, '')";
+
+/**
+ * At boot: every name turned Off that the Global and channel summaries were never made to leave, once, a transaction each,
+ * the claim read again under its row lock first (one turned back on, or Off again by setVisibility, meanwhile is left
+ * alone), so the locks come in setVisibility's order. A failure is thrown; the next boot tries again. Answers how many.
+ */
+async function catchUp() {
+    const due = await db.all(`SELECT id FROM relay_name_claims WHERE ${OFF_NOT_FORGOTTEN} ORDER BY id`);
+    let done = 0;
+    for (const { id } of due) {
+        done += await db.transaction(async () => {
+            const c = await db.get(`SELECT platform, name_key, notes_since FROM relay_name_claims WHERE id = ? AND ${OFF_NOT_FORGOTTEN} FOR UPDATE`, [Number(id)]);
+            if (!c) return 0;
+            await forgetShared(c.platform, c.name_key);
+            await db.run('UPDATE relay_name_claims SET shared_forgotten_since = ? WHERE id = ?', [String(c.notes_since || ''), Number(id)]);
+            return 1;
+        });
+    }
+    return done;
 }
 
 const CLAIM_BATCH = 250;
@@ -141,4 +167,4 @@ async function sharedRows(rows, { lock = false } = {}) {
     });
 }
 
-module.exports = { CHOICES, visibility, stateOf, shownTo, setVisibility, forget, forgetShared, sharedRows };
+module.exports = { CHOICES, visibility, stateOf, shownTo, setVisibility, forget, forgetShared, catchUp, sharedRows };

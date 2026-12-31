@@ -213,12 +213,16 @@ async function getVerifiedGlobalSummary() {
 // for it to end; a removal takes the claim before the summary too, so the order is the same). A row gone, or a read that
 // failed, writes nothing and answers null: the next pass reads without it.
 // events: a pass may narrow the new moments first (Global keeps only those that cite one of the lines it read).
-async function _saveSummary(scope, subjectId, window, { rows, startedAt, parsed, priorMemory, now, newCount, fields, events = (x) => x }) {
+// prior: the row the pass read and handed the AI (its memory and labels); what was taken out of it since (a relayed name
+// turned Off, server/ai/relay-notes.js forgetShared) is dropped from the answer and the kept memory too.
+async function _saveSummary(scope, subjectId, window, { rows, startedAt, parsed, priorMemory, prior = null, now, newCount, fields, events = (x) => x }) {
     const nowIso = _sqlTime(now);
     return await db.transaction(async () => {
         if ((await consent.roomRows(rows, { lock: true })).length !== rows.length) return null;
-        const g = await forgetWords.guard(db, scope, subjectId, { readIds: rows.map((r) => r.id), startedAt });
+        const forgot = await forgetWords.guard(db, scope, subjectId, { readIds: rows.map((r) => r.id), startedAt });
         const fresh = await db.getChatAiSummary(scope, subjectId, window);
+        const gone = forgetWords.takenOut(prior, fresh);
+        const g = gone ? { text: (s) => gone.text(forgot.text(s)), timeline: (a) => gone.timeline(forgot.timeline(a)) } : forgot;
         const added = g.timeline(events(_stampAdditions(parsed.timeline, nowIso, now)));
         const learned = g.text(parsed.memory || '');
         await db.addChatTimelineEvents(scope, subjectId, added);
@@ -371,7 +375,7 @@ async function _refreshRoom(room) {
 
     const newCount = _newSince(rows, prior);
     const learned = await _saveSummary('room', room.id, 'rolling', {
-        rows, startedAt, parsed, priorMemory, now, newCount,
+        rows, startedAt, parsed, priorMemory, prior, now, newCount,
         fields: { last_message_id: Number(room.max_id) || (rows[rows.length - 1] || {}).id || 0, window_label: windowLabel, window_start: windowStart },
     });
     if (learned === null) return false;
@@ -427,7 +431,7 @@ async function _refreshChannel(channel) {
 
     const newCount = _newSince(rows, prior);
     const learned = await _saveSummary('channel', subjectId, 'rolling', {
-        rows, startedAt, parsed, priorMemory, now, newCount,
+        rows, startedAt, parsed, priorMemory, prior, now, newCount,
         fields: { last_message_id: Number(channel.max_id) || (rows[rows.length - 1] || {}).id || 0, window_label: windowLabel, window_start: windowStart },
     });
     if (learned === null) return false;
