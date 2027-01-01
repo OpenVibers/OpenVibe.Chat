@@ -188,6 +188,33 @@ t('a line Live\'s relay brought first is deleted with the platform\'s, and the s
     assert.strictEqual((await rows('live was first')).length, 0);
 });
 
+t('every platform of the one list comes in, by its one id and its list colour; a removed one does not', async () => {
+    // main's rule (server/chat/platforms.js, public/web/relay-platforms.js): relayed chat takes every platform by one list.
+    const from = (platform, text, writer) => line(text, writer, { platform });
+    assert.strictEqual((await deliver(from('tiktok', 'hello from tiktok', { name: 'Tia', login: 'tia', id: 'tt-1' }))).body.outcome, 'shown');
+    const tt = await room.next((m) => m.type === 'chat' && m.message === 'hello from tiktok');
+    assert.strictEqual(tt.username, '[TikTok] Tia');
+    assert.strictEqual(tt.source_platform, 'tiktok');
+    assert.strictEqual(tt.profile_color, '#ff0050');
+    assert.strictEqual((await logged('hello from tiktok'))[0].platform, 'tiktok');
+    assert.ok(await h.db.getRelayUser('tiktok', 'Tia'));
+    // Another spelling of a listed platform is its one id, with Live's own label.
+    assert.strictEqual((await deliver(from('yt', 'hello from youtube', { name: 'Yuri', login: null, id: 'yt-1' }))).body.outcome, 'shown');
+    const yt = await room.next((m) => m.type === 'chat' && m.message === 'hello from youtube');
+    assert.strictEqual(yt.username, '[YT] Yuri');
+    assert.strictEqual(yt.source_platform, 'youtube');
+    assert.strictEqual((await logged('hello from youtube'))[0].platform, 'youtube');
+    // A deletion by the other spelling finds the line.
+    const [ytRow] = await rows('hello from youtube');
+    const gone = await deliver(envelope('openre.chat.deleted', { ...where, platform: 'youtube', ids: [], writer: { id: 'yt-1' }, all: false }, { type: 'destination', id: DST }));
+    assert.strictEqual(gone.body.outcome, 'deleted');
+    await room.next((m) => m.type === 'delete-messages' && m.ids.includes(Number(ytRow.id)));
+    // A platform whose support was removed, and a word that is never a platform, are no platform.
+    assert.strictEqual((await deliver(from('robotstreamer', 'from a removed platform', { name: 'Walker', login: 'walker', id: 'rs-1' }))).body.outcome, 'ignored:payload');
+    assert.strictEqual((await deliver(from('openvibe', 'posing as our own', { name: 'Mallory', login: 'mallory', id: 'ov-1' }))).body.outcome, 'ignored:payload');
+    assert.strictEqual((await rows('from a removed platform')).length + (await rows('posing as our own')).length, 0);
+});
+
 t('each chat\'s state is kept for /ready, and a stopped chat leaves it', async () => {
     const st = (state, error = null) => deliver(envelope('openre.chat.status', { ...where, state, error }, { type: 'destination', id: DST }));
     assert.strictEqual((await st('reconnecting', 'Twitch closed the connection.')).body.outcome, 'noted');

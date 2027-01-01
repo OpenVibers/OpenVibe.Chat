@@ -54,6 +54,8 @@ const ICONS = {
     download: svg(glyphs.path('download')),
     chevron: svg(glyphs.path('chevron')),
     hand: svg(glyphs.path('hand')),
+    eye: svg(glyphs.path('eye')),
+    eyeOff: svg(glyphs.path('eye-off')),   // the registry's name (glyphs.path('eyeOff') is '')
     // The Logs place on the rail (12-31): the log as a scroll, a glyph no other place there wears.
     logs: svg(glyphs.path('scroll')),
 };

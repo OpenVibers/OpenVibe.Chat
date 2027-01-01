@@ -235,7 +235,8 @@ function createChatArchive(db, { pageQuery = archivePageQuery, daysQuery = archi
     const LOG_ON = `NOT EXISTS (SELECT 1 FROM archive_name_offs nf WHERE nf.platform = rl.platform AND nf.name_key = COALESCE(rl.sender_key, rl.username_key)
             AND (${offDuring('rl.sent_at')} OR ${offDuring('rl.logged_at')})) AND ${roomOn('rl')}`;
     const LOG_KEPT = 'rl.archive_removed_at IS NULL';
-    const LOG_PLACE = `rl.platform IN ('twitch', 'kick', 'youtube') AND ${LOG_ON}`;
+    // Every platform's lines (server/chat/platforms.js: each is logged as its one id), never a removed platform's left behind.
+    const LOG_PLACE = `rl.platform NOT IN (${require('../db/frozen-rs').NAMES.map((n) => `'${n}'`).join(', ')}) AND ${LOG_ON}`;
     const LOG_PUBLIC = `${LOG_KEPT} AND ${LOG_PLACE}`;
 
     function authorOf(row) {

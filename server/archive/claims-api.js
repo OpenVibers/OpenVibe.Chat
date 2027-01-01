@@ -11,7 +11,8 @@ const { requestUser } = require('../auth/auth');
 const { limits } = require('../net/actor-limits');
 const { platformOf, nameKeyOf } = require('./claims');
 
-const PLATFORM = new Set(['twitch', 'kick', 'youtube']);
+// A name can be claimed where a code proves it, or where a person reads the request instead (server/chat/platforms.js).
+const PLATFORM = { has: (id) => require('../chat/platforms').LIST.some((p) => p.id === id && (p.code.name || p.ask)) };
 const MAX_NAME_LENGTH = 80;
 const MAX_REQUESTS = 20;
 const WINDOW_MS = 60 * 60 * 1000;

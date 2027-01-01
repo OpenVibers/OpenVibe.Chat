@@ -18,7 +18,8 @@ const crypto = require('crypto');
 const CODE_TTL_MS = 30 * 60 * 1000;
 const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; // no easily-confused 0/O/1/I/L
 const CLAIM_CODE_RE = /\bov-claim-([a-z2-9]{4})\b/i;
-const PLATFORMS = { twitch: 'twitch', kick: 'kick', youtube: 'youtube', yt: 'youtube' };
+// The platforms a name can be claimed on: the list's (server/chat/platforms.js), by any of their spellings.
+const platforms = require('../chat/platforms');
 
 function claimError(status, code, message) {
     const err = new Error(message);
@@ -28,7 +29,7 @@ function claimError(status, code, message) {
 }
 
 function platformOf(raw) {
-    return PLATFORMS[String(raw || '').trim().toLowerCase()] || null;
+    return platforms.canon(raw) || null;
 }
 
 function nameKeyOf(name) {
@@ -58,7 +59,7 @@ function senderKeyOf(platform, username) {
 // letter or space, so this is close for any name with a character outside printable ASCII: a read that must find every line
 // of a name also takes those rows (unsure) and lets relaySender decide.
 function senderSql(t) {
-    const pf = (x) => `(CASE lower(btrim(${x})) ${Object.entries(PLATFORMS).map(([k, v]) => `WHEN '${k}' THEN '${v}'`).join(' ')} END)`;
+    const pf = (x) => `(${platforms.sqlCanon(`lower(btrim(${x}))`)})`;
     const label = `substring(${t}.username from '^\\[([^\\]]{1,20})\\] ')`;
     const platform = `COALESCE(${pf(`${t}.source_platform`)}, ${pf(label)})`;
     const name = `(CASE WHEN ${pf(label)} = ${platform} THEN substr(${t}.username, length(${label}) + 4) ELSE ${t}.username END)`;
@@ -87,7 +88,7 @@ function createRelayClaims(db, { now = () => Date.now(), makeCode = defaultCode 
         const subject = String(subjectId || '');
         if (!subject) throw claimError(400, 'archive.claim_subject', 'A signed-in subject is required to claim a relayed name.');
         const pf = platformOf(platform);
-        if (!pf) throw claimError(422, 'archive.claim_platform', 'platform must be twitch, kick or youtube.');
+        if (!pf) throw claimError(422, 'archive.claim_platform', `platform must be one of ${platforms.LIST.map((p) => p.id).join(', ')}.`);
         const key = nameKeyOf(name);
         if (!key) throw claimError(422, 'archive.claim_name', 'The relayed name is required.');
         const at = iso(now());
