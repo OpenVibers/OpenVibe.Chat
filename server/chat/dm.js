@@ -126,10 +126,11 @@ async function renameConversation(conversationId, name) {
 /**
  * Get all conversations for a user with last message preview and unread count. While the person hides what messages
  * say (server/chat/dm-cover.js: live, or always) the last line is not read at all: last_message is null and every row
- * has covered: true, so no list made from it can carry the words.
+ * has covered: true, so no list made from it can carry the words. `peek`: the person pressed the eye at the head of
+ * their list, which shows the last lines for 15 seconds (public/web/chat.js startEye).
  */
-async function getConversations(userId) {
-    const covered = (await require('./dm-cover').stateOf(userId)).on;
+async function getConversations(userId, { peek = false } = {}) {
+    const covered = !peek && (await require('./dm-cover').stateOf(userId)).on;
     const rows = await db.all(`
         SELECT
             c.id,

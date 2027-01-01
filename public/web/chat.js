@@ -2466,6 +2466,9 @@
           return r.json();
         })
         .then(function (d) {
+          // Covered, or uncovered, since the page was made (server/chat/dm-cover.js: a stream started or ended): the
+          // page is made again, covered or open, without anyone reloading it.
+          if (d && !!d.covered !== !!cfg.covered) { location.reload(); return; }
           if (!d || !d.messages || !d.messages.length) return;
           d.messages.forEach(function (m) { latest = Math.max(latest, Number(m.id) || 0); append(dmItem(m), m.id); });
           scheduleReceipts();
@@ -2938,13 +2941,16 @@
   }
   function convItem(c, me) {
     var unread = Number(c.unread_count) || 0;
-    var li = el('li', 'oc-row' + (unread ? ' oc-unread' : ''));
+    var li = el('li', 'oc-row' + (unread ? ' oc-unread' : '') + (c.covered ? ' oc-row-covered' : ''));
+    if (c.covered) li.setAttribute('data-conv', String(Number(c.id)));
     var a = el('a'); a.href = '/messages/' + encodeURIComponent(c.id);
     var others = (c.participants || []).filter(function (p) { return p.id !== me; });
     var title = c.name || others.map(function (p) { return p.display_name || p.username; }).join(', ') || 'Just you';
     var person = others.length === 1 ? others[0] : null;
     a.appendChild(initialsMark(title, person && person.presence));
-    var main = el('span', 'oc-row-main'), top = el('span', 'oc-row-top'), sub = el('span', 'oc-row-sub', c.covered ? (!c.last_message_at ? 'No messages yet' : unread ? 'New message' : '') : c.last_message ? String(c.last_message).slice(0, 120) : 'No messages yet');
+    var main = el('span', 'oc-row-main'), top = el('span', 'oc-row-top'), sub = el('span', 'oc-row-sub');
+    if (c.covered && c.last_message_at) { var bar = el('span', 'oc-cover-bar'); bar.setAttribute('aria-hidden', 'true'); sub.appendChild(bar); }
+    sub.appendChild(el('span', 'oc-cover-says', c.covered ? (!c.last_message_at ? 'No messages yet' : unread ? 'New message' : '') : c.last_message ? String(c.last_message).slice(0, 120) : 'No messages yet'));
     top.appendChild(el('strong', null, title));
     if (c.last_message_at) {
       var d = new Date(String(c.last_message_at).indexOf('T') < 0 ? String(c.last_message_at).replace(' ', 'T') + 'Z' : c.last_message_at);
@@ -2981,7 +2987,7 @@
     var status = document.getElementById('oc-inbox-status');
     var me = Number(cfg.me) || null;
     function poll() {
-      if (document.hidden || !list) return;
+      if (document.hidden || !list || peeking) return;
       fetch('/api/dm/conversations', { credentials: 'same-origin' })
         .then(function (r) { return r.ok ? r.json() : null; })
         .then(function (d) {
@@ -3001,6 +3007,42 @@
     }
     setInterval(poll, 15000);
     document.addEventListener('visibilitychange', poll);
+  }
+  // The eye at the head of a covered list of direct messages (server/web/shell.js sideHome; server/chat/dm-cover.js): a
+  // press asks for the last lines and shows them in every covered row on the page for 15 seconds while a ring runs
+  // down (chat.css .oc-eye-ring), then they fold back into their bars by themselves; a second press folds them at
+  // once. The lines are in the page only while they show, and the inbox's poll waits meanwhile.
+  var peeking = false;
+  function startEye() {
+    var eye = document.getElementById('oc-eye'), timer = 0, asked = 0;
+    if (!eye) return;
+    function fold() {
+      clearTimeout(timer); timer = 0; asked++; peeking = false;
+      eye.setAttribute('aria-pressed', 'false'); eye.setAttribute('aria-label', 'Show the last lines for 15 seconds');
+      Array.prototype.forEach.call(document.querySelectorAll('.oc-peek-line'), function (line) { line.closest('li').classList.remove('oc-peek'); line.remove(); });
+    }
+    eye.addEventListener('click', function () {
+      if (eye.getAttribute('aria-pressed') === 'true') { fold(); return; }
+      var mine = ++asked;
+      peeking = true;
+      fetch('/api/dm/conversations?peek=1', { credentials: 'same-origin' })
+        .then(function (r) { return r.ok ? r.json() : null; })
+        .then(function (d) {
+          if (mine !== asked) return;
+          if (!d || !Array.isArray(d.conversations)) { peeking = false; return; }
+          d.conversations.forEach(function (c) {
+            if (!c.last_message) return;
+            Array.prototype.forEach.call(document.querySelectorAll('li[data-conv="' + Number(c.id) + '"]'), function (li) {
+              var sub = li.querySelector('.oc-row-sub');
+              if (!sub) return;
+              sub.insertBefore(el('span', 'oc-peek-line', String(c.last_message).slice(0, 120)), sub.firstChild);
+              li.classList.add('oc-peek');
+            });
+          });
+          eye.setAttribute('aria-pressed', 'true'); eye.setAttribute('aria-label', 'Cover the last lines');
+          timer = setTimeout(fold, 15000);
+        }).catch(function () { if (mine === asked) peeking = false; });
+    });
   }
 
   // Enter sends: composer.js's enterSends, the one rule for every Chat box (the stream's chat too).
@@ -3355,4 +3397,5 @@
   else if (cfg.view === 'room') { startRoom(); startPictureForm(); }
   else if (cfg.view === 'inbox') startInbox();
   else if (cfg.watch) watchRoomViews();
+  startEye();
 })();

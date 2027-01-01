@@ -272,6 +272,7 @@ async function boot({ env = {} } = {}) {
         users: new Map(),          // id → projection row
         tokens: new Map(),         // token → { userId, apiScopes? }
         streams: new Map(),        // id → stream row
+        liveNow: null,             // GET /internal/live-now/:subject: null = Live without the read (404), else subject → answer
         managed: new Map(),
         channels: new Map(),       // id → { id, user_id, title }
         policies: new Map(),       // channelId → { settings, moderator_ids }
@@ -390,6 +391,13 @@ async function boot({ env = {} } = {}) {
                 return send(404, { error: 'No such clip' });
             }
             return send(404, { error: `no context ${q}` });
+        }
+        if (p.startsWith('/internal/live-now/')) {
+            if (!live.liveNow) return send(404, { error: 'not found' });
+            const bad = verify(req, 'live.live_now.read');
+            if (bad) return send(403, { error: bad });
+            const a = live.liveNow.get(decodeURIComponent(p.slice('/internal/live-now/'.length)));
+            return send(200, { openvibe: false, twitch: null, kick: null, youtube: null, since: null, ...(a || {}) });
         }
         if (p.startsWith('/internal/chat-effects/')) {
             const name = p.slice('/internal/chat-effects/'.length);

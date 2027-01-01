@@ -11,10 +11,15 @@
  * so it is in no page, no JSON and no frame made from that list (the Dock, Live's messenger, the Chat pages). The
  * row keeps its name, picture, time and unread count and says "New message" when something is unread.
  *
+ * A conversation opens covered too: no message is read for its page, its JSON or its socket frames (the writer's name
+ * and "Show this conversation"). Shown, it stays shown until the cover ends or the person covers it again (kept in
+ * this process only: a restart covers it again, never the other way).
+ *
  * Live means live on OpenVibe: Chat's copy of Live's streams (ctx_streams, kept by server/live-context.js), read on
- * every list, so a page that polls its list covers within its next poll without a reload. It stays covered for five
- * minutes after the stream ends (ctx_streams.ended_at, or the last time this process saw the person live), so a short
- * cut of the stream uncovers nothing.
+ * every list, so a page that polls its list covers within its next poll without a reload; or live on Twitch, Kick or
+ * YouTube with a linked account (live-context.liveElsewhere: Live's GET /internal/live-now, kept a minute). It stays
+ * covered for five minutes after the stream ends (ctx_streams.ended_at, or the last time this process saw the person
+ * live), so a short cut of the stream uncovers nothing.
  *
  * Kept in Chat (migration 0176) because the Network module chat.dm_settings has no field for it yet.
  */
@@ -23,6 +28,8 @@ const db = require('../db/database');
 const MODES = ['live', 'always', 'never'];
 const AFTER_MS = 5 * 60_000;
 const seenLive = new Map();   // user id -> the last time (ms) a read found them live
+const shown = new Map();      // user id -> { ids, at }: the conversations they chose to show while covered, last read at
+const told = new Set();       // people told "You're live, so messages are covered." in this stream
 
 const msOf = (s) => { if (!s) return NaN; const t = String(s); return Date.parse(/[zZ]|[+-]\d\d:?\d\d$/.test(t) ? t : `${t.replace(' ', 'T')}Z`); };
 
@@ -47,7 +54,8 @@ async function liveOn(userId, now = Date.now()) {
     const id = Number(userId) || 0;
     if (!(id > 0)) return false;
     const rows = await db.all('SELECT is_live, ended_at FROM ctx_streams WHERE user_id = ? ORDER BY id DESC LIMIT 5', [id]).catch(() => []);
-    if (rows.some((r) => Number(r.is_live) === 1)) { seenLive.set(id, now); return true; }
+    const elsewhere = () => require('../live-context').liveElsewhere(id, now).catch(() => false);
+    if (rows.some((r) => Number(r.is_live) === 1) || await elsewhere()) { seenLive.set(id, now); return true; }
     const ended = Math.max(seenLive.get(id) || 0, ...rows.map((r) => msOf(r.ended_at)).filter(Number.isFinite));
     if (now - ended < AFTER_MS) return true;
     seenLive.delete(id);
@@ -58,8 +66,35 @@ async function liveOn(userId, now = Date.now()) {
 async function stateOf(userId) {
     const mode = await modeOf(userId);
     if (mode === 'never') return { on: false, mode, live: false };
-    const live = await liveOn(userId);
-    return { on: mode === 'always' || live, mode, live };
+    const live = mode === 'live' ? await liveOn(userId) : false;
+    const on = mode === 'always' || live;
+    if (!on) { shown.delete(Number(userId)); told.delete(Number(userId)); }
+    return { on, mode, live };
+}
+
+/** Whether this conversation is covered for this reader now: covering, and not shown by them. */
+async function coveredFor(userId, conversationId, now = Date.now()) {
+    if (!(await stateOf(userId)).on) return false;
+    const s = shown.get(Number(userId));
+    // Nothing read for five minutes: the stream may have ended and started again unseen, so it covers again.
+    if (s && now - s.at > AFTER_MS) { shown.delete(Number(userId)); return true; }
+    if (s) s.at = now;
+    return !(s && s.ids.has(Number(conversationId)));
+}
+
+/** "Show this conversation" (on) or cover it again (off). */
+function setShown(userId, conversationId, on) {
+    const id = Number(userId), s = shown.get(id) || { ids: new Set(), at: 0 };
+    if (on) s.ids.add(Number(conversationId)); else s.ids.delete(Number(conversationId));
+    s.at = Date.now();
+    if (s.ids.size) shown.set(id, s); else shown.delete(id);
+}
+
+/** True once per stream: the list says "You're live, so messages are covered." the first time it covers for a stream. */
+function tellOnce(userId, state) {
+    if (!state || !state.live || told.has(Number(userId))) return false;
+    told.add(Number(userId));
+    return true;
 }
 
 /** What a conversation row says under its name: the last line, or while covered "New message" or nothing. */
@@ -68,4 +103,4 @@ function previewOf(c, max = 120) {
     return c.last_message ? String(c.last_message).slice(0, max) : 'No messages yet';
 }
 
-module.exports = { MODES, AFTER_MS, modeOf, setMode, liveOn, stateOf, previewOf, _seenLive: seenLive };
+module.exports = { MODES, AFTER_MS, modeOf, setMode, liveOn, stateOf, coveredFor, setShown, tellOnce, previewOf, _seenLive: seenLive, _shown: shown };

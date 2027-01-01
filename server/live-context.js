@@ -28,7 +28,7 @@
  *                upsertUser(row), invalidateUser(id), subjectFor(id)
  * users          getUserById, getUserByUsername, getUserByDisplayName (sync, projection)
  *                ensureUsers(ids), ensureUserByUsername(name)    (async, fetch misses)
- * streams        getStreamById, latestStreamIdForUser, getLiveStreamsByUserId,
+ * streams        getStreamById, latestStreamIdForUser, getLiveStreamsByUserId, liveElsewhere(uid) (Twitch, Kick, YouTube),
  *                getStreamsByUserId, getManagedStreamsByUserId   (sync) · ensureStream(id),
  *                refreshStream(id) (a fresh read past the cache)
  * channels       getChannelById, getChannelByUserId (sync) · ensureChannelForUser(uid),
@@ -914,6 +914,37 @@ async function fetchTtsAudio(file) {
         return { body: Buffer.from(await res.arrayBuffer()), mimeType: res.headers.get('content-type') || 'audio/mpeg' };
     } catch { return null; }
 }
+// ── Live somewhere else: Live's GET /internal/live-now/:subject (live.live_now.read) says whether the person is live on
+// Twitch, Kick or YouTube with an account they linked to OpenVibe. Chat asks it to cover direct messages
+// (server/chat/dm-cover.js). An answer is kept a minute. A site's true or false stands ten minutes when nobody can say
+// again (Live away, the read not there yet, a site answering null). Until Live has the read, OpenVibe alone counts.
+// It stays out of `stats`, so a Live without the read does not show as a failing sync. ──
+const LIVE_NOW = { ttl: 60_000, stands: 10 * 60_000, sites: ['twitch', 'kick', 'youtube'] };
+const _liveNow = new Map();   // subject → { at, said: { site: [true|false, ms] }, pending }
+async function liveElsewhere(userId, now = Date.now()) {
+    const subject = await subjectFor(userId).catch(() => null);
+    if (!subject) return false;
+    const hit = _liveNow.get(subject) || { at: 0, said: {}, pending: null };
+    if (!_liveNow.has(subject)) {
+        if (_liveNow.size > 5000) for (const [k, v] of _liveNow) if (now - v.at > LIVE_NOW.stands) _liveNow.delete(k);
+        _liveNow.set(subject, hit);
+    }
+    if (now - hit.at >= LIVE_NOW.ttl && !hit.pending) {
+        hit.pending = (async () => {
+            try {
+                const res = await _fetch(`${config.live.internalUrl}/internal/live-now/${encodeURIComponent(subject)}`, {
+                    headers: { Accept: 'application/json', ...(await serviceAuth.headers(config.live.audience, 'live.live_now.read')) },
+                    signal: AbortSignal.timeout(Math.min(config.live.requestTimeoutMs, 2000)),
+                });
+                const a = res.ok ? await res.json().catch(() => null) : null;
+                for (const site of LIVE_NOW.sites) if (a && typeof a[site] === 'boolean') hit.said[site] = [a[site], now];
+            } catch { /* nobody can say: what was said stands */ }
+            hit.at = now; hit.pending = null;
+        })();
+    }
+    if (hit.pending) await hit.pending;
+    return LIVE_NOW.sites.some((s) => hit.said[s] && hit.said[s][0] === true && now - hit.said[s][1] < LIVE_NOW.stands);
+}
 async function anonFirstSeenByNum(num) {
     try { return (await read(`/anon/${parseInt(num, 10)}`)).first_seen || null; } catch { return null; }
 }
@@ -1272,7 +1303,7 @@ module.exports = {
     authenticate, authAnswered, authFailureReason, upsertUser, refreshUser, reconcileUserNames, invalidateUser, subjectFor,
     getUserById, getUserByUsername, getUserBySubject, getUserByDisplayName, ensureUsers, ensureUserByUsername,
     // streams + channels
-    getStreamById, ensureStream, refreshStream, latestStreamIdForUser, getLiveStreamsByUserId, getStreamsByUserId, getManagedStreamsByUserId, liveStreamForSlot, listedSql, isStreamListed,
+    getStreamById, ensureStream, refreshStream, latestStreamIdForUser, getLiveStreamsByUserId, liveElsewhere, getStreamsByUserId, getManagedStreamsByUserId, liveStreamForSlot, listedSql, isStreamListed,
     getChannelById, getChannelByUserId, ensureChannelForUser, createChannel,
     emoteSources, setChannelEmoteSources,
     // policy
@@ -1293,6 +1324,6 @@ module.exports = {
     _setFetch(fn) { _fetch = fn; },
     _reset() {
         _policy.clear(); _follows.clear(); _approvals.clear(); _decor.clear(); _auth.clear(); _anon.clear(); _anonSeen.clear(); _streamFetch.clear(); _subs.clear();
-        _bans = { rows: [], version: null, at: 0, cidr: [] }; _settings = { values: {}, at: 0 }; _lastRun.clear();
+        _bans = { rows: [], version: null, at: 0, cidr: [] }; _settings = { values: {}, at: 0 }; _lastRun.clear(); _liveNow.clear();
     },
 };

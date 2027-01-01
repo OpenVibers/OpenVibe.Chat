@@ -54,6 +54,8 @@ const ICONS = {
     download: svg(glyphs.path('download')),
     chevron: svg(glyphs.path('chevron')),
     hand: svg(glyphs.path('hand')),
+    eye: svg(glyphs.path('eye')),
+    eyeOff: svg(glyphs.path('eyeOff')),
 };
 
 module.exports = { ICONS };
