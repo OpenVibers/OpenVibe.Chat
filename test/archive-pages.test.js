@@ -82,11 +82,29 @@ t('boot', async () => {
     await cm([9010, null, 9105, null, 'legacyzed', 'legacyorchid visible', 'chat', 1, 0, 0, null, null, null, T(13), null]);
 });
 
-t('/logs index: search forms and the recent global day', async () => {
+// The owner, 12-31 ("clicking this is broken"): Global's mood line, in the chat framed on openvibe.live, led to the day's log
+// and the browser said it can't open the page: only Chat itself might frame a log.
+t('a log opens in the frame of the OpenVibe site that shows the chat, and only there', async () => {
+    const LIVE = 'https://openvibe.live', framed = (site) => ({ headers: { Accept: 'text/html', cookie: `ov_embed=${encodeURIComponent(site)}` } });
+    for (const p of [`/logs/global/${DAY}`, '/logs/m/none']) {   // a day, and a page that is not there (one limit of 120 a minute for this whole file)
+        const r = await fetch(h.base + p, framed(LIVE)), html = await r.text();
+        assert.match(r.headers.get('content-security-policy'), /frame-ancestors https:\/\/openvibe\.live(;|$)/, `${p}: that site may frame it`);
+        assert.strictEqual(r.headers.get('cache-control'), 'no-store', `${p}: a framed page is not kept`);
+        assert.match(html, /<nav class="ov-logs-nav ov-logs-back" aria-label="Back"><a class="ov-logs-chip" href="\/">/, `${p}: its own way back to Global`);
+        const evil = await fetch(h.base + p, framed('https://evil.example'));
+        assert.match(evil.headers.get('content-security-policy'), /frame-ancestors 'self'/, `${p}: a cookie naming another site opens no frame`);
+        const plain = await fetch(h.base + p, { headers: { Accept: 'text/html' } }), own = await plain.text();
+        assert.match(plain.headers.get('content-security-policy'), /frame-ancestors 'self'/, `${p}: on its own as before`);
+        assert.ok(!/<nav[^>]*openvibe-navbar/.test(html) && !/<footer[^>]*ov-footer/.test(html) && /<nav[^>]*openvibe-navbar/.test(own), `${p}: the host has the bar and the footer`);
+        assert.ok(!own.includes('aria-label="Back"'), `${p}: no second way back there`);
+        assert.match(plain.headers.get('vary') || '', /Cookie/i, `${p}: one address, two answers`);
+    }
+});
+t('/logs index: one search box and the recent global day', async () => {
     const r = await req('/logs');
     assert.strictEqual(r.status, 200);
     assert.ok(r.text.includes('action="/logs/search"'), 'search form');
-    assert.ok(r.text.includes('action="/logs/u"'), 'person form');
+    assert.ok(r.text.includes('data-ov-searchbox="/logs/suggest"') && !r.text.includes('action="/logs/u"'), 'one box takes names too: no second person form');
     assert.ok(r.text.includes(`/logs/global/${TODAY}`), 'today listed (it has a visible message)');
     assert.ok(!r.text.includes('deletedorchid') && !r.text.includes('optoutorchid'), 'index leaks nothing');
 });
@@ -104,7 +122,9 @@ t('global day page: visible only, canonical, JSON-LD, never shared-cacheable', a
     assert.ok(r.text.includes('/logs/m/c9001'), 'permalinks present');
     assert.ok(r.text.includes(`/logs/u/${globalThis.__SD}`), 'renamed account links by stable subject, not snapshot name');
     assert.ok(!r.text.includes('legacyorchid') && !r.text.includes('legacyzed'), 'legacy native messages without an opt-out identity are withheld');
-    assert.ok(r.text.includes(`/logs/global/${PREV_DAY}`) && r.text.includes(`/logs/global/${TODAY}`), 'prev/next day links');
+    // The arrows go to the nearest days with public lines: the next one is TODAY; before DAY there is only the opted-out day.
+    assert.ok(r.text.includes(`href="/logs/global/${TODAY}" rel="next"`), 'next day with lines');
+    assert.ok(!r.text.includes(`/logs/global/${PREV_DAY}`) && !r.text.includes(`/logs/global/${OPTOUT_DAY}`), 'no arrow to a day without public lines');
     assert.ok(r.cache === 'private, no-cache' && !r.cache.includes('public'), 'past day revalidates in this browser only: viewer chrome is never shared-cached and removals leave at once');
 });
 
@@ -234,7 +254,7 @@ t('day page times honour ?tz= (reader zone), fall back to UTC, and prev/next kee
     assert.strictEqual(zoned.status, 200);
     assert.ok(zoned.text.includes(`<time datetime="${DAY}T10:00:00.000Z">05:00</time>`), `10:00 UTC reads 05:00 in New York (EST in December on ${DAY})`);
     assert.ok(zoned.text.includes('Times are America/New_York'), 'the zone is named on the page');
-    assert.ok(zoned.text.includes(`/logs/global/${PREV_DAY}?tz=America%2FNew_York`) && zoned.text.includes(`/logs/global/${TODAY}?tz=America%2FNew_York`), 'prev/next day links keep the zone');
+    assert.ok(zoned.text.includes(`/logs/global/${TODAY}?tz=America%2FNew_York`), 'the next-day arrow keeps the zone');
     const bad = await req(`/logs/global/${DAY}?tz=Not/AZone`);
     assert.ok(bad.text.includes(`<time datetime="${DAY}T10:00:00.000Z">10:00</time>`) && bad.text.includes('Times are UTC.'), 'an unknown zone is ignored, never an error page');
     const plain = await req(`/logs/global/${DAY}`);

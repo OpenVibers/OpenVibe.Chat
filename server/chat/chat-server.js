@@ -30,6 +30,7 @@ const permissions = require('../auth/permissions');
 const wordFilter = require('./word-filter');
 const globalStandard = require('./global-standard');
 const heldLines = require('./held-lines');
+const helpNotice = require('./help-notice');
 const ttsEngine = require('./tts-engine');
 const soundboard = require('./soundboard-service');
 const reservedCommands = require('./reserved-commands');
@@ -1246,9 +1247,16 @@ class ChatServer {
     }
 
     /**
-     * Handle a chat message
+     * Handle a chat message. Every line goes past the help check first, whatever becomes of it (server/chat/help-notice.js):
+     * text only; a hit tells the room's owner and its moderators once the line has gone where it goes.
      */
     async handleChatMessage(ws, client, msg, channelSend = null) {
+        const hit = helpNotice.arrived(client, msg && msg.message, msg, this._now());
+        try { return await this._handleChatLine(ws, client, msg, channelSend); }
+        finally { if (hit) await helpNotice.tell(this, hit).catch(() => console.warn('[HelpNotice] not told')); }
+    }
+
+    async _handleChatLine(ws, client, msg, channelSend) {
         const privateReply = (frame) => {
             if (channelSend && !channelSend.finished) {
                 channelSend.finished = true;
@@ -1314,7 +1322,7 @@ class ChatServer {
         if (text.startsWith('/')) {
             if (channelSend) channelSend.command = true;
             let performed;
-            try { performed = await this.handleCommand(ws, client, text, privateReply, commandReply); }
+            try { performed = await this.handleCommand(ws, client, text, privateReply, commandReply, refuse); }
             catch (err) { if (commandReply) commandReply('uncertain', 'The command was not confirmed.'); else throw err; }
             // /me and /shrug are transient room events, not persisted messages. Acknowledge
             // successful dispatch privately, without inventing a history ID or saving the action.
@@ -1358,7 +1366,7 @@ class ChatServer {
                                 } else {
                                     // Hold the message for streamer approval
                                     const username = client.user ? client.user.display_name : guestLabels.nameOf(client);
-                                    await db.holdMessageForApproval({
+                                    const waiting = await db.holdMessageForApproval({
                                         channelId: channel.id,
                                         streamId: modStreamId,
                                         ip: client.ip,
@@ -1367,6 +1375,7 @@ class ChatServer {
                                         username,
                                         message: text,
                                     });
+                                    helpNotice.saw(msg, { pendingId: Number(waiting && waiting.lastInsertRowid) || null });
                                     privateReply({
                                         type: 'system',
                                         message: 'This channel has IP approval mode enabled. Your message is being held for review by the streamer.',
@@ -1533,7 +1542,7 @@ class ChatServer {
                 channelSendId: channelSend?.id,
                 held: held && { why: held.why, hide: true },
             });
-            if (result.lastInsertRowid) { chatMsg.id = Number(result.lastInsertRowid); line.id = chatMsg.id; if (held) this._rememberHeld([chatMsg.id], held); }
+            if (result.lastInsertRowid) { chatMsg.id = Number(result.lastInsertRowid); line.id = chatMsg.id; if (held) this._rememberHeld([chatMsg.id], held); helpNotice.saw(msg, { lineId: chatMsg.id }); }
             if (channelSend && result.lastInsertRowid) {
                 channelSend.finished = true;
                 this._channelSendResult(ws, channelSend.id, { status: 'sent', id: String(result.lastInsertRowid) });
@@ -2453,9 +2462,11 @@ class ChatServer {
     }
 
     /**
-     * Handle chat commands
+     * Handle chat commands. `refuse` says no to text the command would put in the room (/me, /tts, /shrug): it is
+     * privateReply plus the send's ref (refusalOf), so Global's box gets those words back. A command's own answer
+     * (its usage, /help) goes through privateReply and names no ref.
      */
-    async handleCommand(ws, client, text, privateReply = (frame) => this.sendTo(ws, frame), commandReply = null) {
+    async handleCommand(ws, client, text, privateReply = (frame) => this.sendTo(ws, frame), commandReply = null, refuse = privateReply) {
         const reply = (status, message, href) => commandReply
             ? commandReply(status, message, href) : (message && this.sendTo(ws, { type: 'system', message }));
         const parts = text.slice(1).split(' ');
@@ -2507,7 +2518,7 @@ class ChatServer {
                     reply('refused', 'Usage: /tts <message>');
                     return;
                 }
-                if (await this._commandTextBlocked(ws, client, args, privateReply)) return;
+                if (await this._commandTextBlocked(ws, client, args, refuse)) return;
                 {
                     const ttsMsg = {
                         type: 'tts',
@@ -2622,7 +2633,7 @@ class ChatServer {
                     privateReply({ type: 'system', message: 'Usage: /me <action>' });
                     break;
                 }
-                if (await this._commandTextBlocked(ws, client, args, privateReply)) break;
+                if (await this._commandTextBlocked(ws, client, args, refuse)) break;
                 const username = client.user?.display_name || guestLabels.nameOf(client);
                 await this._broadcastToRoom(client, {
                     type: 'chat',
@@ -2640,7 +2651,7 @@ class ChatServer {
 
             case 'shrug': {
                 const content = `${args ? `${args} ` : ''}¯\\_(ツ)_/¯`;
-                if (await this._commandTextBlocked(ws, client, content, privateReply)) break;
+                if (await this._commandTextBlocked(ws, client, content, refuse)) break;
                 const username = client.user?.display_name || guestLabels.nameOf(client);
                 await this._broadcastToRoom(client, { type:'chat', username, core_username:client.user?.username || null,
                     user_id:client.user?.id || null, subject: client.user?.subject_id || null, role:client.user?.role || 'anon', message:content,

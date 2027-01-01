@@ -16,8 +16,10 @@
  *                                     - rooms they own go when nobody else is in them, and otherwise stay without an
  *                                       owner (servers they own too, with their channels); their server memberships;
  *                                       calls they made or took, and blocks both ways;
- *                                     - their channel's emotes, sounds, moderators, first-chat stats and audio
- *                                       requests, their tags, and the AI summaries and timeline about them;
+ *                                     - their channel's emotes, sounds, moderators, first-chat stats, audio
+ *                                       requests and help notices, their tags, and the AI summaries and timeline
+ *                                       about them; help notices about a line of theirs (their name in it), and
+ *                                       their id on the notices they marked Done;
  *                                     - the channel, stream and user mirrors of their Live account (the user mirror
  *                                       stays as a tombstone);
  *                                     - ticket conversations they wrote in as the ticket's person; their replies
@@ -80,6 +82,10 @@ const EXPORTS = [
     ['emotes.json', `SELECT * FROM emotes WHERE user_id = ANY(@ids) ORDER BY id DESC LIMIT ${LIMIT}`],
     ['sounds.json', `SELECT * FROM channel_sounds WHERE created_by_subject_id = ANY(@s) OR created_by = ANY(@ids) ORDER BY id DESC LIMIT ${LIMIT}`],
     ['moderation_on_you.json', `SELECT * FROM moderation_actions WHERE target_user_id = ANY(@ids) ORDER BY id DESC LIMIT ${LIMIT}`],
+    // Help notices (server/chat/help-notice.js, a week at most): those about a line of theirs, without who closed it, and
+    // those they closed as a room's owner or moderator, without the other person's line.
+    ['help_notices_about_you.json', `SELECT id, channel_user_id, stream_id, line, before_lines, more, created_at, done_at FROM chat_help_notices WHERE writer_user_id = ANY(@ids) ORDER BY created_at DESC LIMIT ${LIMIT}`],
+    ['help_notices_you_closed.json', `SELECT id, channel_user_id, created_at, done_at FROM chat_help_notices WHERE done_by = ANY(@ids) ORDER BY done_at DESC LIMIT ${LIMIT}`],
     ['ai_members_added.json', `SELECT * FROM room_ai_members WHERE created_by_subject = ANY(@s) ORDER BY id DESC LIMIT ${LIMIT}`],
     // Work they put on a workspace room's queue (server/rooms/workspace.js), with its results.
     ['room_tasks.json', `SELECT t.id, r.slug AS room, t.title, t.details, t.kind, t.status, t.via, t.result, t.result_url, t.sources, t.error, t.created_at, t.finished_at FROM room_tasks t JOIN rooms r ON r.id = t.room_id WHERE t.requested_subject = ANY(@s) OR t.requested_by = ANY(@ids) ORDER BY t.id DESC LIMIT ${LIMIT}`],
@@ -132,6 +138,8 @@ const EXPORTS = [
     // The public archive: their opt-out, and the relayed names they claimed (never the code's hash).
     ['archive_opt_out.json', `SELECT opted_out_at FROM archive_opt_outs WHERE subject_id = ANY(@s) LIMIT ${LIMIT}`],
     ['relay_name_claims.json', `SELECT platform, name_key, created_at, expires_at, verified_at, notes, notes_since FROM relay_name_claims WHERE subject_id = ANY(@s) ORDER BY id DESC LIMIT ${LIMIT}`],
+    // The channels they proved with a room code (migration 0172), never the code's hash.
+    ['relay_room_claims.json', `SELECT platform, name_key, channel, channel_name, created_at, expires_at, proven_at, replaced_at FROM relay_room_claims WHERE subject_id = ANY(@s) ORDER BY id DESC LIMIT ${LIMIT}`],
     // What they wrote in a service's ticket conversation (server/chat/internal-tickets.js; author 'user:<subject>').
     ['ticket_messages.json', `SELECT c.ticket_id, c.service, m.author_kind, m.body, m.created_at FROM ticket_messages m JOIN ticket_conversations c ON c.id = m.conversation_id WHERE m.author = ANY(@authors) ORDER BY m.id DESC LIMIT ${LIMIT}`],
 ];
@@ -188,6 +196,9 @@ async function exportPart(d, subject) {
 
 // [erased key, DELETE]: in this order, in one transaction.
 const ERASE_FIRST = [
+    // Their room codes and proven channels go. A channel they took out of the public log stays out (archive_room_offs
+    // holds no person); whoever owns it can prove it again and put it back.
+    ['relay_room_claims', 'DELETE FROM relay_room_claims WHERE subject_id = ANY(@s)'],
     [null, 'DELETE FROM chat_speech_allowance WHERE subject = ANY(@s)'],
     [null, 'DELETE FROM channel_send_receipts WHERE user_id = ANY(@ids) OR channel_user_id = ANY(@ids)'],
     ['messages', 'DELETE FROM chat_messages WHERE subject_id = ANY(@s) OR user_id = ANY(@ids)'],
@@ -222,6 +233,9 @@ const ERASE_AFTER_ROOMS = [
     ['ai_profile_checks', 'DELETE FROM chat_ai_user_checks WHERE user_id = ANY(@ids)'],
     ['tags', 'DELETE FROM user_tags WHERE user_id = ANY(@ids)'],
     ['moderator_roles', 'DELETE FROM channel_moderators WHERE user_id = ANY(@ids)'],
+    // Help notices about a line of theirs go with their name; on those they closed only their id leaves.
+    ['help_notices', 'DELETE FROM chat_help_notices WHERE writer_user_id = ANY(@ids)'],
+    [null, 'UPDATE chat_help_notices SET done_by = NULL WHERE done_by = ANY(@ids)'],
     ['pending_messages', 'DELETE FROM pending_ip_messages WHERE user_id = ANY(@ids)'],
     ['vibe_usage', 'DELETE FROM vibe_usage WHERE user_id = ANY(@ids)'],
     ['vibe_memory', 'DELETE FROM vibe_memory WHERE user_id = ANY(@ids)'],
@@ -288,6 +302,7 @@ const ERASE_CHANNEL = [
     ['emotes', 'DELETE FROM emotes WHERE user_id = ANY(@ids)'],
     ['sounds', 'DELETE FROM channel_sounds WHERE created_by_subject_id = ANY(@s) OR created_by = ANY(@ids)'],
     ['channel_stats', 'DELETE FROM stream_first_chats WHERE channel_user_id = ANY(@ids)'],
+    ['help_notices', 'DELETE FROM chat_help_notices WHERE channel_user_id = ANY(@ids)'],
     ['audio_requests', 'DELETE FROM audio_requests WHERE channel_user_id = ANY(@ids)'],
     ['live_mirror', 'DELETE FROM ctx_channels WHERE user_id = ANY(@ids)'],
     ['live_mirror', 'DELETE FROM ctx_streams WHERE user_id = ANY(@ids)'],
@@ -350,11 +365,16 @@ const COVERAGE = Object.freeze({
         // Their archive opt-out and relayed-name claims: exported, and kept on deletion (erase() reports them as
         // retained), because erasing them would put what is left of them back in the archive and into AI training.
         ...by(['subject_id'], 'archive_opt_outs', 'relay_name_claims'),
+        // Their room codes and proven channels (migration 0172): exported and erased.
+        ...by(['subject_id'], 'relay_room_claims'),
         // What they wrote in a service's ticket conversation (author 'user:<subject>'): exported and erased.
         ...by(['author'], 'ticket_messages'),
         // The channel room's send receipts: the sender's are exported (without the retry id) and erased, and so are
         // those on the deleted person's channel.
         ...by(['user_id', 'channel_user_id'], 'channel_send_receipts'),
+        // Help notices (migration 0168): about a line of theirs (exported, erased), closed by them (exported, their id
+        // cleared), or of their room (erased with the channel).
+        ...by(['writer_user_id', 'done_by', 'channel_user_id'], 'chat_help_notices'),
     ]),
     taskKeyed: Object.freeze([
         // A Vibe chat's canvases are the room's: they go with it (ON DELETE CASCADE) and are exported to its owner.
@@ -445,6 +465,7 @@ async function erase(d, subjects) {
         // refs are queued in this transaction, and a Media that is down for it is sent them again until it takes them.
         await require('../web/server-views').queueOwnership(clearOwners, (sql, params) => d.prepare(sql).run(...params));
     });
+    require('./help-notice').forget(ids);   // the lines and the open notice memory holds of them
     // Send them now (the retry timer and the next startup send what Media does not take).
     if (clearOwners.length) await require('../web/server-views').flushOwnershipOutbox().catch(() => false);
     return { erased, retained, ids };

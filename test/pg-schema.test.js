@@ -47,6 +47,7 @@ const TABLES = [
     'archive_removal_requests',              // 0102: public-archive message removal requests
     'channel_send_receipts',                 // 0133: private send acknowledgement keys
     'archive_self_removals',                 // 0115: lines a proven name took out by itself (undo for a day)
+    'archive_room_offs', 'relay_room_claims',   // 0172: a channel proven by its owner, and the times it was out of the public log
     'archive_name_offs',                     // 0121: times a proven name switched the log off for its new lines
     'relay_name_claims',                     // 0114: relayed-name claims (one-time code hashes only)
     'archive_blackouts',                     // 0113: words the public log covers
@@ -65,6 +66,7 @@ const TABLES = [
     'views_ownership_clock',                  // 0164: the version each ownership send carries (Media keeps the newest)
     'youtube_videos', 'youtube_api_units',    // 0161: a YouTube video's card numbers (30 days at most) and the day's units
     'media_attachment_deletes',               // 0165: deleted messages' files Media has not confirmed gone yet
+    'chat_help_notices',                      // 0168: a room's help notices for its owner and moderators (a week)
 ];
 const INDEXES = [
     'idx_chat_ts_deleted', 'idx_chat_page_live', 'idx_chat_channel_user_ts', 'idx_chat_stream_ts', 'idx_emotes_channel_code', 'idx_chat_tl_dedup',
@@ -82,6 +84,9 @@ const INDEXES = [
     'global_message_attachments_id', 'global_message_attachments_message',
     'idx_dm_message_reads_message', 'idx_dm_messages_conv_id',   // 0109: DM read rows
     'views_ownership_outbox_ref',   // 0164: the ownership outbox by ref
+    'idx_relay_room_claims_waiting', 'idx_relay_room_claims_room', 'idx_relay_room_claims_code', 'idx_archive_room_offs_room', 'idx_archive_room_offs_open',   // 0172
+    'idx_chat_messages_deleted_unforgotten', 'idx_room_messages_deleted_unforgotten',   // 0169/0170: deleted lines the AI summaries still owe a forget
+    'idx_relay_log_channel_id',   // 0174: a channel taken out of the log, forgotten by the AI a batch of its lines at a time
 ];
 const MIRRORED = ['chat_messages', 'dm_conversations', 'dm_participants', 'dm_messages', 'dm_blocks', 'tts_voice_overrides',
     'channel_sounds', 'relay_users', 'hidden_relay_users', 'pending_ip_messages', 'stream_first_chats', 'moderation_actions'];

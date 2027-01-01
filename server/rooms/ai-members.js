@@ -52,6 +52,8 @@ const PER_PERSON_HOUR_VIBE = 60;
 const MAX_TOOL_ROUNDS = 3;
 const MAX_CALLS_PER_ROUND = 4;
 const inFlight = new Set();          // room ids with an answer being written
+const waiting = new Map();          // room id → the messages posted while its answer was written, newest first (answerAgain)
+const WAITING_KEPT = 8;              // how many of them a room keeps: the newest one still there is answered
 const stoppers = new Map();          // a Vibe chat's room id → the AbortController of the answer being written (stop())
 const personHour = new Map();        // `${room}:${user}` → [timestamps]
 
@@ -428,6 +430,11 @@ async function answerWithTools({ room, member, context, transcript, askedBy, tex
     return null;
 }
 
+/** The member a message is for: in a Vibe chat its enabled member, elsewhere the first enabled one the text names. */
+function answererOf(room, members, message) {
+    return Number(room.assistant) === 1 ? members.find((m) => Number(m.enabled)) || null : mentioned(members, message.message);
+}
+
 /**
  * After a person's message is stored and broadcast (rooms.post). Never throws: an AI member that cannot answer
  * stays quiet or says why. `deps` lets tests inject the poster and the broadcast. `deps.shared`: the answer goes to
@@ -439,7 +446,7 @@ async function afterPost(room, message, user, deps = {}) {
     const members = await list(room);
     if (!members.length) return null;
     const vibe = Number(room.assistant) === 1;
-    const member = vibe ? members.find((m) => Number(m.enabled)) || null : mentioned(members, message.message);
+    const member = answererOf(room, members, message);
     if (!member) return null;
     const rooms = deps.rooms || require('./rooms');
     const broadcast = deps.broadcast || ((frame) => require('../chat/chat-server').broadcastToRoom(room.id, frame));
@@ -462,23 +469,41 @@ async function afterPost(room, message, user, deps = {}) {
         if (task) await countReply(room);
         return task;
     }
-    if (inFlight.has(room.id)) return null;
-    const own = member.engine === 'own' && member.engine_subject;
-    if (vibe) {
-        if (!personOk(room.id, user.id, Date.now(), { vibe: true })) return await say('That is a lot of messages in one hour. Give me a few minutes, then ask again.');
-        if (!own && await require('./vibe').repliesToday(user) >= config.ai.vibeRepliesPerDay) {
-            return await say(`I have answered you ${config.ai.vibeRepliesPerDay} times today, which is the free limit. It resets at midnight UTC.`);
+    // One answer at a time in a room, taken before anything more is awaited, so two calls at once never both answer.
+    // A message posted while one is written (deps.later: rooms.post, whose caller does not wait for the answer) is kept
+    // as the room's next: when this answer ends, the newest of them still there is answered once more if it came after
+    // the history this one read. Older ones are kept behind it, so taking back only the newest still leaves one answered.
+    if (inFlight.has(room.id)) {
+        if (deps.later) {
+            const kept = (waiting.get(room.id) || []).filter((w) => Number(w.message.id) !== Number(message.id));
+            kept.push({ message, user, deps });
+            kept.sort((a, b) => Number(b.message.id) - Number(a.message.id));
+            waiting.set(room.id, kept.slice(0, WAITING_KEPT));
         }
-    } else {
-        if (!personOk(room.id, user.id, Date.now())) return null;
-        if (!own && await repliesToday(room) >= config.ai.memberRepliesPerDay) {
-            return await say(`I have answered ${config.ai.memberRepliesPerDay} times in this room today, which is my limit. Ask me again tomorrow.`);
-        }
+        return null;
     }
     inFlight.add(room.id);
+    const turn = { read: null };   // the newest message id the answer's history held (null: it never read one)
+    const own = member.engine === 'own' && member.engine_subject;
     try {
+        if (vibe) {
+            if (!personOk(room.id, user.id, Date.now(), { vibe: true })) return await say('That is a lot of messages in one hour. Give me a few minutes, then ask again.');
+            if (!own && await require('./vibe').repliesToday(user) >= config.ai.vibeRepliesPerDay) {
+                return await say(`I have answered you ${config.ai.vibeRepliesPerDay} times today, which is the free limit. It resets at midnight UTC.`);
+            }
+        } else {
+            if (!personOk(room.id, user.id, Date.now())) return null;
+            if (!own && await repliesToday(room) >= config.ai.memberRepliesPerDay) {
+                return await say(`I have answered ${config.ai.memberRepliesPerDay} times in this room today, which is my limit. Ask me again tomorrow.`);
+            }
+        }
         broadcast({ type: 'room_ai_typing', room: room.slug, name: member.name });
-        const history = await rooms.history(room, { limit: TRANSCRIPT });
+        // An answer others read (deps.shared) reads none of the chat's history: that chat is the asker's own, where they
+        // carry on in private (their lines, their pictures, Vibe's answers there that read their notes). The question
+        // carries what is shared, the conversation's last messages and Vibe's answers in it (server/chat/dm-vibe.js).
+        const history = deps.shared ? [] : await rooms.history(room, { limit: TRANSCRIPT });
+        // A shared answer read no history, so turn.read stays null and a message written meanwhile is answered after it.
+        if (!deps.shared) turn.read = history.reduce((top, m) => Math.max(top, Number(m.id) || 0), 0);
         const context = await contextFor(member);
         // What OpenVibe AI said when it last refused this turn (ai/client.js refusalOf): Vibe's receipt when no answer comes.
         let refusal = null;
@@ -490,11 +515,22 @@ async function afterPost(room, message, user, deps = {}) {
         const transcript = transcriptOf(seen, vibe ? { each: 6000, total: 24000 } : {}) || '(no earlier messages)';
         // The plain reply (chat.member.reply, below) takes at most PLAIN_TRANSCRIPT characters (OpenVibe.AI
         // workflows/chat.js): its own transcript, the same turns kept whole or shortened by the same rule.
-        const plainTranscript = transcriptOf(seen, vibe ? { each: 6000, total: PLAIN_TRANSCRIPT } : { total: PLAIN_TRANSCRIPT }) || '(no earlier messages)';
+        // An answer others read: the conversation's own lines (dm-vibe.js, oldest first) are its earlier messages, the
+        // newest kept, and its message is the asker's question alone, so a long conversation never pushes the question
+        // past the plain reply's 2,000 characters. Nothing of the asker's private chat is in either.
+        const shared = deps.shared && typeof deps.shared === 'object' ? deps.shared : null;
+        const plainTranscript = (shared && Array.isArray(shared.lines)
+            ? require('../chat/dm-vibe').newest(shared.lines.map(String), PLAIN_TRANSCRIPT).join('\n')
+            : transcriptOf(seen, vibe ? { each: 6000, total: PLAIN_TRANSCRIPT } : { total: PLAIN_TRANSCRIPT })) || '(no earlier messages)';
+        const plainMessage = String(shared && typeof shared.question === 'string' ? shared.question : message.message).slice(0, 2000);
         const askedBy = (user.display_name || user.username || 'someone').slice(0, 80);
-        // Vibe's memory of the person (server/rooms/vibe-memory.js): only in their own chat, and only while it is on.
+        // Vibe's memory of the person (server/rooms/vibe-memory.js): only in their own chat, and only while it is on. An
+        // answer others read (deps.shared: @vibe in a DM, server/chat/dm-vibe.js) never sees their notes, nor the notes
+        // they gave Vibe in that chat (member.memory): '' keeps the memory on (remember still saves) with no notes read.
         const vibeMemory = require('./vibe-memory');
-        const memory = vibe && Number(room.owner_id) === Number(user.id) ? await vibeMemory.forPrompt(user) : null;
+        const notes = vibe && Number(room.owner_id) === Number(user.id) ? await vibeMemory.forPrompt(user) : null;
+        const memory = notes !== null && deps.shared ? '' : notes;
+        const speaker = deps.shared ? { ...member, memory: '' } : member;
         let text = '';
         const called = new Set();   // the tools the model called while answering
         const steps = vibe ? { steps: [], sources: [] } : null;   // "How Vibe did this" under the answer (how.js)
@@ -523,7 +559,7 @@ async function afterPost(room, message, user, deps = {}) {
         if (config.ai.memberTools) {
             const images = await picturesFor(message, history, user).catch(() => []);
             const files = require('./files').filesOf(message);
-            try { text = clean(await answerWithTools({ room, member, context, transcript, askedBy, text: String(message.message).slice(0, vibe ? 12000 : 2000), opts, subject: user.subject_id || null, images, files, user, messageId: message.id, memory, timezone: deps.timezone, called, onText, steps, results, signal: controller && controller.signal }) || '', vibe ? 8000 : 2000); } catch { text = ''; }
+            try { text = clean(await answerWithTools({ room, member: speaker, context, transcript, askedBy, text: String(message.message).slice(0, vibe ? 12000 : 2000), opts, subject: user.subject_id || null, images, files, user, messageId: message.id, memory, timezone: deps.timezone, called, onText, steps, results, signal: controller && controller.signal }) || '', vibe ? 8000 : 2000); } catch { text = ''; }
         }
         if (controller && controller.signal.aborted) {
             const sofar = clean(pending || '', 7900);
@@ -573,8 +609,8 @@ async function afterPost(room, message, user, deps = {}) {
         if (!text) {
             const out = await aiClient.structured('chat.member.reply', {
                 ai_name: member.name, persona: member.persona || '', room: String(room.name || room.slug).slice(0, 120),
-                memory: memory || member.memory || '', context: context ? context.text.slice(0, 4000) : '', context_source: context ? context.source.slice(0, 80) : '',
-                transcript: plainTranscript, asked_by: askedBy, message: String(message.message).slice(0, 2000),
+                memory: memory || speaker.memory || '', context: context ? context.text.slice(0, 4000) : '', context_source: context ? context.source.slice(0, 80) : '',
+                transcript: plainTranscript, asked_by: askedBy, message: plainMessage,
             }, opts);
             text = out && typeof out.text === 'string' ? clean(out.text, 2000) : '';
         }
@@ -621,7 +657,40 @@ async function afterPost(room, message, user, deps = {}) {
     } finally {
         inFlight.delete(room.id);
         stoppers.delete(room.id);
+        const next = (waiting.get(room.id) || []).filter((w) => turn.read === null || Number(w.message.id) > turn.read);
+        waiting.delete(room.id);
+        if (next.length) {
+            setImmediate(() => { answerAgain(room.id, next).catch((err) => console.warn(`[Chat AI members] room ${room.id}: ${(err && err.message) || err}`)); });
+        }
     }
+}
+
+/**
+ * People wrote while the room's answer was written, after the history it read (`waited`, newest first): the newest of
+ * those messages still standing is answered once more, with the room, the message and the person's right to post there
+ * read again (archived, deleted, edited to name no member, a ban or a role taken back in the meantime: that one is
+ * passed over for the next older one). Only one is answered; its history holds the others. afterPost reads the members, the switch and the limits again.
+ */
+async function answerAgain(roomId, waited) {
+    const rooms = require('./rooms');
+    const room = await rooms.byId(roomId);
+    if (!room) return null;
+    const members = await list(room);
+    for (const { message, user, deps } of waited) {
+        const now = await rooms.messageById(message.id);
+        if (!now || Number(now.is_deleted) || Number(now.room_id) !== Number(roomId)) continue;
+        // Edited while it waited so that it names no enabled member any more (routes.js PATCH): afterPost would answer
+        // nothing, so it is passed over like a deleted one and the next older message that still asks is answered.
+        if (!answererOf(room, members, now)) continue;
+        if (rooms.siteBanned(user)) continue;
+        const a = await rooms.access(room, user);
+        // A viewer through the agent room's link (agent-room-view.js) has no role in the private room it is stored as, and
+        // rooms.post lets them post there all the same (postSteps, agentView): their waiting message is answered on the same
+        // terms, asked again here (not blocked; the site ban above), never on a read of the stored room they do not have.
+        if (!a.post && !(deps.agentView && a.kind === 'agent_stream' && a.role !== 'blocked')) continue;
+        return await afterPost(room, now, user, deps);
+    }
+    return null;
 }
 
 /**
@@ -685,6 +754,6 @@ const toWire = (m) => ({
     engine: m.engine || 'openvibe', model: modelOf(m), created_at: m.created_at, updated_at: m.updated_at,
 });
 
-function _reset() { inFlight.clear(); personHour.clear(); stoppers.clear(); }
+function _reset() { inFlight.clear(); waiting.clear(); personHour.clear(); stoppers.clear(); }
 
 module.exports = { PLAN_DAY, STOPPED_MARK, STOPPED_EMPTY, HELD_NOTICE, heldToLength, MAX_PER_ROOM, LIMITS, AiMemberError, enabled, actorMembersEnabled, list, byId, add, update, remove, dropKey, relabelKey, modelOf, mentioned, handleOf, afterPost, stop, transcriptOf, vibePrompt, toWire, _reset };

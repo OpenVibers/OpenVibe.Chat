@@ -11,6 +11,8 @@
  *   PUT    /:channelId/moderation                          - Update settings (mod+; owner for policy)
  *   GET    /:channelId/moderation/logs                     - Moderation action log (mod+)
  *   GET    /:channelId/moderation/chat-search              - Search channel chat (mod+)
+ *   GET    /:channelId/moderation/help-notices             - Open help notices (owner and the room's mods)
+ *   POST   /:channelId/moderation/help-notices/:id/done    - Mark one Done for everybody (owner and the room's mods)
  *   POST   /:channelId/moderation/messages/:messageId/delete - Delete a chat message (mod+)
  *
  * Channels, users and moderation policy come through live-context; the moderator and settings rows
@@ -163,7 +165,8 @@ router.get('/:channelId/moderation', requireAuth, requireChannelAccess, async (r
 });
 
 // ── Update channel moderation settings (Live's parsing, clamps and all) ──
-const OWNER_POLICY_KEYS = ['mods_can_edit_about', 'ip_approval_mode', 'uploads_mods_only', 'allow_anonymous', 'sounds_mods_only', 'automod_enabled'];
+// help_notice_enabled: "Tell me and my moderators here when somebody in the chat may need help." (server/chat/help-notice.js)
+const OWNER_POLICY_KEYS = ['mods_can_edit_about', 'ip_approval_mode', 'uploads_mods_only', 'allow_anonymous', 'sounds_mods_only', 'automod_enabled', 'help_notice_enabled'];
 router.put('/:channelId/moderation', requireAuth, requireChannelAccess, async (req, res) => {
     try {
         const isOwnerOrStaff = req.channel.user_id === req.user.id || permissions.isGlobalModOrAbove(req.user);
@@ -184,6 +187,7 @@ router.put('/:channelId/moderation', requireAuth, requireChannelAccess, async (r
                 ? Math.min(permissions.isAdmin(req.user) ? 6000 : 4000, Math.max(1, parseInt(req.body.max_message_length) || 500)) : undefined,
             tts_max_length: req.body.tts_max_length !== undefined ? Math.min(1200, Math.max(10, parseInt(req.body.tts_max_length) || 1000)) : undefined,
             automod_enabled: req.body.automod_enabled !== undefined ? parseBoolean(req.body.automod_enabled, true) : undefined,
+            help_notice_enabled: req.body.help_notice_enabled !== undefined ? parseBoolean(req.body.help_notice_enabled, true) : undefined,
             slur_filter_enabled: req.body.slur_filter_enabled !== undefined ? parseBoolean(req.body.slur_filter_enabled, false) : undefined,
             slur_filter_use_builtin: req.body.slur_filter_use_builtin !== undefined ? parseBoolean(req.body.slur_filter_use_builtin, true) : undefined,
             slur_filter_terms: req.body.slur_filter_terms !== undefined ? String(req.body.slur_filter_terms || '').slice(0, 4000) : undefined,
@@ -240,6 +244,32 @@ router.put('/:channelId/moderation', requireAuth, requireChannelAccess, async (r
     } catch (err) {
         console.error('[ChannelMod] Failed to update moderation settings:', err.message);
         res.status(500).json({ error: 'Failed to update moderation settings' });
+    }
+});
+
+// ── Somebody in the chat may need help (server/chat/help-notice.js): the owner's and the moderators' dashboards read the
+// room's open notices, and either marks one Done for everybody ──
+router.get('/:channelId/moderation/help-notices', requireAuth, requireChannelAccess, async (req, res) => {
+    const helpNotice = require('./help-notice');
+    res.set('Cache-Control', 'private, no-store');
+    try {
+        if (!await helpNotice.mayAct(req.user, req.channel, req.tokenScopes)) return res.status(403).json({ error: 'Only the room\'s owner and moderators read these' });
+        res.json({ notices: await helpNotice.recent(req.channel.user_id, require('./chat-server')._now()) });
+    } catch {
+        res.status(500).json({ error: 'Could not read the notices' });
+    }
+});
+router.post('/:channelId/moderation/help-notices/:noticeId/done', requireAuth, requireChannelAccess, async (req, res) => {
+    const helpNotice = require('./help-notice');
+    res.set('Cache-Control', 'private, no-store');
+    try {
+        if (!await helpNotice.mayAct(req.user, req.channel, req.tokenScopes)) return res.status(403).json({ error: 'Only the room\'s owner and moderators close these' });
+        const chatServer = require('./chat-server');
+        const notice = await helpNotice.done(chatServer, req.channel, req.params.noticeId, req.user, chatServer._now());
+        if (!notice) return res.status(404).json({ error: 'No such notice here' });
+        res.json({ notice });
+    } catch {
+        res.status(500).json({ error: 'Could not mark it done' });
     }
 });
 

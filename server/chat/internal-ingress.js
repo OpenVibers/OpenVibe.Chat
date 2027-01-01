@@ -9,10 +9,12 @@ const db = require('../db/database');
 const ctx = require('../live-context');
 const dm = require('./dm');
 const expiry = require('./expiry');
+const helpNotice = require('./help-notice');
 const serviceAuth = require('../net/service-auth');
 const streamEvents = require('./stream-events');
 const { createRelayClaims, CLAIM_CODE_RE, platformOf, relaySender } = require('../archive/claims');
 const relayClaims = createRelayClaims(db);
+const roomClaims = require('../archive/room-claims').createRoomClaims(db);
 
 const locks = new Map();
 const int = (v) => Number.isSafeInteger(v) && v > 0;
@@ -103,7 +105,9 @@ function endpoint(family, validate, write, deliver) {
 
 const ROLES = ['admin', 'global_mod', 'streamer', 'user', 'anon', 'external'];
 function validateMessage(b) {
-    fields(b, ['key', 'stream_id', 'channel_user_id', 'user_id', 'anon_id', 'username', 'message', 'message_type', 'is_global', 'reply_to_id', 'source_platform', 'auto_delete_at', 'metadata', 'mirror', 'dm', 'tts', 'frame', 'first_chat_key']);
+    fields(b, ['key', 'stream_id', 'channel_user_id', 'user_id', 'anon_id', 'username', 'message', 'message_type', 'is_global', 'reply_to_id', 'source_platform', 'auto_delete_at', 'metadata', 'mirror', 'dm', 'tts', 'frame', 'first_chat_key', 'owns_channel']);
+    // owns_channel (relay copies, also on relay-log): the platform says the sender owns the room. Absent when not known.
+    if ('owns_channel' in b && typeof b.owns_channel !== 'boolean') bad('Invalid owns_channel');
     if (!str(b.message) || !b.message.trim() || !str(b.username, 120)) bad('Invalid message or username');
     // An ISO 8601 instant (no zone means UTC, as Chat's database reads it). Date.parse also took shapes the
     // database cannot read and read a zone-less time as local, so the fanout and the readers could disagree.
@@ -145,7 +149,10 @@ function validateMessage(b) {
 // every other arrival, in any order and however late a retry, is matched against the code that
 // verified it (claims.codeMatchesVerified). Non-relay messages and non-proofs pass untouched; the
 // lookups run only when the code pattern is present.
-async function isClaimProof(platform, name, text) {
+// A room code (ov-room-, ../archive/room-claims.js) is matched the same way; `room` says where this copy was typed and
+// whether the platform says the sender owns it (owns_channel).
+async function isClaimProof(platform, name, text, room = { via: 'sound' }) {
+    if (platformOf(platform) && text && await roomClaims.seen({ platform, name, text, ...room })) return true;
     if (!platformOf(platform) || !text || !CLAIM_CODE_RE.test(text)) return false;
     if (await relayClaims.match({ platform, name, codeText: text })) return true;
     return relayClaims.codeMatchesVerified(platform, name, text);
@@ -162,7 +169,7 @@ async function writeMessage(b) {
     }
     if (b.source_platform) {
         const sender = relaySender(b.source_platform, b.username);
-        if (await isClaimProof(sender.platform, sender.name, b.message)) return { suppressed: true };
+        if (await isClaimProof(sender.platform, sender.name, b.message, { via: 'chat', stream: b.stream_id, owns: b.owns_channel })) return { suppressed: true };
     }
     if (b.stream_id && !await ctx.ensureStream(b.stream_id)) missing('Stream not found');
     const saved = await db.saveChatMessage({
@@ -177,7 +184,19 @@ async function writeMessage(b) {
     return { id, stream_id: b.stream_id || null, channel_user_id: channelUserId, first_chat: !!saved.first_chat };
 }
 
+// A relayed person's line goes past the help check first, whatever becomes of it (shown, hidden, expired), as a line typed
+// here does (server/chat/help-notice.js): a hit tells the room's owner and moderators once the line went where it goes.
+// A claim proof, a DM, a bot's or the AI's line and every other type are not a person's chat line there.
 async function deliverMessage(chatServer, b, result) {
+    const person = !result.suppressed && !b.dm && (b.message_type || 'chat') === 'chat' && b.source_platform;
+    const hit = person ? await helpNotice.relayed({ platform: b.source_platform, username: b.username, text: b.message,
+        streamId: result.stream_id, channelUserId: result.channel_user_id, lineId: result.id, bot: !!(b.frame && (b.frame.is_bot || b.frame.is_ai)) },
+    chatServer._now ? chatServer._now() : Date.now()).catch(() => null) : null;
+    try { return await fanoutMessage(chatServer, b, result); }
+    finally { if (hit) await helpNotice.tell(chatServer, hit).catch(() => console.warn('[HelpNotice] not told')); }
+}
+
+async function fanoutMessage(chatServer, b, result) {
     if (result.suppressed) return;
     if (b.dm) {
         // The same message shape as dm-routes: the saved row plus the sender's account fields.
@@ -419,7 +438,7 @@ const MOD_FIELDS = {
     'relay-hide': ['channel_id', 'platform', 'external_username', 'reason', 'created_by', 'mode'],
     'relay-unhide': ['id', 'channel_id', 'platform', 'external_username'],
     'relay-record': ['platform', 'username'],
-    'relay-log': ['platform', 'channel', 'channel_name', 'username', 'message', 'avatar_url', 'sent_at', 'stream_id', 'hidden'],
+    'relay-log': ['platform', 'channel', 'channel_name', 'username', 'message', 'avatar_url', 'sent_at', 'stream_id', 'hidden', 'owns_channel'],
     'archive-removal-decide': ['id', 'decision', 'decided_by', 'note'],
     'tts-voice-override': ['identity_key', 'params', 'set_by'],
     disconnect: ['user_id', 'ip', 'stream_id'],
@@ -434,6 +453,7 @@ function validateModeration(b) {
     // chat_messages.deleted_by is text: Live sends the moderator's id or username.
     if (b.deleted_by != null && !int(b.deleted_by) && !str(b.deleted_by, 120)) bad('Invalid deleted_by');
     if (b.action === 'relay-hide' && b.reason != null && !str(b.reason, 500)) bad('Invalid reason');
+    if ('owns_channel' in b && typeof b.owns_channel !== 'boolean') bad('Invalid owns_channel');
     const deleteSubject = { 'delete-message': () => int(b.id), 'delete-user-messages': () => int(b.user_id), 'delete-anon-messages': () => str(b.anon_id, 80), 'delete-relay-messages': () => str(b.username, 120) }[b.action];
     if (deleteSubject && !deleteSubject()) bad('Missing delete subject');
     if (b.action === 'delete-by-range' && (!str(b.from, 40) || !str(b.to, 40) || !Number.isFinite(Date.parse(b.from)) || !Number.isFinite(Date.parse(b.to)))) bad('Invalid time range');
@@ -492,7 +512,7 @@ async function writeModeration(b) {
     else if (b.action === 'relay-unhide') result = b.id ? await db.unhideRelayUser(b.id) : await db.unhideRelayUserByIdentity(b.channel_id, b.platform, b.external_username);
     else if (b.action === 'relay-record') result = await db.recordRelayUser(b.platform, b.username);
     // 12-19: every public relay message is logged where it was sent, hidden or banned senders included (relay_log)
-    else if (b.action === 'relay-log') result = await isClaimProof(b.platform, b.username, b.message) ? { changes: 0 } : await db.logRelayMessage({ platform: b.platform, channel: b.channel, channelName: b.channel_name, username: b.username, message: b.message, avatarUrl: b.avatar_url, sentAt: b.sent_at, viaStreamId: b.stream_id, hidden: b.hidden === true });
+    else if (b.action === 'relay-log') result = await isClaimProof(b.platform, b.username, b.message, { via: 'log', channel: b.channel, channelName: b.channel_name, stream: b.stream_id, owns: b.owns_channel }) ? { changes: 0 } : await db.logRelayMessage({ platform: b.platform, channel: b.channel, channelName: b.channel_name, username: b.username, message: b.message, avatarUrl: b.avatar_url, sentAt: b.sent_at, viaStreamId: b.stream_id, hidden: b.hidden === true });
     else if (b.action === 'tts-voice-override') result = b.params ? await db.setTtsVoiceOverride(b.identity_key, require('./tts-engine').clampVoiceParams(b.params), b.set_by) : await db.deleteTtsVoiceOverride(b.identity_key);
     else if (b.action === 'log') {
         // The Live delete precheck gets only the scope. Chat can still attribute
@@ -508,6 +528,13 @@ async function writeModeration(b) {
 
 async function deliverModeration(chatServer, b, result) {
     if (result.rows) return broadcastDeletes(chatServer, result.rows);
+    // A logged relay line (a hidden sender's too) is a person's line in the stream it came through: the help check, as for
+    // the bridge's copy of it (deliverMessage), which makes the same message one line. A repeat the log did not keep: nothing.
+    if (b.action === 'relay-log' && result.changes && b.stream_id) {
+        const hit = await helpNotice.relayed({ platform: b.platform, username: b.username, text: b.message, streamId: b.stream_id },
+            chatServer._now ? chatServer._now() : Date.now()).catch(() => null);
+        if (hit) await helpNotice.tell(chatServer, hit).catch(() => console.warn('[HelpNotice] not told'));
+    }
     if (b.action === 'disconnect') { await ctx.invalidateBans(); return chatServer.disconnectUser({ userId: b.user_id, ip: b.ip, streamId: b.stream_id }); }
     if (['approve-ip-messages', 'deny-ip-messages', 'review-pending-ip'].includes(b.action) && b.channel_id) ctx.invalidateApprovals(b.channel_id);
 }

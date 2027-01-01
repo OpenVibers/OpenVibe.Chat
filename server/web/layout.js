@@ -328,6 +328,12 @@ function renderPage(o) {
     // (OpenVibeNavbar.viewerToken, the openvibe-navbar-auth event) never get the person's token.
     const navbar = navConfig(o, config, site, siteLinks);
     const personCard = o.script && ['global', 'room', 'dm'].includes(o.page?.view);
+    // The shared box's look (ov-composer.css) is in the head wherever a box is mounted: Chat's own box (id="oc-compose",
+    // public/web/composer.js) and the kit's (ov-thread.js loads ov-composer.js). ov-composer.js added it only when it
+    // ran, so the mounted box was drawn for a moment without its look (a box three times as tall). It keeps the id
+    // ov-composer.js looks for (ovc-styles), so the script uses this link and adds no second one, and it stays the
+    // head's last stylesheet, where the script put it.
+    const composerStyles = String(o.body || '').includes('id="oc-compose"') || Boolean(o.kit);
     const html = `<!DOCTYPE html>
 <html lang="en"${o.embedded ? ` data-embed-origins="${esc((o.embedOrigins || []).join(' '))}"` : ''}>
 <head>
@@ -359,6 +365,7 @@ ${o.party ? `<link rel="stylesheet" href="${ovServe.url('player.css')}">\n<link 
 ${o.script || o.app ? `<script src="${asset('agent-run-card.js')}" defer></script>` : ''}
 ${String(o.body || '').includes('id="oc-compose"') || o.app ? `<script src="${ovServe.url('messages.js')}" defer></script>` : ''}
 ${String(o.body || '').includes('oc-msg') || String(o.body || '').includes('oc-feed') || o.app ? `<link rel="stylesheet" href="${ovServe.url('ov-linkcard.css')}">\n<script src="${ovServe.url('ov-linkcard.js')}" defer></script>` : ''}
+${composerStyles ? `<link id="ovc-styles" rel="stylesheet" href="${ovServe.url('ov-composer.css')}">` : ''}
 ${personCard || String(o.body || '').includes('oc-msg') || String(o.body || '').includes('oc-feed') ? `<script src="${ovServe.url('user-card.js')}" defer></script>\n` : ''}${personCard ? `<script src="${ovServe.url('ov-user.js')}" defer></script>\n` : ''}${String(o.body || '').includes('id="oc-compose"') ? `<script src="${ovServe.url('ov-composer.js')}" defer></script>\n<script src="${asset('composer.js')}" defer></script>` : ''}
 ${(o.scripts || []).map((n) => `<script src="${asset(n)}" defer></script>`).join('\n')}
 <script src="${ovServe.url('theme-loader.js')}" defer></script>
@@ -368,6 +375,8 @@ ${VIEWS_SCRIPT}
 ${SCROLL_SCRIPT}
 ${o.embedded ? `<script src="${asset('embed-app.js')}"></script>` : `<script src="${ovServe.url('navbar.js')}" defer></script>`}
 ${String(o.body || '').includes('data-ov-machines') ? '<script src="/shared/machines.js" defer></script>' : ''}
+${String(o.body || '').includes('data-ov-searchbox') ? `<script src="${ovServe.url('ov-searchbox.js')}" defer></script>` : ''}
+${String(o.body || '').includes('data-ov-days') ? `<script src="${ovServe.url('ov-picker.js')}" defer></script>` : ''}
 <script src="${ovServe.url('footer.js')}" defer></script>
 ${o.script && chatAiMark ? `<script src="${ovServe.url('chat-ai-mark-client.js')}" defer></script>` : ''}
 ${o.page?.roomCards ? `<script src="${asset('global-room-feed.js')}" defer></script>` : ''}

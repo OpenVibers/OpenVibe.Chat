@@ -99,9 +99,15 @@ async function start() {
     chatAi.start();
     // Lines taken out of the log before this release leave the stored summaries once (server/ai/forget-words.js), whatever
     // the job's switch: the summaries are served either way. A failure is logged and the next boot tries again.
+    // Lines deleted before this release, likewise, after those.
     require('./ai/forget-words').catchUp(db)
         .then((n) => { if (n) console.log(`[ChatAI] forgot ${n} line(s) taken out of the log before`); })
-        .catch((e) => console.warn('[ChatAI] forgetting lines taken out before failed:', e.message));
+        .catch((e) => console.warn('[ChatAI] forgetting lines taken out before failed:', e.message))
+        .then(() => require('./ai/forget-words').catchUpDeleted(db))
+        .then((n) => { if (n) console.log(`[ChatAI] forgot ${n} line(s) deleted before`); })
+        .catch((e) => console.warn('[ChatAI] forgetting lines deleted before failed:', e.message));
+    // A channel taken out of the log leaves what the AI learned from it, a batch at a time (server/ai/forget-room.js).
+    require('./ai/forget-room').start(db);
     require('./ai/person-memory').start();
     // Workspace rooms' queues (server/rooms/workspace.js): the OpenVibe.Actor tasks they started, followed every 10 s.
     require('./rooms/workspace').start();
@@ -126,6 +132,7 @@ async function start() {
     // renders also bind their owner before the browser beacon can arrive).
     const serverViews = require('./web/server-views');
     serverViews.startOwnershipOutbox();
+    require('./chat/help-notice').start();   // help notices go by themselves after a week
     void serverViews.flushOwnershipOutbox().then(() => serverViews.backfillOwnership()).catch(() => {});
     const subs = subscriptions.startAtBoot({ config, port: server.address().port });
     // Request telemetry (openvibe-sdk/service, plan T1): one aggregated sample per route template, method and status
@@ -159,6 +166,7 @@ async function start() {
             () => require('./rooms/audience').stop(),
             () => require('./web/server-views').stopOwnershipOutbox(),
             () => require('./media/attachment-deletes').stop(),
+            () => require('./chat/help-notice').stop(),
             () => subs.stop(),
             () => { if (valkey) return valkey.close(); },
             () => app.locals.chatApps.stop(),
