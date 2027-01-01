@@ -19,13 +19,19 @@ const lit = (s) => `'${String(s).replace(/'/g, "''")}'`;
 /**
  * SQL for canon() of an expression that is already folded (trimmed, lower case): a listed spelling is its id; with
  * `unknown`, a well-formed id that is not listed yet is itself; anything else is NULL.
+ *
+ * The archive's line rules nest this a dozen times over a long fold, and each read of the public log and each tick of its
+ * stream parses and plans all of it again: so the expression is named once (twice with `unknown`) and the list is two
+ * constant arrays, the spelling's place in one giving its id in the other, not a WHEN for every spelling. A word that is
+ * never a platform maps to '' (NULL in the end); NEW_ID is anchored and has no group, so substring() is the whole word
+ * exactly when it matches, else NULL.
  */
+const arr = (xs) => `${lit(`{${xs.map((x) => `"${String(x).replace(/[\\"]/g, '\\$&')}"`).join(',')}}`)}::text[]`;
 function sqlCanon(folded, { unknown = false } = {}) {
-    const ids = list.LIST.map((e) => lit(e.id)).join(', ');
-    const aliases = list.LIST.flatMap((e) => e.aliases.map((a) => `WHEN ${lit(a)} THEN ${lit(e.id)}`)).join(' ');
-    const never = [...list.NEVER, ...frozen().NAMES].map(lit).join(', ');
-    const fresh = unknown ? ` ELSE CASE WHEN ${folded} ~ ${lit(list.NEW_ID.source)} AND ${folded} NOT IN (${never}) THEN ${folded} END` : '';
-    return `CASE WHEN ${folded} IN (${ids}) THEN ${folded} ELSE CASE ${folded} ${aliases}${fresh} END END`;
+    const pairs = list.LIST.flatMap((e) => [e.id, ...e.aliases].map((w) => [w, e.id]));
+    if (unknown) pairs.push(...[...list.NEVER, ...frozen().NAMES].map((n) => [n, '']));
+    const found = `(${arr(pairs.map((p) => p[1]))})[array_position(${arr(pairs.map((p) => p[0]))}, ${folded})]`;
+    return unknown ? `NULLIF(COALESCE(${found}, substring(${folded} FROM ${lit(list.NEW_ID.source)})), '')` : found;
 }
 
 /** SQL: a platform word (already folded) as its one id when it is another listed spelling ('yt' → 'youtube'), else itself. */
