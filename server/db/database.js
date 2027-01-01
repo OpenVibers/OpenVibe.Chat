@@ -1397,6 +1397,7 @@ async function upsertChannelModerationSettings(channelId, fields) {
         if (fields.sub_only !== undefined) await run('UPDATE channel_moderation_settings SET sub_only = ? WHERE channel_id = ?', [fields.sub_only ? 1 : 0, channelId]);
         if (fields.automod_enabled !== undefined) await run('UPDATE channel_moderation_settings SET automod_off = ? WHERE channel_id = ?', [fields.automod_enabled ? 0 : 1, channelId]);
         if (fields.help_notice_enabled !== undefined) await run('UPDATE channel_moderation_settings SET help_notice_enabled = ? WHERE channel_id = ?', [fields.help_notice_enabled ? 1 : 0, channelId]);
+        if (fields.reader_translation !== undefined) await run('UPDATE channel_moderation_settings SET reader_translation = ? WHERE channel_id = ?', [fields.reader_translation ? 1 : 0, channelId]);
         const row = await get('SELECT * FROM channel_moderation_settings WHERE channel_id = ?', [channelId]);
         return _writeResult(row, 'channel_moderation_settings', [row]);
     });

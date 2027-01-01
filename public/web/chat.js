@@ -661,6 +661,7 @@
     var t = rowText(li);
     if (t) { t.textContent = ''; t.removeAttribute('data-emotes'); if (cfg.view === 'room') textWithRoomEmoji(t, m.message, m.mentions); else { textWithLinks(t, m.message, m.mentions); if (cfg.view === 'global') emotify(t, li.dataset.stream); } }
     Array.prototype.forEach.call(li.querySelectorAll('.oc-edited, .ovm-edited, .oc-translation'), function (x) { x.remove(); });
+    if (cfg.view === 'global') { langForget(li); langAsk(li); }   // the new words in my language too
     if (t && m.edited_at && window.OVMessages) window.OVMessages.edited(t, m.edited_at);
     var mm = { id: Number(m.id) || Number(id), user_id: Number(m.user_id) || 0, message: String(m.message || ''), edited_at: m.edited_at || null };
     li.__ovm = mm;
@@ -1422,6 +1423,88 @@
     box.querySelector('.oc-translation-text').textContent = tr.text;
     if (/^[a-z]{2}(-[A-Za-z]{2,4})?$/.test(String(tr.to || ''))) box.lang = tr.to;
     box.title = 'Translated' + (tr.from ? ' from ' + String(tr.from).slice(0, 8) : '');
+  }
+  // ── "Show chat in my language" (server/chat/reader-translate.js) ── the reader's own switch, kept in this browser (an anon
+  // has it too). Every line is drawn as it was said at once; the lines of others are asked for in a batch, and a translation
+  // that changes the words takes the original's place softly. The mark after the words shows the original again, one press.
+  var LANG_KEY = 'ov-chat-my-language', langBtn = document.getElementById('oc-lang');
+  var myLang = (function () {
+    if (!langBtn) return null;
+    var have = String(langBtn.getAttribute('data-langs') || '').split(' ');
+    var list = navigator.languages && navigator.languages.length ? navigator.languages : [navigator.language || ''];
+    for (var i = 0; i < list.length; i++) { var l = String(list[i] || '').toLowerCase().split('-')[0]; if (l && have.indexOf(l) >= 0) return l; }
+    return null;
+  })();
+  var langOn = false, langQueue = [], langTimer = null, langAsked = {};
+  try { langOn = !!myLang && window.localStorage.getItem(LANG_KEY) === '1'; } catch (e) { /* storage off: the switch starts off */ }
+  function langAsk(li) {
+    if (!langOn || !li || !li.dataset || !li.dataset.id || langAsked[li.dataset.id] || rowMine(li) || li.classList.contains('oc-ev-row')
+      || li.classList.contains('oc-channel-sound') || li.classList.contains('oc-held') || !li.querySelector('.oc-text')) return;
+    langAsked[li.dataset.id] = 1; langQueue.push(Number(li.dataset.id));
+    if (!langTimer) langTimer = setTimeout(langSend, 250);
+  }
+  function langSend() {
+    langTimer = null;
+    var ids = langQueue.splice(0, 50);
+    if (langQueue.length) langTimer = setTimeout(langSend, 250);
+    if (!ids.length) return;
+    fetch('/api/chat/translations', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ lang: myLang, ids: ids }) })
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (body) { ((body && body.translations) || []).forEach(function (x) { inMyLang(feed && feed.querySelector('li[data-id="' + Number(x.id) + '"]'), x.text); }); })
+      .catch(function () { ids.forEach(function (id) { delete langAsked[id]; }); });
+  }
+  function inMyLang(li, text) {
+    var t = li && li.querySelector('.oc-text');
+    if (!t || typeof text !== 'string' || !text || !langOn) return;
+    var tr = li.querySelector('.oc-text-tr'), flip = li.querySelector('.oc-lang-flip');
+    if (!tr) { tr = el('span', 'oc-text-tr'); tr.lang = myLang; t.parentNode.insertBefore(tr, t.nextSibling); }
+    tr.textContent = ''; tr.removeAttribute('data-emotes');
+    textWithLinks(tr, text, null); emotify(tr, li.dataset.stream);
+    if (!flip) { flip = el('button', 'oc-lang-flip'); flip.type = 'button'; flip.innerHTML = TRANSLATE; }
+    tr.appendChild(flip);   // showMine moves it after the words that show
+    li.classList.add('oc-in-my-lang');
+    showMine(li, true);
+  }
+  function showMine(li, mine) {
+    var t = li.querySelector('.oc-text'), tr = li.querySelector('.oc-text-tr'), flip = li.querySelector('.oc-lang-flip');
+    if (!t || !tr || !flip) return;
+    t.hidden = mine; tr.hidden = !mine;
+    (mine ? tr : t).appendChild(flip);   // after the words that show, on their line
+    var say = mine ? 'Show the original words' : 'Show it in my language';
+    flip.setAttribute('aria-pressed', mine ? 'false' : 'true'); flip.setAttribute('aria-label', say); flip.title = say;
+  }
+  function langForget(li) {
+    if (!li) return;
+    Array.prototype.forEach.call(li.querySelectorAll('.oc-text-tr, .oc-lang-flip'), function (x) { x.remove(); });
+    var t = li.querySelector('.oc-text'); if (t) t.hidden = false;
+    li.classList.remove('oc-in-my-lang');
+    if (li.dataset) delete langAsked[li.dataset.id];
+  }
+  function langEach(fn) { if (feed) Array.prototype.forEach.call(feed.querySelectorAll('li.oc-msg[data-id]'), fn); }
+  if (langBtn && myLang && feed && cfg.view === 'global') {
+    var langName = '';
+    try { langName = new Intl.DisplayNames([myLang], { type: 'language' }).of(myLang) || ''; } catch (e) { /* the code is enough */ }
+    langBtn.title = 'Show chat in my language' + (langName ? ' (' + langName + ')' : '');
+    langBtn.setAttribute('aria-pressed', langOn ? 'true' : 'false');
+    langBtn.hidden = false;
+    langBtn.addEventListener('click', function () {
+      langOn = !langOn;
+      try { if (langOn) window.localStorage.setItem(LANG_KEY, '1'); else window.localStorage.removeItem(LANG_KEY); } catch (e) { /* this page only */ }
+      langBtn.setAttribute('aria-pressed', langOn ? 'true' : 'false');
+      langEach(langOn ? langAsk : langForget);
+    });
+    document.addEventListener('click', function (e) {
+      var flip = e.target && e.target.closest && e.target.closest('.oc-lang-flip'), li = flip && flip.closest('li[data-id]');
+      var t = li && li.querySelector('.oc-text');
+      if (t) showMine(li, !t.hidden);
+    });
+    if (typeof MutationObserver === 'function') new MutationObserver(function (list) {
+      list.forEach(function (m) { Array.prototype.forEach.call(m.addedNodes, function (n) {
+        if (n.nodeType !== 1) return;
+        if (n.matches('li.oc-msg[data-id]')) langAsk(n); else Array.prototype.forEach.call(n.querySelectorAll('li.oc-msg[data-id]'), langAsk);
+      }); });
+    }).observe(feed, { childList: true, subtree: true });
+    langEach(langAsk);
   }
   // ── What a room with Anti-Slur Nudge holds back (server/chat/held-lines.js) ── only an admin's page ever gets `held`: the line in
   // red, why, and the two things to do with it. For everybody else such a line is not there at all.
