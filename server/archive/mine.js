@@ -193,8 +193,12 @@ function createMine({ database = require('../db/database'), archive, now = () =>
     async function setOwnChannel(userId, channelId, on) {
         const uid = Number(userId), cid = Number(channelId);
         if (!Number.isSafeInteger(uid) || uid <= 0 || !Number.isSafeInteger(cid) || cid <= 0) return { ok: false, error: 'claim' };
-        return switchRoom(OWN_CHANNELS, String(cid), on, async () => (await database.get('SELECT id FROM ctx_channels WHERE id = ? AND user_id = ? FOR UPDATE', [cid, uid]) ? 0 : null),
-            () => forgetChannelAi(uid));
+        return switchRoom(OWN_CHANNELS, String(cid), on, async () => {
+            if (!await database.get('SELECT id FROM ctx_channels WHERE id = ? AND user_id = ? FOR UPDATE', [cid, uid])) return null;
+            // Out: a person's AI note the job is writing now lands before the press, or sees it (server/ai/out-channel-notes.js).
+            if (!on) await require('../ai/out-channel-notes').lockPress(database);
+            return 0;
+        }, () => forgetChannelAi(uid));
     }
 
     // Out: what the AI made of the channel's lines goes at once, as it does for a channel on another platform (#1309): its

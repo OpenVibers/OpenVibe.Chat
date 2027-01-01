@@ -103,14 +103,14 @@ async function notesFrom(userId) {
     return { off: !!(row && Number(row.opted_out)), after: Number(row?.resume_after_id || 0) };
 }
 
-// Runs write() only when nothing forgot the notes since `began` (notesFrom before the read). → true when it wrote.
+// Runs write() only when nothing forgot the notes since `began` (notesFrom before the read). → true when it wrote (a write()
+// that answers false wrote nothing).
 async function writeIfUnchanged(userId, began, write) {
     return db.transaction(async () => {
         await lockNotes(userId);
         const now = await notesFrom(userId);
         if (now.off || now.after !== began.after) return false;
-        await write();
-        return true;
+        return (await write()) !== false;
     });
 }
 
@@ -343,4 +343,4 @@ function start() {
 }
 function stop() { if (timer) clearInterval(timer); timer = null; }
 
-module.exports = { ENABLED, CAP_USD, tick, forgetOut, start, stop, read, forget, forgetRemovedLine, notesFrom, writeIfUnchanged, optedOut, visibility, shownTo, setVisibility, spentToday, week, month };
+module.exports = { ENABLED, CAP_USD, tick, forgetOut, start, stop, read, forget, forgetRemovedLine, notesFrom, writeIfUnchanged, lockNotes, optedOut, visibility, shownTo, setVisibility, spentToday, week, month };

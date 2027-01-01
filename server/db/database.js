@@ -1508,8 +1508,8 @@ async function upsertChatAiSummary(sfx) {
 
 // The notes job's write for a relayed name: only when no removal of the name's lines came in since the job read the
 // removal count (`readForgets`, getRelayNotesCutoff: every row of the name, each spelling of its platform); the row locks
-// make a removal committing meanwhile wait or win.
-async function upsertRelayChatAiSummary(readForgets, summary) {
+// make a removal committing meanwhile wait or win. `mayWrite`, when given, asks again under those locks (chat-ai.js).
+async function upsertRelayChatAiSummary(readForgets, summary, mayWrite = null) {
     return await transaction(async () => {
         const own = await get('SELECT platform, username FROM relay_users WHERE id = ?', [Number(summary && summary.subject_id)]);
         if (!own) return null;
@@ -1518,6 +1518,7 @@ async function upsertRelayChatAiSummary(readForgets, summary) {
             [...platforms, own.username]);
         const forgets = rows.reduce((n, r) => n + Number(r.ai_notes_forgets || 0), 0);
         if (forgets !== Number(readForgets)) return null;
+        if (mayWrite && !(await mayWrite())) return null;
         return await upsertChatAiSummary({ ...summary, scope: 'relay' });
     });
 }
