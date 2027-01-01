@@ -213,7 +213,11 @@ async function getVerifiedGlobalSummary() {
 // for it to end; a removal takes the claim before the summary too, so the order is the same). A row gone, or a read that
 // failed, writes nothing and answers null: the next pass reads without it.
 // events: a pass may narrow the new moments first (Global keeps only those that cite one of the lines it read).
-async function _saveSummary(scope, subjectId, window, { rows, startedAt, parsed, priorMemory, now, newCount, fields, events = (x) => x }) {
+// prior: the summary as the run read it, when the AI was handed its memory and moments (a channel's run). If it was emptied
+// or written again since (server/ai/forget-room.js empties a channel summary that read a channel taken out of the log;
+// another run may have saved meanwhile), the answer may echo words that are gone now: nothing is written, and the next run
+// starts from the summary as it is.
+async function _saveSummary(scope, subjectId, window, { rows, startedAt, parsed, priorMemory, prior = null, now, newCount, fields, events = (x) => x }) {
     const nowIso = _sqlTime(now);
     return await db.transaction(async () => {
         if ((await consent.roomRows(rows, { lock: true })).length !== rows.length) return null;
@@ -221,6 +225,8 @@ async function _saveSummary(scope, subjectId, window, { rows, startedAt, parsed,
         // A channel taken out of the log while the AI answered (server/ai/forget-room.js): what it read there is not kept.
         if (scope !== 'room' && await require('./forget-room').readOut(db, rows)) return null;
         const fresh = await db.getChatAiSummary(scope, subjectId, window);
+        if (prior && (!fresh || Number(fresh.last_message_id || 0) < Number(prior.last_message_id || 0)
+            || String(fresh.updated_at) !== String(prior.updated_at))) return null;
         const added = g.timeline(events(_stampAdditions(parsed.timeline, nowIso, now)));
         const learned = g.text(parsed.memory || '');
         await db.addChatTimelineEvents(scope, subjectId, added);
@@ -429,7 +435,7 @@ async function _refreshChannel(channel) {
 
     const newCount = _newSince(rows, prior);
     const learned = await _saveSummary('channel', subjectId, 'rolling', {
-        rows, startedAt, parsed, priorMemory, now, newCount,
+        rows, startedAt, parsed, priorMemory, prior, now, newCount,
         fields: { last_message_id: Number(channel.max_id) || (rows[rows.length - 1] || {}).id || 0, window_label: windowLabel, window_start: windowStart },
     });
     if (learned === null) return false;
