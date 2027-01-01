@@ -48,7 +48,13 @@ t('the first page and the channel page fit, at 390 and 1280, dark and light', as
             assert.ok(m.wide, `no sideways scroll: ${L}`);
             assert.ok(scheme === 'light' ? m.ground > 160 : m.ground < 90, `the ${scheme} look (${m.ground}): ${L}`);
             assert.deepEqual(m.small, [], `44 px targets: ${L}`);
-            if (name === 'mine') assert.ok(/My name/.test(m.text) && /My channel/.test(m.text), L);
+            if (name === 'mine') {
+                assert.ok(/My name/.test(m.text) && /My channel/.test(m.text) && /a name or a channel is yours/.test(m.text), L);
+                // Only the places where a code can prove a channel are offered for one; a name keeps all five.
+                const places = (kind) => pg.evaluate(`(() => { document.querySelector('[name=kind][value=${kind}]').click(); return [...document.querySelectorAll('[name=platform]')].filter((i) => i.closest('label').offsetHeight).map((i) => i.value); })()`);
+                assert.deepEqual(await places('room'), ['rs', 'kick', 'twitch'], `a channel: ${L}`);
+                assert.deepEqual(await places('name'), ['rs', 'kick', 'twitch', 'youtube', 'guest'], `a name: ${L}`);
+            }
             else assert.ok(/What goes/.test(m.text) && /What stays/.test(m.text) && /In the public log/.test(m.text) && /Out of the public log/.test(m.text), L);
             if (process.env.SHOT_DIR) {
                 const { data } = await pg.send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: true });

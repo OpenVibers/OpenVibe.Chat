@@ -51,6 +51,8 @@ t('boot', async () => {
 t('the first page offers "My name" and "My channel"; a room code is of its own kind', async () => {
     const page = (await go('GET', '/logs/mine')).text;
     assert.ok(page.includes('My name') && page.includes('My channel') && /value="name" checked/.test(page), 'two plain choices, name first');
+    const no = await go('POST', '/logs/mine', { form: { kind: 'room', platform: 'youtube', name: 'Desk' } });
+    assert.ok(no.text.includes('A channel there cannot be proven here') && no.text.includes('needs none: sign in'), no.text.slice(0, 200));
     const a = await code('DeskOwner', 'room', null, true);
     assert.match(a.code, /^ov-room-[A-Z2-9]{4}$/);
     assert.ok(a.page.includes('Type this code in your channel') && a.jar);
