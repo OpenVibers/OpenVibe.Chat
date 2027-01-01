@@ -8,11 +8,13 @@
  *    read them again, and nothing old comes back;
  *  - the notes of each name that spoke there go, and the job makes them again from that name's lines that are still
  *    readable (database.js forgetRelayNotes rebuild): what the name said in other channels stays in its notes;
- *  - a channel summary that read them is emptied and made again by its next run from what is still readable, and
+ *  - a channel summary that read them is emptied (overview, memory and the moments its run shows the AI) and made again
+ *    by its next run from what is still readable, and
  *    Global's is asked again (its prose is made from its window only).
  * Where it got to is kept on the row (archive_room_offs.ai_after, migration 0173), so it goes on after a restart. The row
  * is taken FOR UPDATE SKIP LOCKED: two processes never do the same channel at once, and a transaction holds one batch.
- * Put back in (on_at) or done (ai_done_at), the row is not picked again; a second press finds the same open row. A
+ * Put back in (on_at), the row is not picked again; a second press finds the same open row. Done (ai_done_at), it is
+ * picked again only for a log line that landed since, and forgets it if it was said before the press. A
  * summary write the job began before the press and saves after it writes nothing (readOut, chat-ai.js _saveSummary).
  */
 const forgetWords = require('./forget-words');
@@ -22,24 +24,34 @@ const BATCH = 100;
 /** One batch of the oldest channel still owed. → { id, lines, done }, or null when none is owed. */
 async function step(database, { batch = BATCH } = {}) {
     return database.transaction(async () => {
-        const off = await database.get(`SELECT id, platform, channel, ai_after FROM archive_room_offs
-            WHERE on_at IS NULL AND ai_done_at IS NULL ORDER BY id LIMIT 1 FOR UPDATE SKIP LOCKED`);
+        // A room already done is taken again when a log line of it landed since (ai_after): the log copy and the bridge's chat
+        // copy of one line come in any order, each retried by Live for minutes, so a copy the AI read before the press can
+        // get its log line only after the worker went through the room.
+        const off = await database.get(`SELECT ro.id, ro.platform, ro.channel, ro.ai_after, ro.off_at, ro.ai_done_at FROM archive_room_offs ro
+            WHERE ro.on_at IS NULL AND (ro.ai_done_at IS NULL OR EXISTS (SELECT 1 FROM relay_log l
+                WHERE l.platform = ro.platform AND l.external_channel = ro.channel AND l.id > ro.ai_after))
+            ORDER BY ro.id LIMIT 1 FOR UPDATE SKIP LOCKED`);
         if (!off) return null;
-        const rows = await database.all(`SELECT id, platform, username_key FROM relay_log
-            WHERE platform = ? AND external_channel = ? AND id > ? ORDER BY id LIMIT ?`, [off.platform, off.channel, Number(off.ai_after), batch]);
+        const seen = await database.all(`SELECT id, platform, username_key, ov_ts(sent_at) < ov_ts(?) AS before FROM relay_log
+            WHERE platform = ? AND external_channel = ? AND id > ? ORDER BY id LIMIT ?`, [off.off_at, off.platform, off.channel, Number(off.ai_after), batch]);
+        // Once done, only a line said before the press is forgotten: one said while out was never read with its log line in
+        // place, and forgetting each would empty the channel summaries and the names' notes while the room chats on.
+        const rows = off.ai_done_at == null ? seen : seen.filter((r) => r.before === true);
         // The names' notes first, in one order, then the summaries: the order a removal takes them in (database.js _forgetDeleted).
         const names = [...new Set(rows.map((r) => `${r.platform}\n${r.username_key}`))].sort();
         for (const k of names) { const [pf, key] = k.split('\n'); await database.forgetRelayNotes(pf, key, { rebuild: true }); }
         const touched = rows.length ? await forgetWords.lines(database, { relay: rows.map((r) => Number(r.id)) }, { stamp: false }) : [];
-        // Still under each summary's lock (lines() took it in this transaction).
+        // Still under each summary's lock (lines() took it in this transaction). A channel's moments go too: its run hands
+        // the AI the last of them (chat-ai.js recent_labels), and until a later batch reaches a line its moment still quotes
+        // it, so a run begun between two batches would be shown it and could write it back.
         for (const k of touched) {
             const [scope, sid] = k.split(':');
-            if (scope === 'channel') await database.run("UPDATE chat_ai_summaries SET overview = '', memory_json = '', last_message_id = 0 WHERE scope = 'channel' AND subject_id = ?", [Number(sid)]);
+            if (scope === 'channel') await database.run("UPDATE chat_ai_summaries SET overview = '', memory_json = '', timeline_json = '[]', last_message_id = 0 WHERE scope = 'channel' AND subject_id = ?", [Number(sid)]);
             else if (scope === 'global') await database.run("UPDATE chat_ai_summaries SET last_message_id = 0 WHERE scope = 'global' AND subject_id = 0");
         }
-        const done = rows.length < batch;
+        const done = off.ai_done_at != null || seen.length < batch;
         await database.run('UPDATE archive_room_offs SET ai_after = ?, ai_done_at = ? WHERE id = ?',
-            [rows.length ? Number(rows[rows.length - 1].id) : Number(off.ai_after), done ? new Date().toISOString() : null, Number(off.id)]);
+            [seen.length ? Number(seen[seen.length - 1].id) : Number(off.ai_after), done ? (off.ai_done_at || new Date().toISOString()) : null, Number(off.id)]);
         return { id: Number(off.id), lines: rows.length, done };
     });
 }
