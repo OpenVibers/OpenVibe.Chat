@@ -23,6 +23,8 @@ const AUDIENCE = 'openvibe.events';
 const SCOPE = 'events.subscription.manage';
 const BOOT_RETRY_MS = [0, 10_000, 60_000, 5 * 60_000, 15 * 60_000];
 
+// OpenRestream's lines are subscribed to only while CHAT_OPENRE_LINES is on (../chat/openre-lines.js).
+const topicsFor = (config) => (config.events.openreLines ? [...TOPICS, ...require('../chat/openre-lines').TOPICS] : TOPICS);
 const normalize = (u) => { try { return new URL(String(u)).toString(); } catch { return String(u || ''); } };
 
 /** The endpoint Events delivers to: CHAT_EVENTS_ENDPOINT, else loopback on the port Chat listens on. */
@@ -38,7 +40,7 @@ async function readJson(res) {
 /**
  * @returns {Promise<Array<{ topic, id, result: 'exists'|'created'|'missing'|'disabled'|'enabled', enabled }>>}
  */
-async function ensure({ config, endpoint, action = 'create', topics = TOPICS, fetchImpl = globalThis.fetch, tokenClient = null }) {
+async function ensure({ config, endpoint, action = 'create', topics = topicsFor(config), fetchImpl = globalThis.fetch, tokenClient = null }) {
     const base = config.events.url;
     const secret = config.events.secrets[0];
     if (!base) throw new Error('EVENTS_URL is not set');
@@ -130,4 +132,4 @@ function startAtBoot({ config, port, fetchImpl, log = console, retryMs = BOOT_RE
     return { done, stop() { stopped = true; if (timer) clearTimeout(timer); finish(null); } };
 }
 
-module.exports = { ensure, startAtBoot, endpointFor, TOPICS, AUDIENCE, SCOPE };
+module.exports = { ensure, startAtBoot, endpointFor, topicsFor, TOPICS, AUDIENCE, SCOPE };
