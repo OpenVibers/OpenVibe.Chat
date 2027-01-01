@@ -130,6 +130,28 @@ t('with it off for the streamer a line stays; switched on, it goes out with the 
     assert.ok(!sentLines().some((l) => l.text === 'before the switch'));
 });
 
+t('our own copy, read back from the platform by Live\'s relay, is not shown or logged again; anybody else\'s words are', async () => {
+    const rows = async () => Number((await h.db.get('SELECT count(*) n FROM chat_messages WHERE stream_id = ?', [streamId])).n);
+    const logs = async () => Number((await h.db.get('SELECT count(*) n FROM relay_log')).n);
+    const post = (family, body) => h.http('POST', `/internal/chat/${family}`, { body, token: h.serviceToken([family === 'messages' ? 'chat.message.send' : 'chat.moderation.write']) });
+    let n = 0;
+    const back = async (message, more = {}) => {
+        const at = [await rows(), await logs()]; n++;
+        const log = await post('moderation', { key: `live:echo:log:${n}`, action: 'relay-log', platform: 'twitch', channel: 'alicechan', channel_name: 'alicechan', username: 'alicechan', message, stream_id: streamId, ...more });
+        const line = await post('messages', { key: `live:echo:${n}`, stream_id: streamId, username: '[Twitch] alicechan', message, message_type: 'chat', is_global: false, source_platform: 'twitch', mirror: true, ...more });
+        assert.ok(log.status < 300 && line.status < 300, `${log.status} ${log.text} ${line.status} ${line.text}`);
+        return [await rows() - at[0], await logs() - at[1]];
+    };
+    const name = viewer.display_name;
+    assert.deepStrictEqual(await back(`${name}: hello everywhere`, { owns_channel: true }), [0, 0], 'as Twitch has it');
+    assert.deepStrictEqual(await back(`${name} (OpenVibe): hello everywhere`, { owns_channel: true }), [0, 0], 'as Kick and YouTube have it');
+    assert.deepStrictEqual(await back(`2 people: somebody: hi · ${name}: hello everywhere`, { owns_channel: true }), [0, 0], 'gathered with another');
+    assert.deepStrictEqual(await back(`${name}: hello everywhere`), [0, 0], 'the platform does not say who owns the room');
+    assert.deepStrictEqual(await back(`${name}: hello everywhere`, { owns_channel: false }), [1, 1], 'a viewer there quoting it: theirs');
+    assert.deepStrictEqual(await back('hello everywhere, all of you', { owns_channel: true }), [1, 1], 'the streamer\'s own words there');
+    assert.deepStrictEqual(await back(`${name}: something never said here`, { owns_channel: true }), [1, 1], 'words nobody said here');
+});
+
 t('what may not go out stays home: a command, a held line, a vanishing or covered line, a person who keeps theirs here', async () => {
     await h.setChannelSettings(channelId, { slur_filter_enabled: 1, slur_filter_terms: 'pineapple' });
     await say(room, '!queue');
