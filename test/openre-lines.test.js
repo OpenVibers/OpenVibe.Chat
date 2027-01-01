@@ -8,8 +8,11 @@
  *   - a line whose session is not known yet is asked again (500); an echo, a hidden name and the switch off are left out
  *   - while Live's relay and OpenRestream both send the same line, it is one line and one log row, whichever comes first;
  *     the same words said again are a new line
- *   - the platform's deletions take the lines away, from the public log too; a name is welcomed once, also when Live's
- *     relay sends its welcome for the copy that came second; each chat's state is kept for /ready
+ *   - the platform's deletions take the lines away, from the public log too, also after the stream ended; a name is
+ *     welcomed once, also when Live's relay sends its welcome for the copy that came second; each chat's state is kept
+ *     for /ready
+ *   - the copies are known across a restart of Chat, and a first copy that is not a line yet (its write failed) does not
+ *     leave the second one out: the line that stands keeps the platform's id
  */
 const assert = require('assert');
 const { ids } = require('openvibe-contracts');
@@ -227,6 +230,55 @@ t('a name is welcomed once: Live\'s welcome is left out when its copy came secon
     await room.next((m) => m.type === 'system' && m.message === 'Welcome Ivy from Twitch! 👋');
     await h.sleep(200);
     assert.strictEqual(room.all.filter((m) => m.type === 'system' && m.message === 'Welcome Hal from Twitch! 👋').length, 1);
+});
+
+t('a restart of Chat between the two copies: still one line, one log row, one welcome', async () => {
+    const kim = { name: 'Kim', login: 'kim', id: 'tw-11' };
+    // Born 10 s before Live's copies: past the log's own 5 s window, so only relay-twins knows the pair.
+    assert.strictEqual((await deliver(line('said before a restart', kim, { born_at: new Date(Date.now() - 10_000).toISOString() }))).body.outcome, 'shown');
+    await room.next((m) => m.type === 'system' && m.message === 'Welcome Kim from Twitch! 👋');
+    require('../server/chat/relay-twins')._reset();   // what this process held is gone, as after a restart or a handover
+    const log = await live('moderation', { key: 'live:log:kim', action: 'relay-log', platform: 'twitch', channel: 'alicechan', channel_name: 'alicechan', username: 'Kim', message: 'said before a restart', stream_id: streamId, hidden: false });
+    assert.strictEqual(log.status, 200, log.text);
+    const copy = await live('messages', { key: 'live:line:kim', stream_id: streamId, username: '[Twitch] Kim', message: 'said before a restart', source_platform: 'twitch', mirror: true });
+    assert.strictEqual(copy.status, 200, copy.text);
+    assert.strictEqual(copy.body.suppressed, true, 'Live\'s copy of the line is the second');
+    const welcome = await h.http('POST', '/internal/chat/events', { token: h.serviceToken(['chat.event.publish']),
+        body: { key: 'live:welcome:kim', target: { kind: 'stream', id: streamId }, frame: { type: 'system', message: 'Welcome Kim from Twitch! 👋', timestamp: new Date().toISOString() } } });
+    assert.strictEqual(welcome.body.suppressed, true, 'Kim was welcomed already');
+    assert.strictEqual((await rows('said before a restart')).length, 1);
+    assert.strictEqual((await logged('said before a restart')).length, 1);
+});
+
+t('a first copy that is not a line yet when the second comes: the second is the line, and the platform\'s id finds it', async () => {
+    const database = require('../server/db/database');
+    const save = database.saveChatMessage;
+    const fromLive = () => live('messages', { key: 'live:line:lee', stream_id: streamId, username: '[Twitch] Lee', message: 'first save failed', source_platform: 'twitch', mirror: true });
+    // Live's copy asks first, and its save fails after the twin check: it never becomes a line (Live asks again later).
+    database.saveChatMessage = async () => { database.saveChatMessage = save; throw new Error('the database went away for a moment'); };
+    try { assert.ok((await fromLive()).status >= 500); } finally { database.saveChatMessage = save; }
+    const copy = line('first save failed', { name: 'Lee', login: 'lee', id: 'tw-12' });
+    assert.strictEqual((await deliver(copy)).body.outcome, 'shown', 'OpenRestream\'s copy is the line');
+    const retry = await fromLive();
+    assert.strictEqual(retry.status, 200, retry.text);
+    assert.strictEqual(retry.body.suppressed, true, 'Live\'s copy, asked again, is the second now');
+    assert.strictEqual((await rows('first save failed')).length, 1);
+    const del = envelope('openre.chat.deleted', { ...where, ids: [copy.payload.id], writer: null, all: false }, { type: 'destination', id: DST });
+    assert.strictEqual((await deliver(del)).body.outcome, 'deleted');
+    assert.strictEqual((await rows('first save failed')).length, 0);
+});
+
+t('the platform\'s deletion after the stream ended still takes the lines away, from the log too', async () => {
+    const copy = line('said before the end', { name: 'Mo', login: 'mo', id: 'tw-13' });
+    assert.strictEqual((await deliver(copy)).body.outcome, 'shown');
+    await h.db.run('UPDATE ctx_streams SET is_live = 0 WHERE id = ?', [streamId]);
+    try {
+        assert.strictEqual(await require('../server/live-context').liveStreamForSlot(77), null, 'nothing is live on the slot');
+        const r = await deliver(envelope('openre.chat.deleted', { ...where, ids: [], writer: { id: 'tw-13', login: 'mo' }, all: false }, { type: 'destination', id: DST }));
+        assert.strictEqual(r.body.outcome, 'deleted', r.text);
+        assert.strictEqual((await rows('said before the end')).length, 0);
+        assert.strictEqual((await logged('said before the end')).filter((x) => x.archive_removed_at == null).length, 0);
+    } finally { await h.db.run('UPDATE ctx_streams SET is_live = 1 WHERE id = ?', [streamId]); }
 });
 
 t('each chat\'s state is kept for /ready, and a stopped chat leaves it', async () => {

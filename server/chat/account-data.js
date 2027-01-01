@@ -205,6 +205,10 @@ const ERASE_FIRST = [
     ['relay_room_claims', 'DELETE FROM relay_room_claims WHERE subject_id = ANY(@s)'],
     [null, 'DELETE FROM chat_speech_allowance WHERE subject = ANY(@s)'],
     [null, 'DELETE FROM channel_send_receipts WHERE user_id = ANY(@ids) OR channel_user_id = ANY(@ids)'],
+    // Their lines One chat everywhere put on Twitch, Kick or YouTube are taken back there (one-chat-out.js flush tells
+    // OpenRestream; the rows hold no words). Locked first, so an offer of one of them in flight is seen, or sees them gone.
+    [null, 'SELECT id FROM chat_messages WHERE subject_id = ANY(@s) OR user_id = ANY(@ids) FOR UPDATE'],
+    [null, 'UPDATE one_chat_out SET deleted_at = @now WHERE deleted_at IS NULL AND message_id IN (SELECT id FROM chat_messages WHERE subject_id = ANY(@s) OR user_id = ANY(@ids))'],
     ['messages', 'DELETE FROM chat_messages WHERE subject_id = ANY(@s) OR user_id = ANY(@ids)'],
     ['room_messages', 'DELETE FROM room_messages WHERE subject_id = ANY(@s) OR user_id = ANY(@ids)'],
     ['direct_messages', 'DELETE FROM dm_messages WHERE sender_subject_id = ANY(@s) OR sender_id = ANY(@ids)'],
@@ -415,7 +419,7 @@ const STATEMENTS = Object.freeze([...EXPORTS, ...ERASE_FIRST, ...ERASE_AFTER_ROO
 
 async function erase(d, subjects) {
     const ids = await liveIds(d, subjects);
-    const p = { s: subjects, ids, persons: [...new Set([...subjects.map((s) => `u:${s}`), ...ids.map((id) => `u:${id}`)])], authors: subjects.map((s) => `user:${s}`) };
+    const p = { s: subjects, ids, persons: [...new Set([...subjects.map((s) => `u:${s}`), ...ids.map((id) => `u:${id}`)])], authors: subjects.map((s) => `user:${s}`), now: Date.now() };
     const erased = {}; const retained = {};
     const clearOwners = [];   // the refs Media's bindings of which end here: queued in the transaction (migration 0164)
     const add = (o, k, n) => { if (k && n) o[k] = (o[k] || 0) + n; };

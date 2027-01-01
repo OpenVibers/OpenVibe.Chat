@@ -7,7 +7,9 @@
  *   - a line that may go out is handed over with the writer's name, as 'openvibe:<id>' for the stream's OpenRestream id
  *   - a command, a held line, a line meant to vanish or stay covered, an anon's when the streamer said no anons, and the
  *     line of somebody who keeps theirs on OpenVibe stay home; the server's switch off sends nothing
- *   - a line deleted here afterwards is taken back there, once; OpenRestream away does not stop the chat
+ *   - a line deleted here afterwards is taken back there, once; so is one its writer edits, and every line of a person
+ *     who deletes their account, also when OpenRestream takes the deletion only after the day's rows were pruned
+ *   - OpenRestream away does not stop the chat
  */
 const assert = require('assert');
 const http = require('http');
@@ -22,17 +24,18 @@ let h, out, config, streamer, viewer, quiet, channelId, streamId, openre;
 let answer = 202;
 const posts = [];
 const results = [];   // [{ text, outcome }] of every offer the chat made
+const waiters = [];   // offered() calls still waiting for their text
 
 const listen = (s) => new Promise((r) => s.listen(0, '127.0.0.1', () => r(s.address().port)));
 const sentLines = () => posts.flatMap((p) => p.body.lines || []);
-/** The outcome of the chat's offer of this text (it is not awaited by the chat). */
-async function offered(text) {
-    for (let i = 0; i < 150; i++) {
-        const r = results.find((x) => x.text === text);
-        if (r) return r.outcome;
-        await h.sleep(20);
-    }
-    throw new Error(`no offer for ${text}`);
+/** The outcome of the chat's offer of this text (it is not awaited by the chat): as soon as the offer ends. */
+function offered(text) {
+    const r = results.find((x) => x.text === text);
+    return r ? Promise.resolve(r.outcome) : new Promise((resolve) => waiters.push({ text, resolve }));
+}
+function note(text, outcome) {
+    results.push({ text, outcome });
+    for (const w of waiters.filter((x) => x.text === text)) { waiters.splice(waiters.indexOf(w), 1); w.resolve(outcome); }
 }
 async function joined(user, ip) {
     const ws = await h.ws({ ip, token: user && user.token, stream: streamId });
@@ -62,8 +65,8 @@ t('boot with One chat everywhere on the server, and the stream\'s session known'
     out = require('../server/chat/one-chat-out');
     const offer = out.offer;
     out.offer = async (line) => {
-        try { const outcome = await offer(line); results.push({ text: line.text, outcome }); return outcome; }
-        catch (err) { results.push({ text: line.text, outcome: `error:${err.status || err.message}` }); throw err; }
+        try { const outcome = await offer(line); note(line.text, outcome); return outcome; }
+        catch (err) { note(line.text, `error:${err.status || err.message}`); throw err; }
     };
     streamer = h.addUser('ocstreamer', { role: 'streamer', subject: ids.newId('user') });
     viewer = h.addUser('ocviewer', { subject: ids.newId('user') });
@@ -173,6 +176,42 @@ t('a line deleted here is taken back there, once', async () => {
     assert.deepStrictEqual(posts[before].body, { deleted: [`openvibe:${said.id}`] });
     assert.strictEqual(await out.flush(), 0, 'told once');
     assert.strictEqual(posts.length, before + 1);
+});
+
+t('an edit takes the old words back there: the platforms cannot change a line, the corrected one stays here', async () => {
+    await say(room, 'see http://wrong.example');
+    assert.strictEqual(await offered('see http://wrong.example'), 'offered');
+    const [line] = await h.db.all('SELECT id FROM chat_messages WHERE message = ?', ['see http://wrong.example']);
+    const r = await h.http('PATCH', `/api/chat/messages/${line.id}`, { token: viewer.token, body: { message: 'see https://right.example' } });
+    assert.strictEqual(r.status, 200, r.text);
+    const before = posts.length;
+    assert.strictEqual(await out.flush(), 1, 'the copy with the old words is taken back');
+    assert.deepStrictEqual(posts[before].body, { deleted: [`openvibe:${line.id}`] });
+    assert.strictEqual(await out.flush(), 0, 'told once');
+    assert.ok(!sentLines().some((l) => l.text === 'see https://right.example'), 'the corrected words are not sent as a new line');
+});
+
+t('a person who deletes their account: their lines are taken back there, and the deletion waits for OpenRestream past the day', async () => {
+    const accountData = require('../server/chat/account-data');
+    const leaving = h.addUser('ocleaving', { subject: ids.newId('user') });
+    await h.ctx.sync();
+    const ws = await joined(leaving, '198.51.100.35');
+    await say(ws, 'my name on every platform');
+    assert.strictEqual(await offered('my name on every platform'), 'offered');
+    ws.close();
+    const [line] = await h.db.all('SELECT id FROM chat_messages WHERE message = ?', ['my name on every platform']);
+    // Handed out 23 hours before the account goes.
+    await h.db.run('UPDATE one_chat_out SET at = ? WHERE message_id = ?', [Date.now() - 23 * 3600_000, Number(line.id)]);
+    const del = { event_id: ids.newId('event'), event_type: 'network.account.deleted', version: 1, source: 'network', actor: { type: 'user', id: leaving.subject_id },
+        timestamp: new Date().toISOString(), visibility: 'internal', subject: { type: 'user', id: leaving.subject_id },
+        payload: { deletion_id: `del_${ids.ulid()}`, subject: leaving.subject_id, requested_at: new Date().toISOString(), deleted_at: new Date().toISOString() } };
+    assert.strictEqual(await accountData.apply(del, { send: async () => ({ ok: true, status: 200 }) }), 'erased');
+    assert.strictEqual((await h.db.all('SELECT id FROM chat_messages WHERE id = ?', [Number(line.id)])).length, 0, 'erased here');
+    // OpenRestream takes it only two hours later: the rows of the day are pruned, the deletion still owed is not.
+    const before = posts.length;
+    assert.strictEqual(await out.flush({ now: Date.now() + 2 * 3600_000 }), 1);
+    assert.deepStrictEqual(posts[before].body, { deleted: [`openvibe:${line.id}`] });
+    assert.strictEqual(await out.flush(), 0, 'told once');
 });
 
 t('OpenRestream refusing does not stop the chat; the server\'s switch off sends nothing', async () => {

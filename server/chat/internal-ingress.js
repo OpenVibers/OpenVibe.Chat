@@ -176,9 +176,9 @@ async function writeMessage(b, req) {
         if (await isClaimProof(sender.platform, sender.name, b.message, { via: 'chat', stream: b.stream_id, owns: b.owns_channel })) return { suppressed: true };
         // The same platform line from Live's relay and from OpenRestream (relay-twins.js): the second copy is left out.
         if ((b.message_type || 'chat') === 'chat') {
-            const first = twins.second({ kind: 'line', streamId: b.stream_id, platform: b.source_platform, username: b.username, text: b.message, from: req.principal.sub, id: b.key });
+            const first = await twins.second({ kind: 'line', streamId: b.stream_id, platform: b.source_platform, username: b.username, text: b.message, from: req.principal.sub, id: b.key });
             // Only OpenRestream's half is told which message it is: it keeps the platform's id for a later deletion.
-            if (first) return req.principal.sub === 'openre' ? { suppressed: true, twin_of: await twins.messageOf(first) } : { suppressed: true };
+            if (first) return req.principal.sub === 'openre' ? { suppressed: true, twin_of: twins.messageOf(first) } : { suppressed: true };
         }
     }
     if (b.stream_id && !await ctx.ensureStream(b.stream_id)) missing('Stream not found');
@@ -188,7 +188,7 @@ async function writeMessage(b, req) {
         is_filtered: b.frame?.filtered === true ? 1 : 0,
     });
     const id = Number(saved.lastInsertRowid);
-    if (b.source_platform) twins.saved(b.key, id);
+    if (b.source_platform) await twins.saved(req.principal.sub, b.key, id);
     const channelUserId = b.channel_user_id || (b.stream_id ? (await ctx.getStreamById(b.stream_id))?.user_id : null) || null;
     // first_chat (chat.send-result 1.2.0): the save records the welcome in the resolved
     // channel, so its answer already says whether this line used it up.
@@ -372,12 +372,12 @@ async function writeEvent(b, req) {
         const sender = relaySender(f.relay.sourcePlatform, f.relay.username);
         const text = [`!${f.command}`, ...(Array.isArray(f.args) ? f.args : [])].join(' ');
         if (await isClaimProof(sender.platform, sender.name, text)) return { suppressed: true };
-        return twins.second({ kind: 'line', streamId: f.streamId, platform: sender.platform, username: f.relay.username, text, from: req.principal.sub, id: b.key }) ? { suppressed: true } : {};
+        return await twins.second({ kind: 'line', streamId: f.streamId, platform: sender.platform, username: f.relay.username, text, from: req.principal.sub, id: b.key }) ? { suppressed: true } : {};
     }
     if (b.frame && b.frame.type === 'element-state') { await checkElementChannel(b); return {}; }
     // The welcome of a relayed name, once: the copy of its line that came second does not welcome it again (relay-twins.js).
     if (b.frame && b.frame.type === 'system' && b.target.kind === 'stream' && /^Welcome .+ from (?:Twitch|Kick|YT)! 👋$/u.test(b.frame.message)
-        && twins.welcomed(b.target.id, b.frame.message, req.principal.sub)) return { suppressed: true };
+        && await twins.welcomed(b.target.id, b.frame.message, req.principal.sub, b.key)) return { suppressed: true };
     if (!b.frame || b.frame.type !== 'stream-event') return {};
     const streamId = b.target.id;
     const stream = await ctx.ensureStream(streamId);
@@ -537,11 +537,11 @@ async function writeModeration(b, req) {
     else if (b.action === 'relay-log') {
         // The other way's log copy came first: this one is left out, and OpenRestream's half is told which row stands, so
         // the platform's deletion takes it out of the log (openre-lines.js).
-        const first = twins.second({ kind: 'log', streamId: b.stream_id, platform: b.platform, username: b.username, text: b.message, from: req.principal.sub, id: b.key });
-        if (first) result = { changes: 0, lastInsertRowid: req.principal.sub === 'openre' ? await twins.messageOf(first) : null };
+        const first = await twins.second({ kind: 'log', streamId: b.stream_id, platform: b.platform, username: b.username, text: b.message, from: req.principal.sub, id: b.key });
+        if (first) result = { changes: 0, lastInsertRowid: req.principal.sub === 'openre' ? twins.messageOf(first) : null };
         else {
             result = await isClaimProof(b.platform, b.username, b.message, { via: 'log', channel: b.channel, channelName: b.channel_name, stream: b.stream_id, owns: b.owns_channel }) ? { changes: 0 } : await db.logRelayMessage({ platform: b.platform, channel: b.channel, channelName: b.channel_name, username: b.username, message: b.message, avatarUrl: b.avatar_url, sentAt: b.sent_at, viaStreamId: b.stream_id, hidden: b.hidden === true });
-            twins.saved(b.key, result.changes ? result.lastInsertRowid : null);
+            await twins.saved(req.principal.sub, b.key, result.changes ? result.lastInsertRowid : null);
         }
     }
     else if (b.action === 'tts-voice-override') result = b.params ? await db.setTtsVoiceOverride(b.identity_key, require('./tts-engine').clampVoiceParams(b.params), b.set_by) : await db.deleteTtsVoiceOverride(b.identity_key);

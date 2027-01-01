@@ -12,8 +12,10 @@
  * never reach the save), a direct message, a line meant to vanish (auto delete) or stay covered (a spoiler), an anon's
  * when the streamer said no anons, nor one of somebody who chose "Keep mine on OpenVibe" (one_chat_keep_home).
  * A line deleted here afterwards (a moderator, its writer, a purge, a later hold) is taken back there where the platform
- * lets us: database.js _announceDeleted marks it in one_chat_out, and flush() tells OpenRestream every few seconds.
- * No words are kept or logged here.
+ * lets us: database.js _announceDeleted marks it in one_chat_out, and flush() tells OpenRestream every few seconds. So
+ * is a line its writer edits (message-edits.js takeBack: the platforms cannot change a line, so the old words go and the
+ * corrected line stays on OpenVibe), and every line of a person who deletes their account (account-data.js erase). A
+ * deletion not told yet is kept until it is told (flush never prunes it). No words are kept or logged here.
  */
 const config = require('../config');
 const db = require('../db/database');
@@ -72,7 +74,7 @@ async function openreStreamOf(streamId) {
 
 /**
  * A line said and shown in a stream's room (chat-server.js): handed to OpenRestream when it may go out. → why it stayed
- * ('off', 'stays', 'anon', 'kept', 'no_stream', 'deleted') or 'offered'. Never throws into the chat's own path.
+ * ('off', 'stays', 'anon', 'kept', 'no_stream', 'deleted', 'edited') or 'offered'. Never throws into the chat's own path.
  */
 async function offer({ id, streamId, roomOwner, text, user = null, name, autoDelete = false, replyToName = null }) {
     if (!available() || !id || !streamId || !roomOwner) return 'off';
@@ -84,10 +86,15 @@ async function offer({ id, streamId, roomOwner, text, user = null, name, autoDel
     const std = await openreStreamOf(streamId);
     if (!std) return 'no_stream';
     const now = Date.now();
-    // Noted first, so a deletion that comes while this is on its way is still taken back (flush).
-    await db.run('INSERT INTO one_chat_out (message_id, at) VALUES (?, ?) ON CONFLICT (message_id) DO NOTHING', [Number(id), now]);
-    const row = await db.get('SELECT is_deleted FROM chat_messages WHERE id = ?', [Number(id)]);
+    // Noted first, so a deletion, an edit or an erasure that comes while this is on its way is still taken back (flush).
+    // The line is read under a share lock: a delete, edit or erasure of it in flight (each locks the row, then marks
+    // one_chat_out) ends first and is seen here, or waits for this and then finds the row noted.
+    const row = await db.tx(async () => {
+        await db.run('INSERT INTO one_chat_out (message_id, at) VALUES (?, ?) ON CONFLICT (message_id) DO NOTHING', [Number(id), now]);
+        return db.get('SELECT is_deleted, edited_at FROM chat_messages WHERE id = ? FOR SHARE', [Number(id)]);
+    });
     if (!row || row.is_deleted) return 'deleted';
+    if (row.edited_at) return 'edited';
     await post({ lines: [{ id: `openvibe:${id}`, stream_id: std, born_on: 'openvibe', text: [...text].slice(0, 500).join(''), may_go_out: true, echo: false,
         // The name the room shows, and no account id: the other platforms only ever see the name.
         writer: { id: null, name: String(name || 'anon').slice(0, 100), bot: false },
@@ -95,11 +102,20 @@ async function offer({ id, streamId, roomOwner, text, user = null, name, autoDel
     return 'offered';
 }
 
+/**
+ * Inside the caller's write: these lines are taken back on the other platforms (an edit: the old words must not stay
+ * there). Only lines that went out have a row; the others change nothing.
+ */
+async function takeBack(ids, at = Date.now()) {
+    const list = [...new Set((ids || []).map(Number).filter((n) => Number.isInteger(n) && n > 0))];
+    if (list.length) await db.run('UPDATE one_chat_out SET deleted_at = ? WHERE message_id = ANY(?) AND deleted_at IS NULL', [at, list]);
+}
+
 /** The deletions OpenRestream was not told yet, 100 a request. → how many it took. */
-async function flush() {
+async function flush({ now = Date.now() } = {}) {
     if (!available()) return 0;
-    const now = Date.now();
-    if (now - prunedAt > 3600_000) { prunedAt = now; await db.run('DELETE FROM one_chat_out WHERE at < ?', [now - KEEP_MS]); }
+    // A day old and never deleted, or told: forgotten. A deletion not told yet stays until OpenRestream takes it.
+    if (now - prunedAt > 3600_000) { prunedAt = now; await db.run('DELETE FROM one_chat_out WHERE at < ? AND (deleted_at IS NULL OR told_at IS NOT NULL)', [now - KEEP_MS]); }
     const ids = (await db.all('SELECT message_id FROM one_chat_out WHERE deleted_at IS NOT NULL AND told_at IS NULL ORDER BY message_id LIMIT 100')).map((r) => Number(r.message_id));
     if (!ids.length) return 0;
     await post({ deleted: ids.map((i) => `openvibe:${i}`) });
@@ -114,4 +130,4 @@ function start({ intervalMs = FLUSH_MS, log = console } = {}) {
 }
 function stop() { if (timer) clearInterval(timer); timer = null; }
 
-module.exports = { available, offer, flush, settingsOf, saveSettings, keepsMine, setKeepMine, start, stop };
+module.exports = { available, offer, takeBack, flush, settingsOf, saveSettings, keepsMine, setKeepMine, start, stop };

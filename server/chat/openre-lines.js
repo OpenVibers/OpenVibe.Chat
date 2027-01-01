@@ -13,7 +13,8 @@
  *                        platform's id, so a redelivery changes nothing. While Live's relay still reads the same chat,
  *                        the copy that comes second is left out (relay-twins.js). Our own copies (echo) are left out.
  *   openre.chat.deleted  the platform took lines away (some, one writer's, all): they leave the room, Global and the
- *                        public log (openre_log_lines maps each platform line to its log row, a hidden name's too).
+ *                        public log (openre_log_lines maps each platform line to its log row, a hidden name's too),
+ *                        found by the OpenRestream stream they came on, also when the Live stream is over.
  *   openre.chat.status   connected, reconnecting or stopped: kept for the operator (/ready), never shown.
  * No line's words are written to the console or kept here.
  */
@@ -79,8 +80,8 @@ async function message(chatServer, p, now) {
     const log = await apply(chatServer, 'moderation', { key: keyOf(p, 'log'), action: 'relay-log', platform: p.platform, channel: p.room, channel_name: p.room,
         username: name, message: p.text, avatar_url: picture, sent_at: p.born_at, stream_id: stream.id, hidden, ...owns });
     // The log row that stands (ours, or Live's copy that came first), so the platform's deletion takes it out of the log.
-    if (log.id) await db.run(`INSERT INTO openre_log_lines (line_id, stream_id, platform, writer_id, writer_login, log_id, at) VALUES (?, ?, ?, ?, ?, ?, ?)
-        ON CONFLICT (line_id) DO NOTHING`, [`${p.platform}:${p.id}`.slice(0, 120), stream.id, p.platform, w.id || null, w.login ? String(w.login).toLowerCase() : null, log.id, now]);
+    if (log.id) await db.run(`INSERT INTO openre_log_lines (line_id, stream_id, openre_stream, platform, writer_id, writer_login, log_id, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT (line_id) DO NOTHING`, [`${p.platform}:${p.id}`.slice(0, 120), stream.id, p.stream_id, p.platform, w.id || null, w.login ? String(w.login).toLowerCase() : null, log.id, now]);
     if (hidden) return 'hidden';
     const relay = { username: prefixed, role: 'external', profile_color: place.color, avatar_url: picture, sourcePlatform: p.platform };
     const parts = p.text.trim().split(/\s+/);
@@ -96,8 +97,8 @@ async function message(chatServer, p, now) {
         tts: { identity_key: `${p.platform}:${prefixed}` } });
     // Live's copy came first: this one is left out, and the platform's id is kept for the line that stands, so a deletion finds it.
     const message = saved.id || saved.twin_of;
-    if (message) await db.run(`INSERT INTO openre_lines (line_id, stream_id, platform, writer_id, writer_login, message_id, at) VALUES (?, ?, ?, ?, ?, ?, ?)
-        ON CONFLICT (line_id) DO NOTHING`, [`${p.platform}:${p.id}`.slice(0, 120), stream.id, p.platform, w.id || null, w.login ? String(w.login).toLowerCase() : null, message, now]);
+    if (message) await db.run(`INSERT INTO openre_lines (line_id, stream_id, openre_stream, platform, writer_id, writer_login, message_id, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT (line_id) DO NOTHING`, [`${p.platform}:${p.id}`.slice(0, 120), stream.id, p.stream_id, p.platform, w.id || null, w.login ? String(w.login).toLowerCase() : null, message, now]);
     if (saved.suppressed || saved.refused || !saved.id) return 'left_out';
     if (now - prunedAt > 3600_000) {
         prunedAt = now;
@@ -112,25 +113,27 @@ async function message(chatServer, p, now) {
     return 'shown';
 }
 
+/**
+ * The platform's deletion, found by the OpenRestream stream each line came on (openre_stream): also after the Live stream
+ * ended or left the slot, when a moderator still clears a name's lines (the mapping is kept a day either way).
+ */
 async function deleted(chatServer, event, p) {
-    if (!PLATFORMS[p.platform]) return 'ignored:payload';
-    const stream = await streamOf(p);
-    if (!stream) return 'ignored:no_stream';
+    if (!PLATFORMS[p.platform] || !STREAM_RE.test(String(p.stream_id || ''))) return 'ignored:payload';
     const ids = (Array.isArray(p.ids) ? p.ids : []).filter((x) => str(x, 100)).slice(0, 100).map((x) => `${p.platform}:${x}`);
     const w = p.writer && typeof p.writer === 'object' ? p.writer : null;
     // Some lines, one writer's or all: the same choice over the room's lines and over the log's rows.
-    const which = (base) => (p.all === true ? db.all(base, [stream.id, p.platform])
-        : ids.length ? db.all(`${base} AND l.line_id = ANY(?)`, [stream.id, p.platform, ids])
-            : w && (w.id || w.login) ? db.all(`${base} AND (l.writer_id = ? OR l.writer_login = ?)`, [stream.id, p.platform, w.id || '', String(w.login || '').toLowerCase()])
+    const which = (base) => (p.all === true ? db.all(base, [p.stream_id, p.platform])
+        : ids.length ? db.all(`${base} AND l.line_id = ANY(?)`, [p.stream_id, p.platform, ids])
+            : w && (w.id || w.login) ? db.all(`${base} AND (l.writer_id = ? OR l.writer_login = ?)`, [p.stream_id, p.platform, w.id || '', String(w.login || '').toLowerCase()])
                 : []);
-    const rows = await which('SELECT l.message_id FROM openre_lines l JOIN chat_messages m ON m.id = l.message_id WHERE m.is_deleted = 0 AND l.stream_id = ? AND l.platform = ?');
+    const rows = await which('SELECT l.message_id FROM openre_lines l JOIN chat_messages m ON m.id = l.message_id WHERE m.is_deleted = 0 AND l.openre_stream = ? AND l.platform = ?');
     for (const r of rows) {
         await apply(chatServer, 'moderation', { key: `openre:deleted:${event.event_id}:${r.message_id}`, action: 'delete-message', id: Number(r.message_id), deleted_by: PRINCIPAL });
     }
     // The public log keeps every line a platform shows; one the platform took away leaves it too (as an approved
     // removal does, archive/removal.js: archive_removed_at, and the AI summaries that quote it forget its words).
     const logs = (await which(`SELECT l.log_id FROM openre_log_lines l JOIN relay_log r ON r.id = l.log_id
-        WHERE r.archive_removed_at IS NULL AND l.stream_id = ? AND l.platform = ?`)).map((r) => Number(r.log_id));
+        WHERE r.archive_removed_at IS NULL AND l.openre_stream = ? AND l.platform = ?`)).map((r) => Number(r.log_id));
     if (logs.length) {
         await db.transaction(async () => {
             await db.run('UPDATE relay_log SET archive_removed_at = ov_now() WHERE id = ANY(?) AND archive_removed_at IS NULL', [logs]);
