@@ -28,7 +28,7 @@ assert.match(legacy, /Maticus/);
 assert.doesNotMatch(legacy, /href=|data-handle=|data-subject=/, 'unlinked history is readable, never links to the current holder');
 assert.ok(!/data-av=/.test(globalMessage({ ...base, avatar_url: 'javascript:alert(1)' })), 'a picture that is not ours is left out');
 assert.ok(!/data-av=/.test(globalMessage({ ...base, avatar_url: '//evil.example/x.png' })), 'a protocol-relative picture is left out');
-assert.ok(!/data-handle=/.test(globalMessage({ ...base, user_id: null, subject: null, username: '[RS] someone', display_name: '[RS] someone' })), 'a relayed name has no account and no card');
+assert.ok(!/data-handle=/.test(globalMessage({ ...base, user_id: null, subject: null, username: '[Kick] someone', display_name: '[Kick] someone' })), 'a relayed name has no account and no card');
 
 const js = fs.readFileSync(path.join(__dirname, '..', 'public', 'web', 'chat.js'), 'utf8');
 const card = js.slice(js.indexOf("if (feed && ['global', 'room', 'dm'].includes(cfg.view)) (function () {"), js.indexOf('  hydrateFeed();'));

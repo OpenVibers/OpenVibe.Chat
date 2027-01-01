@@ -153,18 +153,18 @@ t('all v1 responses validate: relay opt-in on list/search only, permalink contex
     // A second anonymous fixture client behind our loopback test proxy. Keep the tier test's
     // original client budget separate from these additional relay cases.
     const relayReq = (path) => req(path, { 'x-forwarded-for': '192.0.2.22' });
-    const relay = 'scope=relay&platform=robotstreamer&relayChannel=desk-fixture';
+    const relay = 'scope=relay&platform=kick&relayChannel=desk-fixture';
     const cases = [
         [`${archived}/messages`, 'messages', 200, (b) => assert.deepStrictEqual(b.messages.map(m => m.ref),
             ['c9001', 'c9005', 'c9006', 'c9010', 'r9301', 'r9303', 'r9310'])],
-        [`${archived}/messages?platform=rs`, 'messages', 200, (b) => assert.deepStrictEqual(b.messages.map(m => m.ref), ['c9006'])],
+        [`${archived}/messages?platform=kick`, 'messages', 200, (b) => assert.deepStrictEqual(b.messages.map(m => m.ref), ['c9006'])],
         [`${archived}/messages?scope=relay&limit=20`, 'messages', 200, (b) => {
             assert.equal(b.messages.length, 4);
             assert.ok(b.messages.every(m => m.scope === 'relay' && m.source === 'log'));
         }],
         [`${archived}/messages?${relay}`, 'messages', 200, (b) => assert.deepStrictEqual(b.messages.map(m => m.ref), [externalRef, neighbourRef])],
         [`${archived}/search?q=relaycheck`, 'messages', 200, (b) => assert.deepStrictEqual(b.messages.map(m => m.ref), ['c9006'])],
-        [`${archived}/search?q=relaycheck&person=PublicRelay&platform=rs`, 'messages', 200, (b) => assert.deepStrictEqual(b.messages.map(m => m.ref), ['c9006'])],
+        [`${archived}/search?q=relaycheck&person=PublicRelay&platform=kick`, 'messages', 200, (b) => assert.deepStrictEqual(b.messages.map(m => m.ref), ['c9006'])],
         [`${archived}/search?q=relaycheck&scope=relay`, 'messages', 200, (b) => assert.deepStrictEqual(b.messages.map(m => m.ref), [externalRef])],
         [`${archived}/search?q=relaycheck&scope=global`, 'messages', 200, (b) => assert.deepStrictEqual(b.messages.map(m => m.ref), ['c9006'])],
         [`${archived}/search?q=relaycheck&${relay}`, 'messages', 200, (b) => assert.deepStrictEqual(b.messages.map(m => m.ref), [externalRef])],
@@ -172,7 +172,7 @@ t('all v1 responses validate: relay opt-in on list/search only, permalink contex
         [`${archived}/messages/c9006`, 'message', 200, (b) => assert.equal(b.message.relayChannel, null)],
         [`${archived}/messages/${externalRef}`, 'message', 200, (b) => {
             assert.deepStrictEqual([b.message.ref, b.message.source, b.message.scope], [externalRef, 'log', 'relay']);
-            assert.deepStrictEqual(b.message.relayChannel, { platform: 'rs', id: 'desk-fixture', name: 'Fixture Desk' });
+            assert.deepStrictEqual(b.message.relayChannel, { platform: 'kick', id: 'desk-fixture', name: 'Fixture Desk' });
             assert.deepStrictEqual(b.before, []);
             assert.deepStrictEqual(b.after.map(m => m.ref), [neighbourRef], 'other platforms and channels are not context');
         }],
@@ -181,11 +181,11 @@ t('all v1 responses validate: relay opt-in on list/search only, permalink contex
             assert.equal(b.person.kind, 'unknown');
             assert.deepStrictEqual(b.person.counts, { chat: 0, rooms: 0, total: 0 });
         }],
-        ...['', '?platform=rs'].map(query => [`${archived}/people/PublicRelay${query}`, 'person', 200, (b) => {
+        ...['', '?platform=kick'].map(query => [`${archived}/people/PublicRelay${query}`, 'person', 200, (b) => {
             assert.deepStrictEqual(b.person.counts, { chat: 1, rooms: 0, relay: 1, total: 2 });
             assert.deepStrictEqual(b.messages.map(m => m.ref), [externalRef, 'c9006']);
         }]),
-        [`${archived}/people/LogOnly?platform=rs`, 'person', 200, (b) => {
+        [`${archived}/people/LogOnly?platform=kick`, 'person', 200, (b) => {
             assert.equal(b.person.kind, 'relay');
             assert.deepStrictEqual(b.person.counts, { chat: 0, rooms: 0, relay: 1, total: 1 });
             assert.deepStrictEqual(b.messages.map(m => m.ref), [neighbourRef]);
@@ -213,7 +213,7 @@ t('all v1 responses validate: relay opt-in on list/search only, permalink contex
     assert.equal(htmlSearch.status, 200);
     assert.match(htmlSearch.text, /<mark>relaycheck<\/mark> global line/);
     assert.match(htmlSearch.text, /<mark>relaycheck<\/mark> external line/);
-    for (const suffix of ['', '?platform=rs']) {
+    for (const suffix of ['', '?platform=kick']) {
         const htmlPerson = await relayReq('/logs/u/PublicRelay' + suffix);
         assert.equal(htmlPerson.status, 200);
         assert.match(htmlPerson.text, /relaycheck global line/);
@@ -264,8 +264,8 @@ t('status: counts-free range of the public archive; unknown params refuse', asyn
     // range: /status answers the default listing scope, and the relay log
     // joins a listing only on explicit scope=relay.
     const db = require('../server/db/database');
-    await db.logRelayMessage({ platform: 'rs', channel: 'desk-fixture', username: 'StatusBound', message: 'status bound relay older', sentAt: `${DAY}T08:00:00.000Z` });
-    await db.logRelayMessage({ platform: 'rs', channel: 'desk-fixture', username: 'StatusBound', message: 'status bound relay newer', sentAt: `${DAY}T23:59:00.000Z` });
+    await db.logRelayMessage({ platform: 'kick', channel: 'desk-fixture', username: 'StatusBound', message: 'status bound relay older', sentAt: `${DAY}T08:00:00.000Z` });
+    await db.logRelayMessage({ platform: 'kick', channel: 'desk-fixture', username: 'StatusBound', message: 'status bound relay newer', sentAt: `${DAY}T23:59:00.000Z` });
     const r = await req('/api/v1/archive/status');
     assert.strictEqual(r.status, 200, r.text);
     assert.strictEqual(r.body.ok, true);

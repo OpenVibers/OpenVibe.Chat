@@ -247,7 +247,7 @@ t('a line on the log first (a hidden sender too), then its bridge copy: one noti
     await bridge('hn:k:copy', { username: '[Kick] QuietOne', message: line, source_platform: 'kick' });
     await settle(host);
     assert.deepStrictEqual(notices(host).map((x) => [x.id, x.more]), [[n.id, 0]], 'the bridge\'s copy is the same message');
-    for (const [pf, name, label] of [['robotstreamer', 'RoboFan', 'RobotStreamer'], ['yt', 'TubeFan', 'YouTube']]) {
+    for (const [pf, name, label] of [['twitch', 'RoboFan', 'Twitch'], ['yt', 'TubeFan', 'YouTube']]) {
         await bridge(`hn:${pf}`, { username: name, message: 'he hits me when the stream ends', source_platform: pf });
         await settle(host);
         assert.ok(notices(host).some((x) => x.who.name === name && x.who.platform_name === label), label);

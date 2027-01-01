@@ -101,7 +101,7 @@ html.oc-admin-rows-off .oc-global-room:not(:has(.oc-msg:not(.oc-held))) { displa
    and it reads on any theme's background (their raw colour was below 4.5:1 on the dark panel). */
 .oc-name { color: color-mix(in oklab, var(--nc, var(--oc-text)) 50%, var(--oc-text)); }
 .oc-anon { color: var(--oc-muted); font-weight: 600; }
-/* A relayed name ([RS] someone) opens the relay card; it is a button, so it must not wear button chrome. */
+/* A relayed name ([Kick] someone) opens the relay card; it is a button, so it must not wear button chrome. */
 .oc-relay-name { display: inline; padding: 0; border: 0; border-radius: 4px; background: none; color: var(--oc-muted); font: inherit; font-weight: 600; text-align: left; cursor: pointer; }
 .oc-relay-name:hover { color: var(--oc-text); text-decoration: underline; }
 .oc-relay-name:focus-visible { outline: 2px solid var(--oc-accent); outline-offset: 2px; }
@@ -1571,7 +1571,7 @@ html[data-ov-motion=off] .oc-feed.is-grouped > .oc-ev-row--live > .oc-ev-mark::a
 .oc-feed.is-grouped > .oc-where-div::after { content: ""; flex: 1 1 24px; height: 1px; background: var(--oc-line); }
 .oc-feed.is-grouped > .oc-where-div > .oc-where { margin: 0; max-width: calc(100% - 34px); font-size: .75rem; }
 .oc-where--global { display: inline-flex; align-items: center; padding: 2px 10px; border-radius: 999px; font-size: .75rem; font-weight: 700; color: var(--oc-muted); background: color-mix(in srgb, var(--oc-text) 6%, transparent); }
-/* The platform badge at the end of the name line (the owner, 12-18: "move badges like RS and kick to the right"). */
+/* The platform badge at the end of the name line (the owner, 12-18: badges move to the right). */
 :is(.oc-feed.is-grouped, .oc-feed.is-grouped :where(.oc-global-room-lines)) > .oc-msg.is-first > .oc-plat.is-end { order: 3; margin-left: auto; align-self: center; }
 :is(.oc-feed.is-grouped, .oc-feed.is-grouped :where(.oc-global-room-lines)) > .oc-msg.is-cont > .oc-plat { display: none; }
 :is(.oc-feed.is-grouped, .oc-feed.is-grouped :where(.oc-global-room-lines)) > .oc-msg.is-cont > .oc-time { display: block; margin: 0; }

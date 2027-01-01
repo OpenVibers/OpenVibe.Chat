@@ -44,6 +44,7 @@ const TABLES = [
     'dm_link_preview_settings',              // 0070: a person's link previews in DMs (on unless they say otherwise)
     'dm_cover_settings',                     // 0176: hide what messages say (while live, always, never)
     'chat_server_timeouts', 'chat_command_polls', 'chat_command_poll_votes', 'chat_command_reminders', 'chat_registered_commands',
+    'archive_gone_refs',                     // 0179: the addresses of lines that left the log with a removed platform
     'archive_opt_outs',                      // 0096: public-archive per-person opt-outs (R1218-1642-1)
     'archive_removal_requests',              // 0102: public-archive message removal requests
     'channel_send_receipts',                 // 0133: private send acknowledgement keys

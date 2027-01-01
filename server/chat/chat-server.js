@@ -2338,7 +2338,7 @@ class ChatServer {
 
             // Rate limits — reuse the soundboard limiter (per-user + per-stream window)
             const now = Date.now();
-            const rateKey = `${client.streamId}:${relay ? `rs${relay.username}` : (client.user ? `u${client.user.id}` : `a${client.anonId}`)}`;
+            const rateKey = `${client.streamId}:${relay ? `x${relay.username}` : (client.user ? `u${client.user.id}` : `a${client.anonId}`)}`;
             const lastUsedAt = this.soundboardRateLimits.get(rateKey) || 0;
             if ((now - lastUsedAt) < SOUNDBOARD_RATE_LIMIT_MS) {
                 const remaining = Math.ceil((SOUNDBOARD_RATE_LIMIT_MS - (now - lastUsedAt)) / 1000);
@@ -2893,9 +2893,8 @@ class ChatServer {
     // offline channel chat (streamId null).
     /**
      * A line's audio goes where the line went (broadcastToChannelRoom: the stream's room and the streamer's whole
-     * channel room). 12-01, the owner: "i cant hear anon tts from robotstreamer being read out": with two streams live
-     * (the robot, and one carrying the RobotStreamer chat bridge), the bridge's lines showed in the robot stream's chat
-     * through the channel room, but their audio went only to the other stream's room.
+     * channel room). 12-01: with two streams of one channel live, one carrying a chat bridge, the bridge's lines showed
+     * in the other stream's chat through the channel room, but their audio went only to the bridge stream's room.
      */
     async _broadcastTtsPayload(streamId, channelUserId, payload) {
         let owner = channelUserId || null;

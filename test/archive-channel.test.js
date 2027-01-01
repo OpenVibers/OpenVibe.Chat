@@ -86,9 +86,9 @@ t('a relayed name whose log is switched off stays out of confirmed channel chat'
     const db = require('../server/db/database');
     const cm = (row) => db.run(`INSERT INTO chat_messages (id, stream_id, user_id, anon_id, username, message, message_type, is_global, is_deleted, is_filtered, source_platform, subject_id, auto_delete_at, timestamp, channel_user_id)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, row);
-    await cm([9820, 9701, null, null, 'LoudFan', 'relayed off channel token', 'chat', 0, 0, 0, 'rs', null, null, T(20), 9701]);
-    await cm([9821, 9701, null, null, 'QuietFan', 'relayed kept channel token', 'chat', 0, 0, 0, 'rs', null, null, T(21), 9701]);
-    await db.run("INSERT INTO archive_name_offs (claim_id, platform, name_key, off_at, on_at) VALUES (1, 'rs', 'loudfan', ?, NULL)", [T(10)]);
+    await cm([9820, 9701, null, null, 'LoudFan', 'relayed off channel token', 'chat', 0, 0, 0, 'kick', null, null, T(20), 9701]);
+    await cm([9821, 9701, null, null, 'QuietFan', 'relayed kept channel token', 'chat', 0, 0, 0, 'kick', null, null, T(21), 9701]);
+    await db.run("INSERT INTO archive_name_offs (claim_id, platform, name_key, off_at, on_at) VALUES (1, 'kick', 'loudfan', ?, NULL)", [T(10)]);
     const windowQ = `after=${DAY}&before=${DAY}`;
     const list = await (await fetch(`${h.base}/api/v1/archive/messages?scope=channel&channel=chowner&${windowQ}`)).json();
     const texts = list.messages.map((m) => m.text);

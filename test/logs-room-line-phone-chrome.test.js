@@ -1,8 +1,8 @@
 'use strict';
 /**
  * The line that names a room above its messages on /logs, in a real Chrome at 390 and 320 px (12-31, seen on the live page:
- * a long room name squeezed the badge to "R" over "S" and broke the site's name to "RobotStreame" and "r"):
- *   one line; the badge and "on RobotStreamer" whole; the name shortened with its link still 44 px tall to a finger;
+ * a long room name squeezed the badge onto two lines and broke the site's name in two):
+ *   one line; the badge and "on Twitch" whole; the name shortened with its link still 44 px tall to a finger;
  *   a short name and a room without a platform as before.
  *   node test/logs-room-line-phone-chrome.test.js
  */
@@ -14,7 +14,7 @@ if (process.env.OV_SKIP_BROWSER === '1' || !h.findChrome()) { console.log('logs-
 
 const line = (p) => `<li class="ov-logs-in">${look.placeHtml(p)}</li>`;
 const page = `<!doctype html><meta name="viewport" content="width=device-width"><style>body{margin:0;padding:0 16px;font:16px/1.5 sans-serif;--dim:#888}${look.CSS || ''}${look.START_CSS}</style>
-<div class="ov-logs ov-logs-start"><ul class="ov-logs-list">${line({ platform: 'rs', href: '/logs/a', name: 'Merry Christmas and a Happy New Year to every robot and every person here', key: 'a' })}
+<div class="ov-logs ov-logs-start"><ul class="ov-logs-list">${line({ platform: 'twitch', href: '/logs/a', name: 'Merry Christmas and a Happy New Year to every robot and every person here', key: 'a' })}
 ${line({ platform: 'kick', href: '/logs/b', name: 'Short', key: 'b' })}${line({ platform: null, href: null, name: 'A public room', key: 'c' })}</ul></div>`;
 
 (async () => {

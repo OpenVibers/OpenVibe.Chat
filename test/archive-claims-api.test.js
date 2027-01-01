@@ -146,12 +146,12 @@ async function request(base, method, body, headers = {}, pathname = PATH) {
         if (hasRealValkey) assert.equal(await clients[0].client.get(testPrefix + 'lim:chat.archive.claim.issue:user:' + person.subject_id), null);
 
         // Legitimate cookie and bearer sessions share one canonical subject; list only its public shape.
-        const made = await request(workerA, 'POST', { platform: 'RobotStreamer', name: 'A'.repeat(80) }, cookie(session));
+        const made = await request(workerA, 'POST', { platform: 'Twitch', name: 'A'.repeat(80) }, cookie(session));
         assert.equal(made.status, 201); assert.equal(made.body.name, 'a'.repeat(80));
         assert.equal(made.body.code, fixtureCode); assert.equal(made.body.expiresAt, expiry);
-        assert.deepEqual(calls[0], { subjectId: person.subject_id, platform: 'rs', name: 'a'.repeat(80) });
+        assert.deepEqual(calls[0], { subjectId: person.subject_id, platform: 'twitch', name: 'a'.repeat(80) });
         const mine = await request(workerB, 'GET', undefined, bearer(session));
-        assert.deepEqual(mine.body.claims, [{ platform: 'rs', name: 'a'.repeat(80), verified: false, created_at: at, expires_at: expiry }]);
+        assert.deepEqual(mine.body.claims, [{ platform: 'twitch', name: 'a'.repeat(80), verified: false, created_at: at, expires_at: expiry }]);
         assert.deepEqual((await request(workerB, 'GET', undefined, cookie(other))).body.claims, []);
         const again = await request(workerB, 'POST', { platform: 'twitch', name: 'verified-fixture' }, cookie(session));
         assert.deepEqual(again.body, { ok: true, alreadyVerified: true, platform: 'twitch', name: 'verified-fixture' });

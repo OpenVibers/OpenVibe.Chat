@@ -25,13 +25,13 @@ const go = async (method, p, { form = null, jar = null } = {}) => {
         headers: { accept: 'text/html', ...(method === 'POST' ? { origin: SITE, 'content-type': 'application/x-www-form-urlencoded' } : {}), ...(jar ? { cookie: jar } : {}) } });
     return { status: r.status, loc: r.headers.get('location') || '', text: await r.text() };
 };
-const sw = (log) => go('POST', '/logs/mine/room/rs/9747/log', { jar: owner, form: { log } });
+const sw = (log) => go('POST', '/logs/mine/room/twitch/9747/log', { jar: owner, form: { log } });
 async function said(who, text, ago) {
     const at = sqliteNow(-ago * 60e3);
     await db.run(`INSERT INTO relay_log (platform, external_channel, external_channel_name, username, username_key, message, sent_at, logged_at, via_stream_id)
-        VALUES ('rs', '9747', 'Room 9747', ?, ?, ?, ?, ?, ?)`, [who, who.toLowerCase(), text, at, at, A.stream]);
+        VALUES ('twitch', '9747', 'Room 9747', ?, ?, ?, ?, ?, ?)`, [who, who.toLowerCase(), text, at, at, A.stream]);
     await db.run(`INSERT INTO chat_messages (stream_id, user_id, username, message, message_type, is_global, channel_user_id, timestamp, source_platform)
-        VALUES (?, NULL, ?, ?, 'chat', 0, ?, ?, 'rs')`, [A.stream, `[RS] ${who}`, text, A.id, at]);
+        VALUES (?, NULL, ?, ?, 'chat', 0, ?, ?, 'twitch')`, [A.stream, `[Twitch] ${who}`, text, A.id, at]);
 }
 const chat = (text, ago) => db.run(`INSERT INTO chat_messages (stream_id, user_id, username, message, message_type, is_global, channel_user_id, timestamp, subject_id)
     VALUES (?, ?, 'batchalice', ?, 'chat', 0, ?, ?, ?)`, [A.stream, alice.id, text, A.id, sqliteNow(-ago * 60e3), alice.subject_id]);
@@ -45,9 +45,9 @@ t('boot: room 9747 (proven) is relayed into Live channel A; its moments quote tw
     aiClient = require('../server/ai/client');
     forgetRoom = require('../server/ai/forget-room');
     const mine = require('../server/archive/mine'), key = mine.newKey();
-    const { code } = await require('../server/archive/room-claims').createRoomClaims(h.db).issue({ subjectId: mine.ownerOfKey(key), platform: 'rs', name: 'BatchOwner' });
+    const { code } = await require('../server/archive/room-claims').createRoomClaims(h.db).issue({ subjectId: mine.ownerOfKey(key), platform: 'twitch', name: 'BatchOwner' });
     const r = await h.http('POST', '/internal/chat/moderation', { token: h.serviceToken(['chat.moderation.write']),
-        body: { key: `log:${++n}`, action: 'relay-log', platform: 'rs', channel: '9747', channel_name: 'Room 9747', username: 'BatchOwner', message: code, owns_channel: true } });
+        body: { key: `log:${++n}`, action: 'relay-log', platform: 'twitch', channel: '9747', channel_name: 'Room 9747', username: 'BatchOwner', message: code, owns_channel: true } });
     assert.strictEqual(r.status, 200, r.text);
     owner = `ov_logs_key=${key}`;
     await db.run('UPDATE relay_log SET sent_at = ?, logged_at = ?', [sqliteNow(-30 * 60e3), sqliteNow(-30 * 60e3)]);
@@ -96,7 +96,7 @@ t('a run begun between two batches, saved after the second: no moment of the roo
 
 const cursors = async (B) => JSON.stringify(await db.all("SELECT scope, subject_id, \"window\", last_message_id FROM chat_ai_summaries WHERE (scope = 'global' AND subject_id = 0) OR (scope = 'channel' AND subject_id = ?) ORDER BY scope, \"window\"", [B.id]));
 const relayLog = (username, message, stream, sentAt = null) => h.http('POST', '/internal/chat/moderation', { token: h.serviceToken(['chat.moderation.write']),
-    body: { key: `log:${++n}`, action: 'relay-log', platform: 'rs', channel: '9747', channel_name: 'Room 9747', username, message, stream_id: stream, ...(sentAt ? { sent_at: sentAt } : {}) } });
+    body: { key: `log:${++n}`, action: 'relay-log', platform: 'twitch', channel: '9747', channel_name: 'Room 9747', username, message, stream_id: stream, ...(sentAt ? { sent_at: sentAt } : {}) } });
 const sqlOf = (ms) => new Date(ms).toISOString().replace('T', ' ').slice(0, 19);
 let B, copy, quotedIn;
 
@@ -106,8 +106,8 @@ t('a log line that lands after the worker is done (a retry) takes its words out,
     B = { id: h.addUser('retrystreamer', { role: 'streamer' }).id };
     B.stream = h.addStream(B.id, h.addChannel(B.id));
     await h.ctx.sync();
-    copy = (who, text, at, pf = 'rs') => db.run(`INSERT INTO chat_messages (stream_id, user_id, username, message, message_type, is_global, channel_user_id, timestamp, source_platform)
-        VALUES (?, NULL, ?, ?, 'chat', 0, ?, ?, ?)`, [B.stream, `[${pf === 'rs' ? 'RS' : 'Kick'}] ${who}`, text, B.id, at, pf]);
+    copy = (who, text, at, pf = 'twitch') => db.run(`INSERT INTO chat_messages (stream_id, user_id, username, message, message_type, is_global, channel_user_id, timestamp, source_platform)
+        VALUES (?, NULL, ?, ?, 'chat', 0, ?, ?, ?)`, [B.stream, `[${pf === 'twitch' ? 'Twitch' : 'Kick'}] ${who}`, text, B.id, at, pf]);
     quotedIn = async (re) => re.test(JSON.stringify([
         await db.get("SELECT overview, memory_json, timeline_json FROM chat_ai_summaries WHERE scope = 'channel' AND subject_id = ?", [B.id]),
         await db.all("SELECT label, detail FROM chat_timeline_events WHERE scope = 'channel' AND subject_id = ?", [B.id])]).toLowerCase());
@@ -172,15 +172,15 @@ t('a line said after the press whose chat copy the AI read before its log line c
 // worker's check of what was read (SUMMARISED_COPY) took in only the Global and channel cursors, so a late line only the
 // notes had read moved the worker on and its words stayed in the notes, which the notes routes serve.
 const notesOf = async (name) => {
-    const ru = await db.get("SELECT id FROM relay_users WHERE platform = 'rs' AND username = ?", [name]);
+    const ru = await db.get("SELECT id FROM relay_users WHERE platform = 'twitch' AND username = ?", [name]);
     const s = ru && await db.get("SELECT overview, memory_json, timeline_json FROM chat_ai_summaries WHERE scope = 'relay' AND subject_id = ?", [ru.id]);
     return JSON.stringify(s || null).toLowerCase();
 };
-const relayUser = (name) => db.get("SELECT id, platform, username, display_name, message_count FROM relay_users WHERE platform = 'rs' AND username = ?", [name]);
+const relayUser = (name) => db.get("SELECT id, platform, username, display_name, message_count FROM relay_users WHERE platform = 'twitch' AND username = ?", [name]);
 
 t('a line said after the press that only the name\'s notes read, before its log line came, leaves the notes', async () => {
-    await db.recordRelayUser('rs', 'Murmur');
-    await db.run("UPDATE relay_users SET message_count = 10 WHERE platform = 'rs' AND username = 'murmur'");
+    await db.recordRelayUser('twitch', 'Murmur');
+    await db.run("UPDATE relay_users SET message_count = 10 WHERE platform = 'twitch' AND username = 'murmur'");
     await copy('Murmur', 'my bike lock code is 6604 by the shed', sqliteNow(-2e3));
     assert.ok(await chatAi._refreshRelayUser(await relayUser('murmur')), 'the notes were made');
     assert.ok(/6604|bike lock/.test(await notesOf('murmur')), 'the notes quote the copy');
@@ -200,8 +200,8 @@ t('a line said after the press that only the name\'s notes read, before its log 
 });
 
 t('notes that read a copy whose log line of the channel out comes while the AI answers are not saved', async () => {
-    await db.recordRelayUser('rs', 'Hush');
-    await db.run("UPDATE relay_users SET message_count = 10 WHERE platform = 'rs' AND username = 'hush'");
+    await db.recordRelayUser('twitch', 'Hush');
+    await db.run("UPDATE relay_users SET message_count = 10 WHERE platform = 'twitch' AND username = 'hush'");
     await copy('Hush', 'the storage unit code is 7730 on floor two', sqliteNow(-2e3));
     const structured = aiClient.structured;
     let asked = false;
@@ -228,11 +228,11 @@ t('notes that read a copy whose log line of the channel out comes while the AI a
 t('two late lines read before their log lines, gone through a batch apart: the second leaves the timelines too', async () => {
     const lines = [['Dusk', 'the van key is under mat 4127 by the porch'], ['Dawn', 'my wifi password is 5580 orchard lane']];
     const globalCopy = (who, text, at) => db.run(`INSERT INTO chat_messages (stream_id, user_id, username, message, message_type, is_global, channel_user_id, timestamp, source_platform)
-        VALUES (?, NULL, ?, ?, 'chat', 1, NULL, ?, 'rs')`, [B.stream, `[RS] ${who}`, text, at]);
+        VALUES (?, NULL, ?, ?, 'chat', 1, NULL, ?, 'twitch')`, [B.stream, `[Twitch] ${who}`, text, at]);
     const at = [sqliteNow(-4e3), sqliteNow(-3e3)];
     for (let i = 0; i < 2; i++) { await copy(lines[i][0], lines[i][1], at[i]); await globalCopy(lines[i][0], lines[i][1], at[i]); }
     assert.ok(await chatAi._refreshChannel({ channel_id: B.id }), 'channel B summarised');
-    const gIds = (await db.all("SELECT id FROM chat_messages WHERE is_global = 1 AND username IN ('[RS] Dusk', '[RS] Dawn') ORDER BY id")).map((r) => Number(r.id));
+    const gIds = (await db.all("SELECT id FROM chat_messages WHERE is_global = 1 AND username IN ('[Twitch] Dusk', '[Twitch] Dawn') ORDER BY id")).map((r) => Number(r.id));
     // Channel B's moments and Global's (chat-ai.js _saveSummary adds them), the Global ones naming their source line.
     await db.addChatTimelineEvents('channel', B.id, lines.map(([who, text], i) => ({ ts: at[i], label: `${who}: ${text}`, detail: 'shared a secret' })));
     await db.addChatTimelineEvents('global', 0, lines.map(([who], i) => ({ ts: at[i], label: `${who} shared something`, detail: 'a moment', message_id: gIds[i] })));

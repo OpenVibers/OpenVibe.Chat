@@ -27,7 +27,7 @@
  * away, nobody is looked up, no account changes. Nothing of it is logged, counted, put in an AI note or on a public page.
  * The owner can switch it off in the room's moderation settings (help_notice_enabled, on from the start).
  *
- * Lines that come over a relay or a bridge (RobotStreamer, Twitch, Kick, YouTube: server/chat/internal-ingress.js) have no
+ * Lines that come over a relay or a bridge (Twitch, Kick, YouTube: server/chat/internal-ingress.js) have no
  * socket: relayed() takes the room (the stream's owner) and the person (the platform and the name) from the line, and the
  * notice names the platform, so the streamer knows where to answer. One message reaches Chat twice (the bridge's chat copy
  * and the log's line, or two listeners): the same text from the same person in a minute is one line. A bot's or an
@@ -48,7 +48,7 @@ const KEEP_MS = 7 * 24 * 3600 * 1000;     // a notice goes by itself after a wee
 const ID_RE = /^hn_[0-9]{1,15}_[0-9a-z]{1,12}_[0-9a-z]{1,8}$/;
 const MAX_PEOPLE = 5000;
 const TWICE_MS = 60 * 1000;               // a relayed message seen again (bridge and log, two listeners, a retry)
-const PLATFORMS = Object.freeze({ rs: 'RobotStreamer', twitch: 'Twitch', kick: 'Kick', youtube: 'YouTube' });
+const PLATFORMS = Object.freeze({ twitch: 'Twitch', kick: 'Kick', youtube: 'YouTube' });
 const SCOPE = 'moderation_read';          // the integration token scope that gets the event
 const HELP = Object.freeze({
     text: 'Help lines to pass on: findahelpline.com · US 988 · Australia 000 or 13 11 14 · 112',

@@ -154,10 +154,10 @@ function hatOnly(m) {
 // stream chat carries a chip: a screen glyph and their channel, linking to it. A line Live relayed from another platform
 // arrives named "[Twitch] someone": the platform is its logo (openvibe-shared/brands), the name is the person's.
 const WHERE_ICON = '<svg viewBox="0 0 24 24" width="12" height="12" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="5" width="19" height="13" rx="2.5"/><path d="M8 21h8"/><path d="m10 9.5 4.5 2.5-4.5 2.5z" fill="currentColor" stroke="none"/></svg>';
-const PLATFORM_NAMES = { twitch: 'Twitch', kick: 'Kick', youtube: 'YouTube', tiktok: 'TikTok', x: 'X', facebook: 'Facebook', discord: 'Discord', rs: 'RobotStreamer' };
-const PLATFORM_ALIAS = { yt: 'youtube', robotstreamer: 'rs' };
-const PLATFORM_MARK = { rs: 'RS', youtube: 'YT' };
-const PLATFORM_RE = /^\[(twitch|kick|youtube|yt|tiktok|x|facebook|discord|rs|robotstreamer)\]\s*/i;
+const PLATFORM_NAMES = { twitch: 'Twitch', kick: 'Kick', youtube: 'YouTube', tiktok: 'TikTok', x: 'X', facebook: 'Facebook', discord: 'Discord' };
+const PLATFORM_ALIAS = { yt: 'youtube' };
+const PLATFORM_MARK = { youtube: 'YT' };
+const PLATFORM_RE = /^\[(twitch|kick|youtube|yt|tiktok|x|facebook|discord)\]\s*/i;
 function platformSlug(raw) {
     const s = String(raw || '').toLowerCase();
     return PLATFORM_ALIAS[s] || s;
@@ -1233,7 +1233,7 @@ ${composer}`,
     });
 
     // ── Settings: the chat.* user modules (server/prefs/stores.js), the same records Live's chat reads ──
-    const TTS_SOURCES = [['native', 'OpenVibe chat'], ['robotstreamer', 'RobotStreamer'], ['kick', 'Kick'], ['youtube', 'YouTube'], ['twitch', 'Twitch']];
+    const TTS_SOURCES = [['native', 'OpenVibe chat'], ['kick', 'Kick'], ['youtube', 'YouTube'], ['twitch', 'Twitch']];
     router.get('/settings', async (req, res) => {
         const actor = await needUser(req, res); if (!actor) return;
         const sid = actor.user.subject_id;
