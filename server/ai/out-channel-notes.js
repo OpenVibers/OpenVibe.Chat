@@ -67,7 +67,8 @@ async function mayWrite(scope, subjectId, began, rows) {
 }
 
 // Walks the notes by id, a page per step; a walk is owed again when a channel goes out (or after a restart).
-const walk = { after: 0, owed: '' };
+// A note whose delete failed is owed still: the walk starts over after its last page, so one stubborn note holds up no other.
+const walk = { after: 0, owed: '', failed: 0 };
 
 /** Deletes up to a page of notes made before a press, each in its own transaction under its writer's lock. → how many. */
 async function forgetOut({ page = 200 } = {}) {
@@ -75,14 +76,20 @@ async function forgetOut({ page = 200 } = {}) {
     const owed = open.map((r) => r.id).join(',');
     if (!owed) { walk.after = 0; walk.owed = ''; return 0; }
     if (walk.owed === `${owed}:done`) return 0;
-    if (walk.owed !== owed) { walk.after = 0; walk.owed = owed; }
+    if (walk.owed !== owed) { walk.after = 0; walk.owed = owed; walk.failed = 0; }
     const rows = await db.all(`SELECT s.id, s.scope, s.subject_id, ${SCOPES.map((sc) => `(s.scope = '${sc}' AND ${madeBeforeOut(sc, 's')})`).join(' OR ')} AS out
         FROM (SELECT * FROM chat_ai_summaries WHERE id > ? AND scope IN ('user', 'relay', 'anon') AND "window" = 'rolling' ORDER BY id LIMIT ?) s ORDER BY s.id`,
     [walk.after, page]);
-    if (!rows.length) { walk.owed = `${owed}:done`; return 0; }
+    if (!rows.length) {
+        if (!walk.failed) { walk.owed = `${owed}:done`; return 0; }
+        walk.after = 0; walk.failed = 0;
+        return forgetOut({ page });
+    }
     walk.after = Number(rows[rows.length - 1].id);
     let n = 0;
-    for (const r of rows.filter((x) => x.out)) n += await forgetOne(r.scope, Number(r.subject_id)) ? 1 : 0;
+    for (const r of rows.filter((x) => x.out)) {
+        try { n += await forgetOne(r.scope, Number(r.subject_id)) ? 1 : 0; } catch (err) { walk.failed++; console.error('[ChatAI] forgetting a note failed, asked again later:', err.code || err.name); }
+    }
     return n;
 }
 

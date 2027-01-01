@@ -142,8 +142,13 @@ t('out: a card read while the background forgets the note shows nothing of the c
 t('made again: a job starts from the lines that are left, not the old note; forgetOut() deletes the rest a page at a time', async () => {
     assert.strictEqual(await chatAi._refreshUser(viewer.id), true, 'the old note is none to the job: it writes over it');
     assert.strictEqual(words(await READERS[0][1](viewer)), 'birch bark');
-    assert.strictEqual(await outNotes.forgetOut({ page: 2 }), 1, 'the first page: the bystander kept, the relayed name owed');
-    assert.strictEqual(await outNotes.forgetOut({ page: 2 }), 1, 'the next page');
+    // The first delete fails once (a time-out; a deadlock is tried again by the database layer itself): that note is asked for again, the others do not wait for it.
+    const run = db.run; let broke = 0;
+    db.run = async (sql, args) => { if (!broke && /^DELETE FROM chat_ai_summaries/.test(sql)) { broke++; throw Object.assign(new Error('canceling statement due to statement timeout'), { code: '57014' }); } return run(sql, args); };
+    try { assert.strictEqual(await outNotes.forgetOut({ page: 2 }), 0, 'the delete failed'); } finally { db.run = run; }
+    assert.strictEqual(broke, 1);
+    assert.strictEqual(await outNotes.forgetOut({ page: 2 }), 1, 'the next page goes on');
+    assert.strictEqual(await outNotes.forgetOut({ page: 2 }), 1, 'and the walk comes back for the one that failed: the bystander kept, the relayed name owed');
     assert.strictEqual(await outNotes.forgetOut({ page: 2 }), 0);
     assert.strictEqual(await outNotes.forgetOut({ page: 2 }), 0, 'walked through: nothing owed');
     assert.ok(!/maple/.test(await kept()), 'no stored note holds the channel any more');
