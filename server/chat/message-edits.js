@@ -65,8 +65,11 @@ async function edit(id, user, text, { now = Date.now(), ip = null } = {}) {
     const banStreams = await streamsOf(row);
     if (refused(user, banStreams, ip)) throw error(403, BANNED);
     if (!Number.isFinite(millis(row.timestamp)) || now - millis(row.timestamp) > WINDOW_MS) throw error(403, 'Messages can be edited for 24 hours');
-    const body = String(text || '').replace(/\r\n/g, '\n').trim();
+    let body = String(text || '').replace(/\r\n/g, '\n').trim();
     if (!body || body.length > 6000) throw error(422, 'Write a message of at most 6000 characters');
+    // One GIF link plays as the GIF, as at send (chat-server, gif-links.js): a picked picture's bare address becomes the
+    // [gif:] tag before any rule reads it, and the tag is what is kept. Anything else stays as written.
+    body = await require('./gif-links').asGifTag(body);
     const filtered = wordFilter.check(body);
     const message = filtered.safe ? body : filtered.filtered;
     const isFiltered = filtered.safe ? 0 : 1;

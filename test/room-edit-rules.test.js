@@ -5,6 +5,7 @@
  *   - its longest line, links off and GIF hosts refuse the edit (422) and leave the row as it was;
  *   - a line of the channel's room said while it was offline meets the rules of the channel's latest stream;
  *   - Global's own lines are not the channel's: the same edit stands there; staff may still post a link where links are off;
+ *   - a picked picture's bare address becomes its [gif:] tag before the rules read it, and the tag is kept, as at send;
  *   - links turned off while the edit waits (here: on its link card) stop it inside the write.
  */
 const assert = require('assert');
@@ -81,6 +82,30 @@ t('Global keeps its own rules, and staff may post a link where links are off', a
     assert.strictEqual(staff.status, 200, staff.text);
     const long = await chat('PATCH', `/messages/${staffLine}`, mod, { message: said(81) });
     assert.strictEqual(long.status, 422, 'the length is the channel\'s for staff too, as at send');
+});
+
+t('picked-gif: a picked picture\'s bare address is kept and drawn as the GIF it is at send, where links are off', async () => {
+    const picture = 'https://media.tenor.com/demo.gif';
+    const room = await h.ws({ ip: '198.51.100.33', token: ann.token, stream: streamId });
+    room.sendJson({ type: 'join', streamId, token: ann.token });
+    await room.next((m) => m.type === 'auth');
+    room.sendJson({ type: 'chat', message: picture });
+    const sent = await room.next((m) => m.type === 'chat' && /demo\.gif/.test(m.message));
+    assert.strictEqual(sent.message, `[gif:${picture}]`, 'send turns the picture into the tag');
+
+    const id = await line(ann, 'what a play', { stream: streamId });
+    const ordinary = await chat('PATCH', `/messages/${id}`, ann, { message: 'https://example.com' });
+    assert.strictEqual(ordinary.status, 422, ordinary.text);
+    assert.match(ordinary.body.error, /Links are disabled/);
+    assert.deepStrictEqual(Object.values(await words(id)), ['what a play', null], 'an ordinary link leaves the row as it was');
+
+    const edited = await chat('PATCH', `/messages/${id}`, ann, { message: picture });
+    assert.strictEqual(edited.status, 200, edited.text);
+    assert.strictEqual(edited.body.message.message, sent.message, 'the edit answers with what send keeps');
+    assert.strictEqual((await words(id)).message, sent.message, 'the tag is stored, as at send');
+    const shown = await room.next((m) => m.type === 'chat_edited' && Number(m.id) === id);
+    assert.strictEqual(shown.message.message, sent.message, 'the room draws the GIF');
+    room.close();
 });
 
 t('links turned off while the edit waits stop it inside the write', async () => {
