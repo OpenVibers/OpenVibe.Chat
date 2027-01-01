@@ -15,7 +15,8 @@
  * is taken FOR UPDATE SKIP LOCKED: two processes never do the same channel at once, and a transaction holds one batch.
  * Put back in (on_at), the row is not picked again; a second press finds the same open row. Done (ai_done_at), it is
  * picked again only for a log line that landed since, and forgets it if it was said before the press or in its second,
- * or if a summary or the notes of the name that said it read its chat copy before the log line came. A summary or notes
+ * or if a summary or the notes of the name that said it read its chat copy before the log line came (a cursor past the
+ * copy, or the copy still kept in a summary or its timeline: an earlier batch may have emptied the cursor). A summary or notes
  * write the job began before the press and saves after it writes nothing (readOut, chat-ai.js _saveSummary, database.js
  * upsertRelayChatAiSummary).
  */
@@ -43,7 +44,8 @@ const SUMMARISED_COPY = `EXISTS (SELECT 1 ${COPIES}
              OR (s.scope = 'relay' AND s.subject_id IN (${NAME_ROWS}))))`;
 
 /**
- * Of these late log lines (a done room's), those whose chat copy a summary may have read. A save checks readOut under its
+ * Of these late log lines (a done room's), those whose chat copy a summary may have read: its cursor is past the copy, or
+ * it still keeps the copy's words or a moment that names it. A save checks readOut under its
  * lock and then commits: the lock it holds (a relayed name's relay_users rows, database.js upsertRelayChatAiSummary; the
  * summary's, chat-ai.js _saveSummary) is taken here first, in the order a removal takes them (the names, then the summaries;
  * database.js _forgetDeleted, forget-words.js lines()). So a save that found no log line has committed its cursor before the
@@ -52,16 +54,40 @@ const SUMMARISED_COPY = `EXISTS (SELECT 1 ${COPIES}
 async function summarised(database, late) {
     if (!late.length) return [];
     const ids = late.map((r) => Number(r.id));
+    const nameRows = new Map();
     for (const k of [...new Set(late.map((r) => `${r.platform}\n${r.username_key}`))].sort()) {
         const [pf, key] = k.split('\n');
-        await database.all(`SELECT id FROM relay_users WHERE username = ?
-            AND platform IN (?, CASE CAST(? AS text) WHEN 'rs' THEN 'robotstreamer' WHEN 'youtube' THEN 'yt' END) ORDER BY id FOR UPDATE`, [key, pf, pf]);
+        nameRows.set(k, (await database.all(`SELECT id FROM relay_users WHERE username = ?
+            AND platform IN (?, CASE CAST(? AS text) WHEN 'rs' THEN 'robotstreamer' WHEN 'youtube' THEN 'yt' END) ORDER BY id FOR UPDATE`, [key, pf, pf])).map((r) => Number(r.id)));
     }
     const channels = await database.all(`SELECT DISTINCT cm.channel_user_id AS channel FROM relay_log l JOIN LATERAL (SELECT cm.channel_user_id ${COPIES}) cm ON true
         WHERE l.id = ANY(?) AND cm.channel_user_id IS NOT NULL`, [ids]);
     const keys = ['global:0', ...channels.map((c) => `channel:${Number(c.channel)}`)].sort();
     for (const k of keys) { const [scope, sid] = k.split(':'); await forgetWords.lock(database, scope, Number(sid)); }
     const read = new Set((await database.all(`SELECT l.id FROM relay_log l WHERE l.id = ANY(?) AND ${SUMMARISED_COPY}`, [ids])).map((r) => Number(r.id)));
+    // The cursors tell only what a summary read since it was last emptied: an earlier batch of this room, or of another
+    // room, empties the Global and channel cursors (step), and forgetting a name's notes drops theirs. A copy read before
+    // that keeps its words and its moments (Global's name the copy) in what is left, served by the timelines. So a line
+    // is also read when a summary it could have reached still keeps its copy, by the rule its forgetting takes it out by
+    // (forget-words.js scrub), whatever the cursors say now.
+    const rest = late.filter((r) => !read.has(Number(r.id)));
+    if (rest.length) {
+        const copies = await database.all(`SELECT l.id AS line, cm.id, cm.message, cm.edit_history, cm.timestamp, cm.channel_user_id, cm.is_global
+            FROM relay_log l JOIN LATERAL (SELECT cm.id, cm.message, cm.edit_history, cm.timestamp, cm.channel_user_id, cm.is_global ${COPIES}
+                AND ov_ts(cm.timestamp) <= ov_ts(l.logged_at)) cm ON true
+            WHERE l.id = ANY(?) ORDER BY l.id, cm.id`, [rest.map((r) => Number(r.id))]);
+        for (const r of rest) {
+            const mine = copies.filter((c) => Number(c.line) === Number(r.id));
+            if (!mine.length) continue;
+            const lines = mine.flatMap((c) => forgetWords.versions(c).map((text) => ({ id: Number(c.id), text, ts: c.timestamp })));
+            const scopes = [['global', 0],
+                ...[...new Set(mine.filter((c) => !Number(c.is_global) && c.channel_user_id != null).map((c) => Number(c.channel_user_id)))].map((c) => ['channel', c]),
+                ...(nameRows.get(`${r.platform}\n${r.username_key}`) || []).map((id) => ['relay', id])];
+            for (const [scope, sid] of scopes) {
+                if (await forgetWords.keeps(database, scope, sid, lines)) { read.add(Number(r.id)); break; }
+            }
+        }
+    }
     return late.filter((r) => read.has(Number(r.id)));
 }
 

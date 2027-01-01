@@ -220,4 +220,40 @@ t('notes that read a copy whose log line of the channel out comes while the AI a
     assert.ok(!/7730|storage unit/.test(await notesOf('hush')), 'still not there');
 });
 
+// Two lines said after the press whose chat copies channel B and Global read before their log lines came. The log lines land
+// and the worker goes through them a batch apart (the 100th line of a batch in production). The first batch forgets its line
+// and empties the channel's cursor and Global's: the second batch's check of what was read (the cursors) then saw nothing,
+// moved on, and the second line's moments stayed for good, served by the channel's and Global's timelines. What was read is
+// now also what the summaries still keep: a moment that names the copy or quotes its words.
+t('two late lines read before their log lines, gone through a batch apart: the second leaves the timelines too', async () => {
+    const lines = [['Dusk', 'the van key is under mat 4127 by the porch'], ['Dawn', 'my wifi password is 5580 orchard lane']];
+    const globalCopy = (who, text, at) => db.run(`INSERT INTO chat_messages (stream_id, user_id, username, message, message_type, is_global, channel_user_id, timestamp, source_platform)
+        VALUES (?, NULL, ?, ?, 'chat', 1, NULL, ?, 'rs')`, [B.stream, `[RS] ${who}`, text, at]);
+    const at = [sqliteNow(-4e3), sqliteNow(-3e3)];
+    for (let i = 0; i < 2; i++) { await copy(lines[i][0], lines[i][1], at[i]); await globalCopy(lines[i][0], lines[i][1], at[i]); }
+    assert.ok(await chatAi._refreshChannel({ channel_id: B.id }), 'channel B summarised');
+    const gIds = (await db.all("SELECT id FROM chat_messages WHERE is_global = 1 AND username IN ('[RS] Dusk', '[RS] Dawn') ORDER BY id")).map((r) => Number(r.id));
+    // Channel B's moments and Global's (chat-ai.js _saveSummary adds them), the Global ones naming their source line.
+    await db.addChatTimelineEvents('channel', B.id, lines.map(([who, text], i) => ({ ts: at[i], label: `${who}: ${text}`, detail: 'shared a secret' })));
+    await db.addChatTimelineEvents('global', 0, lines.map(([who], i) => ({ ts: at[i], label: `${who} shared something`, detail: 'a moment', message_id: gIds[i] })));
+    const g = await db.getChatAiSummary('global', 0, 'global');
+    await db.upsertChatAiSummary({ ...(g || {}), scope: 'global', subject_id: 0, window: 'global', last_message_id: Number((await db.get('SELECT MAX(id) AS m FROM chat_messages')).m) });
+    const globalEvents = async () => (await db.all("SELECT message_id FROM chat_timeline_events WHERE scope = 'global' AND subject_id = 0 AND message_id = ANY(?)", [gIds])).map((r) => Number(r.message_id));
+    assert.ok(await quotedIn(/5580|wifi password/) && await quotedIn(/4127|van key/), 'channel B quotes both');
+    assert.strictEqual((await globalEvents()).length, 2, 'Global has a moment of each');
+    for (let i = 0; i < 2; i++) {
+        const r = await relayLog(lines[i][0], lines[i][1], B.stream, new Date(Date.parse(at[i].replace(' ', 'T') + 'Z')).toISOString());
+        assert.strictEqual(r.status, 200, r.text);
+    }
+    const first = await forgetRoom.step(db, { batch: 1 });
+    assert.ok(first && first.lines === 1, JSON.stringify(first));
+    assert.ok(!(await quotedIn(/4127|van key/)), 'the first line is gone');
+    const second = await forgetRoom.step(db, { batch: 1 });
+    assert.ok(second && second.lines === 1, `the second batch forgets its line: ${JSON.stringify(second)}`);
+    while (await forgetRoom.step(db, { batch: 1 })) { /* the rest */ }
+    assert.ok(!(await quotedIn(/5580|wifi password/)), 'channel B no longer quotes the second line');
+    assert.deepStrictEqual(await globalEvents(), [], 'nor does Global keep a moment of either');
+    assert.ok(!(await db.getChannelMessagesForAi({ channelUserId: B.id, limit: 50 })).some((m) => /5580|4127/.test(m.message)), 'nor is either read again');
+});
+
 t.run(() => h && h.close());

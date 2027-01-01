@@ -142,12 +142,16 @@ async function lock(database, scope, subjectId) {
     await database.get('SELECT 1 AS locked FROM (SELECT pg_advisory_xact_lock(hashtext(?))) l', [`ov-ai-summary:${scope}:${Number(subjectId) || 0}`]);
 }
 
-/** Take the lines' words out of one summary (every window) and its timeline events. */
-async function scrub(database, scope, subjectId, lines) {
+/**
+ * Take the lines' words out of one summary (every window) and its timeline events. dry: change nothing and take no lock (the
+ * caller holds the summary's), only answer whether the summary or its events keep anything of the lines, by the same rule.
+ */
+async function scrub(database, scope, subjectId, lines, { dry = false } = {}) {
     const m = matcher(lines);
-    if (m.empty) return;
+    if (m.empty) return false;
     const sid = Number(subjectId) || 0;
-    await lock(database, scope, sid);
+    if (!dry) await lock(database, scope, sid);
+    let found = false;
     const rows = await database.all('SELECT "window", overview, memory_json, timeline_json FROM chat_ai_summaries WHERE scope = ? AND subject_id = ?', [scope, sid]);
     for (const row of rows) {
         let tl;
@@ -155,6 +159,8 @@ async function scrub(database, scope, subjectId, lines) {
         const keptTl = m.timeline(tl);
         const next = { overview: m.text(row.overview), memory_json: m.text(row.memory_json), timeline_json: Array.isArray(tl) && keptTl.length !== tl.length ? JSON.stringify(keptTl) : row.timeline_json };
         if (next.overview === row.overview && next.memory_json === row.memory_json && next.timeline_json === row.timeline_json) continue;
+        if (dry) return true;
+        found = true;
         await database.run('UPDATE chat_ai_summaries SET overview = ?, memory_json = ?, timeline_json = ? WHERE scope = ? AND subject_id = ? AND "window" = ?',
             [next.overview, next.memory_json, next.timeline_json, scope, sid, row.window]);
     }
@@ -165,6 +171,7 @@ async function scrub(database, scope, subjectId, lines) {
         const kept = await database.all('SELECT id, text FROM room_memory WHERE room_id = ? AND removed_at IS NULL ORDER BY id', [sid]);
         const flags = m.drop(kept.map((r) => `${r.text}\n`));
         const drop = kept.filter((r, k) => flags[k]).map((r) => Number(r.id));
+        if (drop.length && dry) return true;
         if (drop.length) await database.run("UPDATE room_memory SET removed_at = ov_now(), removed_by = 'log-removal' WHERE id = ANY(?)", [drop]);
     }
     // A loop, not Math.min(...): a purge can hand over more lines than a call takes arguments (about 130 000).
@@ -175,8 +182,13 @@ async function scrub(database, scope, subjectId, lines) {
     const events = await database.all('SELECT id, label, detail, message_id FROM chat_timeline_events WHERE scope = ? AND subject_id = ? AND (message_id = ANY(?) OR ts >= ?)',
         [scope, sid, [...m.ids], since]);
     const gone = events.filter(m.event).map((e) => Number(e.id));
+    if (dry) return gone.length > 0;
     if (gone.length) await database.run('DELETE FROM chat_timeline_events WHERE id = ANY(?)', [gone]);
+    return found || gone.length > 0;
 }
+
+/** Does this summary (every window) or its timeline still keep anything of these lines? Under the caller's lock of it. */
+const keeps = (database, scope, subjectId, lines) => scrub(database, scope, subjectId, lines, { dry: true });
 
 // A chat copy (cm) of a relay log line (l), as logRelayMessage keys the line: the platform's one spelling, the name without
 // Live's one "[Label] ", the text as the log keeps it, said within a day. The job's read (server/db/database.js
@@ -332,4 +344,4 @@ async function catchUpDeleted(database, { batch = 200 } = {}) {
     return total;
 }
 
-module.exports = { lines, guard, matcher, scrub, catchUp, catchUpDeleted, lock, COPY_OF_LOG_LINE };
+module.exports = { lines, guard, matcher, scrub, keeps, catchUp, catchUpDeleted, lock, versions, COPY_OF_LOG_LINE };
