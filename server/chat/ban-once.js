@@ -16,7 +16,8 @@
  *
  * Sent after the act's own write, never waited for, tried three times while OpenRestream is away, in order for one person.
  * What a platform refused (not connected, no right to moderate) is told quietly to the person who acted, in OpenRestream's
- * plain words, once for the same refusal in six hours. The act here stands either way. No reason, name or id is written to the console.
+ * plain words, once for the same refusal in six hours; so is OpenRestream away, refusing the call, or not saying a place
+ * was done. The switch and the right are asked again right before each try. The act here stands either way. No reason, name or id is written to the console.
  */
 const config = require('../config');
 const db = require('../db/database');
@@ -27,6 +28,9 @@ const PLATFORMS = ['twitch', 'kick'];
 const LABEL = { twitch: 'Twitch', kick: 'Kick' };
 const SEEN_MS = 24 * 3600_000;      // openre_lines is kept a day
 const TOLD_MS = 6 * 3600_000;
+const AWAY = 'OpenRestream did not answer, so it was not done there.';
+const DECLINED = 'OpenRestream did not take it, so it was not done there.';
+const UNCONFIRMED = 'OpenRestream did not say it was done there.';
 const ID_RE = /^[0-9]{1,20}$/;
 const LOGIN_RE = /^[A-Za-z0-9_.-]{1,40}$/;
 const tries = { waits: [2000, 10_000] };   // between the three tries (tests make them short)
@@ -93,36 +97,60 @@ function tellPerson(chatServer, userId, message) {
     }
 }
 
-/** OpenRestream's answer: each place we asked for that was not done, told once in six hours. → what was told, or null. */
-function heard(answer, asked, userId, chatServer, now = Date.now()) {
-    const places = (answer && Array.isArray(answer.places) ? answer.places : [])
-        .filter((p) => p && p.done === false && asked.has(p.platform) && typeof p.why === 'string' && p.why);
-    const fresh = places.filter((p) => {
+/** The places not told yet for this person: each the same place and why once in six hours. */
+function fresh(places, userId, now) {
+    return places.filter((p) => {
         const key = `${userId}|${p.platform}|${p.why}`;
         if (now - (told.get(key) || 0) < TOLD_MS) return false;
         told.set(key, now);
         if (told.size > 2000) told.delete(told.keys().next().value);
         return true;
     });
-    if (!fresh.length) return null;
-    const message = `Done here, not on ${fresh.map((p) => LABEL[p.platform]).join(' or ')}: ${fresh.map((p) => p.why.slice(0, 200)).join(' ')}`;
+}
+function tellNot(places, userId, chatServer) {
+    const whys = [...new Set(places.map((p) => p.why.slice(0, 200)))];
+    const message = `Done here, not on ${places.map((p) => LABEL[p.platform]).join(' or ')}: ${whys.join(' ')}`;
     tellPerson(chatServer, userId, message);
     return message;
 }
 
-async function send(std, subject, body, userId, chatServer) {
+/**
+ * OpenRestream's answer: each place we asked for that was not done, told once in six hours. A place the answer says
+ * nothing of (an answer of another shape) is not taken as done either. → { refused, missing }
+ */
+function heard(answer, asked, userId, chatServer, now = Date.now()) {
+    const list = answer && Array.isArray(answer.places) ? answer.places : [];
+    const refused = list.filter((p) => p && p.done === false && asked.has(p.platform) && typeof p.why === 'string' && p.why);
+    const missing = [...asked].filter((platform) => !list.some((p) => p && p.platform === platform && typeof p.done === 'boolean'))
+        .map((platform) => ({ platform, why: UNCONFIRMED }));
+    const news = fresh([...refused, ...missing], userId, now);
+    if (news.length) tellNot(news, userId, chatServer);
+    return { refused: refused.length > 0, missing: missing.length > 0 };
+}
+
+/**
+ * The act to OpenRestream, tried three times while it is away. still() is asked right before each try: switched off,
+ * or whoever acted no longer the streamer's moderator, while a try waited, and the rest is not sent.
+ */
+async function send(std, subject, body, userId, chatServer, still) {
     const asked = new Set(body.person.map((p) => p.platform));
     for (let i = 0; ; i++) {
+        const stop = await still();
+        if (stop) return stop;
         try {
             const answer = await client('openvibe.openre', 'openre.chat.moderate').json({ service: 'openre', baseUrl: config.openre.url,
                 audience: 'openvibe.openre', method: 'POST', path: `/api/v1/streams/${encodeURIComponent(std)}/moderation`, json: body,
                 headers: { 'X-OV-Subject': subject }, idempotent: true, retries: 0 });
-            return heard(answer, asked, userId, chatServer) ? 'refused' : 'carried';
+            const h = heard(answer, asked, userId, chatServer);
+            return h.refused ? 'refused' : h.missing ? 'unconfirmed' : 'carried';
         } catch (err) {
             const status = (err && err.status) || 0;
             const declined = status >= 400 && status < 500 && status !== 429;   // off there, no grant, not the streamer's stream
             if (declined || i >= tries.waits.length) {
                 console.warn(`[BanOnce] not carried (${status || 'no answer'})`);
+                // Not done there: told as a refusal is, so the person who acted does not take silence for done.
+                const news = fresh([...asked].map((platform) => ({ platform, why: declined ? DECLINED : AWAY })), userId, Date.now());
+                if (news.length) tellNot(news, userId, chatServer);
                 return declined ? 'declined' : 'away';
             }
             await new Promise((r) => { const t = setTimeout(r, tries.waits[i]); if (t.unref) t.unref(); });
@@ -134,7 +162,7 @@ async function send(std, subject, body, userId, chatServer) {
  * An act in a stream's room, after its own write. act: 'ban' | 'timeout' | 'lift'; seconds for a time-out; reason as
  * typed; by: who acted ({ id }); streamId and/or channelId: where; target: { user } (an OpenVibe person) or
  * { platform, name } (a relayed one). → a promise of why it stayed here ('off', 'global', 'no_right', 'unknown',
- * 'no_stream') or what OpenRestream did ('carried', 'refused', 'declined', 'away'). Never throws; nobody awaits it.
+ * 'no_stream') or what OpenRestream did ('carried', 'refused', 'unconfirmed', 'declined', 'away'). Never throws; nobody awaits it.
  */
 function carry(a) {
     // In the order they were made, one after the other for the same person: a lift never overtakes a ban still retried.
@@ -154,9 +182,14 @@ async function carryNow({ act, seconds = null, reason = '', by, streamId = null,
         const channel = channelId ? await ctx.getChannelById(channelId)
             : stream && (stream.channel_id ? await ctx.getChannelById(stream.channel_id) : await ctx.getChannelByUserId(stream.user_id));
         if (!channel || !channel.user_id) return 'global';
-        if (!(await out.settingsOf(channel.user_id)).banOnce) return 'off';
-        const mine = Number(by.id) === Number(channel.user_id) || !!await ctx.isChannelModerator(by.id, channel.id);
-        if (!mine) return 'no_right';
+        // Asked now and again right before each try (send): the streamer's switch, and whether whoever acted still may.
+        const still = async () => {
+            if (!available() || !(await out.settingsOf(channel.user_id)).banOnce) return 'off';
+            const mine = Number(by.id) === Number(channel.user_id) || !!await ctx.isChannelModerator(by.id, channel.id);
+            return mine ? null : 'no_right';
+        };
+        const stop = await still();
+        if (stop) return stop;
         const [owner, actor] = await Promise.all([ctx.getUserById(channel.user_id), by.username ? by : ctx.getUserById(by.id)]);
         if (!owner || !owner.subject_id) return 'unknown';
         let person = [];
@@ -175,7 +208,7 @@ async function carryNow({ act, seconds = null, reason = '', by, streamId = null,
         const typed = String(reason || '').trim();
         const body = { act, person: person.slice(0, 10), reason: `By ${who} on OpenVibe${typed ? `: ${typed}` : ''}`.slice(0, 500) };
         if (act === 'timeout') body.minutes = Math.min(20160, Math.max(1, Math.ceil((Number(seconds) || 300) / 60)));
-        return await send(std, owner.subject_id, body, by.id, chatServer);
+        return await send(std, owner.subject_id, body, by.id, chatServer, still);
     } catch (err) {
         console.warn('[BanOnce] not carried:', err && err.message ? String(err.message).slice(0, 120) : 'error');
         return 'away';

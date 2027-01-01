@@ -132,6 +132,11 @@ const mediaPreChargeRefusals = new Set([
 ]);
 const pasteNeedsSignIn = 'This account is not linked to an OpenVibe account yet — sign in again and retry.';
 const deniedEffect = (err) => [401, 403, 404].includes(err?.status);
+/** /mute as /timeout: the seconds typed after the name, else 300 there, so the words after them stay the reason. */
+function muteArgs(args) {
+    const [who, ...rest] = args.split(' ');
+    return Number.isFinite(parseInt(rest[0])) ? args : [who, '300', ...rest].join(' ');
+}
 
 function pasteLink(slug) {
     if (typeof slug !== 'string' || !/^[a-z0-9][a-z0-9_-]{0,159}$/i.test(slug)) return null;
@@ -2668,7 +2673,8 @@ class ChatServer {
             }
 
             case 'mute':
-                this.handleModAction(ws, client, 'timeout', args ? `${args} 300` : '', commandReply);
+                // Five minutes unless seconds follow the name; the words after them stay the reason (ban once carries it).
+                this.handleModAction(ws, client, 'timeout', args ? muteArgs(args) : '', commandReply);
                 break;
 
             case 'ban':
@@ -2827,11 +2833,15 @@ class ChatServer {
             return result;
         };
         const scoped = !!scopeStreamId;
-        // Ban once (./ban-once.js): the same act on Twitch and Kick, after this one's write, never waited for. The words
-        // typed after the name (and a time-out's seconds) are the reason.
+        // Ban once (./ban-once.js): the same act on Twitch and Kick, after this one's write, never waited for, and only when
+        // Live confirmed that write (ok), also where nobody is answered on it. The words typed after the name are the
+        // reason; a time-out's seconds only when they were typed (the same parseInt that reads them).
         const parts = args.split(' ');
-        const typed = parts.slice(action === 'timeout' ? 2 : 1).join(' ').trim().slice(0, 400);
-        const everywhere = (act, user, seconds = null) => { if (scoped) banOnce.carry({ act, seconds, reason: typed, by: client.user, streamId: scopeStreamId, target: { user }, chatServer: this }); };
+        const timed = action === 'timeout' && Number.isFinite(parseInt(parts[1]));
+        const typed = parts.slice(timed ? 2 : 1).join(' ').trim().slice(0, 400);
+        const everywhere = (act, user, written, seconds = null) => {
+            if (scoped && written?.ok === true) banOnce.carry({ act, seconds, reason: typed, by: client.user, streamId: scopeStreamId, target: { user }, chatServer: this });
+        };
 
         switch (action) {
             case 'ban': {
@@ -2843,13 +2853,13 @@ class ChatServer {
                         reply('refused', 'You cannot ban an admin.');
                         return;
                     }
-                    await banEffect({ action: 'ban', user_id: targetUser.id, reason: 'Banned by moderator', banned_by: client.user.id });
+                    const written = await banEffect({ action: 'ban', user_id: targetUser.id, reason: 'Banned by moderator', banned_by: client.user.id });
                     reply('performed', `${target} has been banned.`);
                     await this._broadcastToRoom(client, {
                         type: 'system', message: `${target} has been banned.`
                     });
                     await this.logChatModeration(client, scoped ? 'channel_ban' : 'site_ban', { username: targetUser.username }, targetUser.id);
-                    everywhere('ban', targetUser);
+                    everywhere('ban', targetUser, written);
                 } else {
                     // Ban by anon ID
                     const anonTarget = this.findClientByAnonId(target, client.streamId);
@@ -2866,9 +2876,10 @@ class ChatServer {
                 const targetUser = guestLabels.isLabel(target) ? null : await require('./references').one(target);
                 const expires = new Date(Date.now() + duration * 1000).toISOString();
                 if (targetUser) {
-                    await banEffect({ action: 'ban', user_id: targetUser.id, reason: `Timeout ${duration}s`, banned_by: client.user.id, expires_at: expires });
+                    const written = await banEffect({ action: 'ban', user_id: targetUser.id, reason: `Timeout ${duration}s`, banned_by: client.user.id, expires_at: expires });
                     await this.logChatModeration(client, scoped ? 'channel_timeout' : 'site_timeout', { username: targetUser.username, duration }, targetUser.id);
-                    everywhere('timeout', targetUser, duration);
+                    // A time-out that ends at once here (none or fewer seconds) is none there either.
+                    if (duration > 0) everywhere('timeout', targetUser, written, duration);
                 }
                 if (!targetUser) return reply('refused', 'No verified target found.');
                 reply('performed', `${target} timed out for ${duration}s.`);
@@ -2877,9 +2888,9 @@ class ChatServer {
             case 'unban': {
                 const targetUser = guestLabels.isLabel(target) ? null : await require('./references').one(target);
                 if (targetUser) {
-                    await banEffect({ action: 'unban', user_id: targetUser.id });
+                    const written = await banEffect({ action: 'unban', user_id: targetUser.id });
                     await this.logChatModeration(client, scoped ? 'channel_unban' : 'site_unban', { username: targetUser.username }, targetUser.id);
-                    everywhere('lift', targetUser);
+                    everywhere('lift', targetUser, written);
                 }
                 if (!targetUser) return reply('refused', 'No verified target found.');
                 reply('performed', `${target} has been unbanned.`);
