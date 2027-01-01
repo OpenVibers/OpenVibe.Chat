@@ -83,6 +83,7 @@ const INDEXES = [
     'global_message_attachments_id', 'global_message_attachments_message',
     'idx_dm_message_reads_message', 'idx_dm_messages_conv_id',   // 0109: DM read rows
     'views_ownership_outbox_ref',   // 0164: the ownership outbox by ref
+    'idx_chat_messages_deleted_unforgotten', 'idx_room_messages_deleted_unforgotten',   // 0169/0170: deleted lines the AI summaries still owe a forget
 ];
 const MIRRORED = ['chat_messages', 'dm_conversations', 'dm_participants', 'dm_messages', 'dm_blocks', 'tts_voice_overrides',
     'channel_sounds', 'relay_users', 'hidden_relay_users', 'pending_ip_messages', 'stream_first_chats', 'moderation_actions'];

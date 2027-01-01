@@ -104,7 +104,7 @@ async function setVisibility(owner, platform, name, choice) {
     });
 }
 
-// A claim whose Off was never taken out of the shared summaries (migration 0169): saved before this release, or by a release
+// A claim whose Off was never taken out of the shared summaries (migration 0171): saved before this release, or by a release
 // rolled back to, which also turns a name public and off again without marking it.
 const OFF_NOT_FORGOTTEN = "notes = 'off' AND verified_at IS NOT NULL AND shared_forgotten_since IS DISTINCT FROM COALESCE(notes_since, '')";
 

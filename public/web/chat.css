@@ -794,11 +794,14 @@ html[data-ov-motion="off"] .oc-tile, html[data-ov-motion="off"] .oc-call-sheet {
 .oc-dock > .oc-compose.ovt-composer { width: 100%; box-sizing: border-box; }
 .oc-compose-box { border: 1px solid var(--oc-line); border-radius: 26px; background: var(--oc-bg); transition: border-color .15s ease, box-shadow .15s ease; }
 .oc-compose-box:focus-within { border-color: color-mix(in srgb, var(--oc-accent) 65%, var(--oc-line)); box-shadow: 0 0 0 3px color-mix(in srgb, var(--oc-accent) 16%, transparent); }
-.oc-compose-row { display: flex; align-items: flex-end; gap: 2px; padding: 5px; }
-.oc-compose-box textarea { flex: 1; min-width: 0; min-height: 40px; max-height: 40vh; margin: 0; padding: 9px 8px; border: 0; border-radius: 14px; background: transparent; line-height: 1.4; resize: none; field-sizing: content; }
+/* The box the server draws is the height of the shared box that takes its place (ov-composer.css, preset chat: 44 px
+   tools and Send, 4 px around them, a 1 px line), so nothing around it moves when the script swaps it in. The same at
+   every width, as the shared box is. */
+.oc-compose-row { display: flex; align-items: flex-end; gap: 2px; padding: 4px; }
+.oc-compose-box textarea { flex: 1; min-width: 0; min-height: 44px; max-height: 40vh; margin: 0; padding: 10px 8px; border: 0; border-radius: 14px; background: transparent; line-height: 1.4; resize: none; field-sizing: content; }
 .oc-compose-box textarea:focus-visible { outline: 0; }
 .oc-compose-row > textarea:first-child { padding-left: 14px; }
-.oc-compose-add { display: none; place-items: center; width: 40px; height: 40px; flex: none; padding: 0; border: 0; border-radius: 50%; background: transparent; color: var(--oc-muted); cursor: pointer; transition: background-color .15s ease, color .15s ease, transform .22s cubic-bezier(.2, .9, .3, 1.2); }
+.oc-compose-add { display: none; place-items: center; width: 44px; height: 44px; flex: none; padding: 0; border: 0; border-radius: 50%; background: transparent; color: var(--oc-muted); cursor: pointer; transition: background-color .15s ease, color .15s ease, transform .22s cubic-bezier(.2, .9, .3, 1.2); }
 .oc-js .oc-compose-add { display: grid; }
 /* One Add (12-12, Codex's phone walk, UI note 576: two plus buttons side by side): where the network's box takes files
    itself (Media; data-ovc-media), its + is the Add; the room's older Pics picture form stays for a page without script. */
@@ -806,8 +809,10 @@ html[data-ov-motion="off"] .oc-tile, html[data-ov-motion="off"] .oc-call-sheet {
 .oc-compose-add:hover { background: var(--oc-panel-2); color: var(--oc-text); }
 .oc-compose-add[aria-expanded="true"] { transform: rotate(45deg); background: color-mix(in srgb, var(--oc-accent) 18%, transparent); color: var(--oc-accent); }
 .oc-compose-add .oc-i { width: 22px; height: 22px; }
-.oc-compose-box .oc-send { width: 40px; height: 40px; border: 0; background: var(--oc-accent); color: var(--oc-on-accent); transition: background-color .15s ease, color .15s ease, transform .2s cubic-bezier(.2, .9, .3, 1.3); }
+.oc-compose-box .oc-send { width: 44px; height: 44px; border: 0; background: var(--oc-accent); color: var(--oc-on-accent); transition: background-color .15s ease, color .15s ease, transform .2s cubic-bezier(.2, .9, .3, 1.3); }
 .oc-compose.is-empty .oc-compose-box .oc-send { background: var(--oc-panel-2); color: var(--oc-muted); transform: scale(.9); }
+/* Under a finger the empty Send keeps its 44 px (scale(.9) drew it at 39.6 px), as the shared box's Send does. */
+@media (pointer: coarse) { .oc-compose.is-empty .oc-compose-box .oc-send { transform: none; } }
 .oc-compose-box .oc-send:active { transform: scale(.92); }
 .oc-compose-tray { display: flex; flex-wrap: wrap; gap: 8px; padding: 10px 10px 2px; }
 .oc-compose-tray[hidden] { display: none; }
@@ -818,11 +823,6 @@ html[data-ov-motion="off"] .oc-tile, html[data-ov-motion="off"] .oc-call-sheet {
 .oc-dock > .oc-pic-compose[open] { padding: 14px; border: 1px solid var(--oc-line); border-radius: 18px; background: var(--oc-panel); animation: oc-add-rise .2s ease; }
 .oc-dock > .oc-pic-compose .oc-pic-form { margin: 0; max-width: none; }
 @keyframes oc-add-rise { from { opacity: 0; transform: translateY(calc(8px * var(--ov-move, 1))); } }
-@media (max-width: 760px) {
-  .oc-compose-row { padding: 3px; }
-  .oc-compose-add, .oc-compose-box .oc-send { width: 44px; height: 44px; }
-  .oc-compose-box textarea { min-height: 44px; padding-top: 11px; padding-bottom: 11px; }
-}
 .oc-send { display: inline-grid; place-items: center; width: 44px; height: 44px; padding: 0; border-radius: 50%; flex: none; }
 .oc-send .oc-i { width: 20px; height: 20px; stroke-width: 2.4; }
 /* Under a finger Send is its whole 44 px from the first letter (Chat #1259: 35 px, the shared box springs the button in

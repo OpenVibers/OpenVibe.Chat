@@ -521,6 +521,8 @@ async function postSteps(room, user, text, { now = Date.now(), ai = true, timezo
             // Taken back with its files owed to Media (the ones it kept already, and this one), then asked.
             const owed = await db.tx(async () => {
                 await db.run('UPDATE room_messages SET is_deleted = 1, deleted_by = ? WHERE id = ?', [user.id, id]);
+                // A delete like any other: an AI pass in the meantime may have read it (server/ai/forget-words.js).
+                await require('../ai/forget-words').lines(db, { room: [id] });
                 return await require('../media/attachment-deletes').owe(await messageAttachments.rowsOf(id));
             });
             takenBack = true;
@@ -550,7 +552,8 @@ async function postSteps(room, user, text, { now = Date.now(), ai = true, timezo
         }
         // A message naming one of the room's AI members (@handle) gets its answer after this one is out. `ai: false` posts
         // without one (a Vibe chat's Research, Agent or Code request: the answer comes from the task instead).
-        if (ai) setImmediate(() => { require('./ai-members').afterPost(room, row, user, { timezone }).catch(() => {}); });
+        // `later`: nobody waits for this answer, so one sent while another is written comes when that one ends.
+        if (ai) setImmediate(() => { require('./ai-members').afterPost(room, row, user, { timezone, later: true, agentView }).catch(() => {}); });
         return row;
     }
 }
@@ -742,6 +745,8 @@ async function deleteMessage(room, user, messageId) {
         // The files it carried are owed to Media with the delete: a read that fails stops the delete, never "no files".
         // Owed after the write, so this message no longer counts as carrying them (another one still may).
         await db.run('UPDATE room_messages SET is_deleted = 1, deleted_by = ? WHERE id = ?', [user.id, m.id]);
+        // Its words leave the room's AI summary, memory and timeline with it (server/ai/forget-words.js); a failure stops the delete.
+        await require('../ai/forget-words').lines(db, { room: [m.id] });
         const files = await messageAttachments.rowsOf(m.id);
         await require('../media/attachment-deletes').owe(files);
         if (room.visibility === 'public') await announceDeleted(room, [m.id]);

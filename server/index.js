@@ -99,11 +99,16 @@ async function start() {
     chatAi.start();
     // Lines taken out of the log before this release leave the stored summaries once (server/ai/forget-words.js), whatever
     // the job's switch: the summaries are served either way. A failure is logged and the next boot tries again.
+    // Lines deleted before this release, likewise, after those.
     require('./ai/forget-words').catchUp(db)
         .then((n) => { if (n) console.log(`[ChatAI] forgot ${n} line(s) taken out of the log before`); })
-        .catch((e) => console.warn('[ChatAI] forgetting lines taken out before failed:', e.message));
-    // Relayed names whose notes were turned off before this release leave the Global and channel summaries once the same way.
-    require('./ai/relay-notes').catchUp()
+        .catch((e) => console.warn('[ChatAI] forgetting lines taken out before failed:', e.message))
+        .then(() => require('./ai/forget-words').catchUpDeleted(db))
+        .then((n) => { if (n) console.log(`[ChatAI] forgot ${n} line(s) deleted before`); })
+        .catch((e) => console.warn('[ChatAI] forgetting lines deleted before failed:', e.message))
+        // Relayed names whose notes were turned off before this release leave the Global and channel summaries once the
+        // same way, after those, so the boot catch-ups take the summaries' locks one at a time.
+        .then(() => require('./ai/relay-notes').catchUp())
         .then((n) => { if (n) console.log(`[ChatAI] took ${n} name(s) turned off before out of the shared summaries`); })
         .catch((e) => console.warn('[ChatAI] taking names turned off before out of the shared summaries failed:', e.message));
     require('./ai/person-memory').start();

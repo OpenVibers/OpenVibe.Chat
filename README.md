@@ -184,11 +184,16 @@ before changing behaviour.** Browser JavaScript does not change; nginx routes th
     timeline event cites), and the channel discovery does not count its lines, so a channel where only Off names talk is
     not picked before the others. A channel or room write that began before the Off drops what was taken out of the summary
     since it read it (`forgetWords.takenOut`), and a name turned off before this release is done once at boot
-    (`relayNotes.catchUp`, migration 0169).
+    (`relayNotes.catchUp`, migration 0171).
     A line taken out of the public log (a removal request a moderator approves, or a proven name at `/logs/mine`) leaves
     the global, channel and room summaries that quote it, their timeline events and the room's memory entries, in the same
     transaction; the job never reads it again, also after it is put back, nor a relayed line's chat copy that lands later
     (`server/ai/forget-words.js`). Lines taken out before this release are forgotten once at boot.
+    A line deleted for good leaves them the same way, in the delete's transaction: a moderator's delete, a purge by time or
+    of a person's or a relayed name's lines, a writer's own delete, and a room line's delete (also one taken back because
+    Media would not keep its file). The writer's own AI notes go with it (an account's, a relayed name's, an anon's), as with
+    a line taken out on request. Every earlier version of an edited line goes too. Lines deleted before this release are
+    forgotten once at boot, their writers' notes with them (migrations 0169, 0170).
     Somebody's hard moment is not content: a line in which a person writes that they are not safe, want to hurt or kill
     themselves, or are hurt goes into no AI note (Global, room, channel, profile, day notes, timeline, topics), nor do the
     same person's lines around it and the answers that repeat the matter; an answer from the model that speaks of it all the
@@ -1131,7 +1136,7 @@ left OpenVibe.Sites, and this repository's vhost serves it.
 Part of the [OpenVibe network](https://openvibe.network). Built in the open by [OpenVibers](https://github.com/OpenVibers).
 
 <!-- versions:start -->
-- openvibe-contracts: v0.521.0
+- openvibe-contracts: v0.522.0
 - openvibe-sdk: v0.266.0
 - openvibe-shared: v4.588.0
 <!-- versions:end -->

@@ -119,6 +119,10 @@ async function route(page, patterns, handle) {
     await page.send('Fetch.enable', { patterns: patterns.map((urlPattern) => ({ urlPattern, requestStage: 'Request' })) });
 }
 
+// What a page asks for in one load and not in the next: the bar's wallet takes its style only when the balances are still
+// in the bar as purse.js runs, a race of two answers (warm-up-chrome, 12-31: not in the warm-up, then in the check).
+const RACED = ['/shared/purse.css'];
+
 /**
  * Opens each of `urls` once, in a browser context of its own that is thrown away afterwards, before the checks open it.
  * A fresh server process minifies each script and style on its first request and blocks its event loop while it does
@@ -135,6 +139,7 @@ async function warm(browser, urls, { token, width = 1280, height = 800, timeout 
             await page.goto(url, { quietMs: 300, minMs: 0, maxMs: timeout });
             await until(page, `document.readyState === 'complete'`, { timeout, label: `${new URL(url).pathname} loaded (warm-up)` });
             await page.settle({ quietMs: 300, minMs: 0, maxMs: timeout });
+            for (const file of RACED) await fetch(new URL(file, url)).then((r) => r.arrayBuffer());
             await page.close();
         } finally { await ctx.dispose(); }
     }
