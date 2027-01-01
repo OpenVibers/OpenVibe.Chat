@@ -3596,24 +3596,31 @@ class ChatServer {
         const out = await this._heldFrame(data, room, opts);
         return out && { ...out, room };
     }
-    /** A held frame to the sockets of a room: as it is to its writer, marked to who moderates there, to nobody else. */
+    /**
+     * A held frame to the sockets of a room: as it is to its writer, marked to its streamer and their channel's moderators, to
+     * nobody else. What nobody may say is marked to nobody.
+     */
     async _sendHeld(held, msg, inRoom) {
-        const red = JSON.stringify({ ...JSON.parse(msg), held: { why: held.why } });
+        const frame = JSON.parse(msg), red = JSON.stringify({ ...frame, held: { why: held.why } });
+        const never = heldLines.never({ ...frame, message: frame.message && typeof frame.message === 'object' ? frame.message.message : frame.message });
         for (const [ws, client] of this.clients) {
             if (!inRoom(client) || ws.readyState !== WebSocket.OPEN || ws.bufferedAmount > MAX_SEND_BACKPRESSURE) continue;
-            const to = await this._heldToInRoom(client, held);
+            const to = await this._heldToInRoom(client, held, { never });
             if (to) ws.send(to === 'admin' ? red : msg);
         }
     }
-    async _heldToInRoom(client, held) {
-        if (client.user && await heldLines.moderates(client.user, held.room)) return 'admin';
-        const to = this._heldTo(client, held);
-        return to === 'admin' ? null : to;
+    async _heldToInRoom(client, held, { never = false } = {}) {
+        const to = this._heldTo(client, held, true);
+        if (to !== 'writer' && !never && client.user && await heldLines.moderates(client.user, held.room)) return 'admin';
+        return to;
     }
 
-    /** What a held line is to this socket: 'admin' (with its reason), 'writer' (as it is), or nothing. */
-    _heldTo(client, held) {
-        if (client.user && (permissions.isAdmin(client.user) || permissions.isOwner(client.user))) return 'admin';
+    /**
+     * What a held line is to this socket: 'admin' (with its reason), 'writer' (as it is), or nothing. An admin has a line in
+     * red only when it was said in Global itself: a line of a streamer's room (`held.room`) is its streamer's to decide.
+     */
+    _heldTo(client, held, inRoom = !!held.room) {
+        if (client.user && !inRoom && (permissions.isAdmin(client.user) || permissions.isOwner(client.user))) return 'admin';
         if (client.user) return Number(client.user.id) === Number(held.user_id) ? 'writer' : null;
         return held.anon_id && !held.user_id && client.anonId === held.anon_id ? 'writer' : null;
     }
@@ -3624,7 +3631,8 @@ class ChatServer {
      * `rooms`: also to a socket in one of Chat's rooms, as the mirror always did.
      */
     async _sendGlobal(data, frame, opts = {}) {
-        const held = await this._heldFrame(data, opts.room || null, opts);
+        const found = await this._heldFrame(data, opts.room || null, opts);
+        const held = found && { ...found, room: found.room || opts.room || null };
         if (frame.reply_to?.ref) {
             const [quoted] = await require('./reply-ref').hydrateRows([{ reply_to: frame.reply_to }], { global: true });
             frame = { ...frame, reply_to: quoted.reply_to };
@@ -3656,7 +3664,7 @@ class ChatServer {
             const global = !client.streamId && !client.channelUserId;
             const inRoom = !!room && ((room.channelUserId && client.channelUserId === room.channelUserId) || (room.streamId && client.streamId === room.streamId));
             if ((!global && !inRoom) || ws.readyState !== WebSocket.OPEN) continue;
-            const to = global ? this._heldTo(client, held) : await this._heldToInRoom(client, { ...held, room: room.channelUserId });
+            const to = global ? this._heldTo(client, { ...held, room: (room && room.channelUserId) || held.room || null }) : await this._heldToInRoom(client, { ...held, room: room.channelUserId });
             if (to !== 'writer') ws.send(to === 'admin' ? red : gone);
         }
     }

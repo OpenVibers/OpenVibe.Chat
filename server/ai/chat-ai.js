@@ -216,15 +216,16 @@ async function getVerifiedGlobalSummary() {
 // for it to end; a removal takes the claim before the summary too, so the order is the same). A row gone, or a read that
 // failed, writes nothing and answers null: the next pass reads without it.
 // events: a pass may narrow the new moments first (Global keeps only those that cite one of the lines it read).
-// prior: the summary as the run read it, when the AI was handed its memory and moments (a channel's run). If it was emptied
-// or written again since (server/ai/forget-room.js empties a channel summary that read a channel taken out of the log;
-// another run may have saved meanwhile), the answer may echo words that are gone now: nothing is written, and the next run
-// starts from the summary as it is.
+// prior: the summary as the run read it, when the AI was handed its memory and moments (a room's or a channel's run). If it
+// was emptied or written again since (server/ai/forget-room.js empties a channel summary that read a channel taken out of the
+// log; another run may have saved meanwhile), the answer may echo words that are gone now: nothing is written, and the next
+// run starts from the summary as it is. A relayed name turned Off is scrubbed out of the row without writing it again
+// (server/ai/relay-notes.js forgetShared): what was taken out of it since is dropped from the answer and the kept memory.
 async function _saveSummary(scope, subjectId, window, { rows, startedAt, parsed, priorMemory, prior = null, now, newCount, fields, events = (x) => x }) {
     const nowIso = _sqlTime(now);
     return await db.transaction(async () => {
         if ((await consent.roomRows(rows, { lock: true })).length !== rows.length) return null;
-        const g = await forgetWords.guard(db, scope, subjectId, { readIds: rows.map((r) => r.id), startedAt });
+        const forgot = await forgetWords.guard(db, scope, subjectId, { readIds: rows.map((r) => r.id), startedAt });
         // Under the summary's lock: a line of an OpenVibe.Live channel its owner took out while the AI was answering writes
         // nothing (the press empties the channel's summary under this lock, server/archive/mine.js forgetChannelAi).
         if (scope !== 'room' && await db.get(`SELECT 1 AS out FROM chat_messages cm WHERE cm.id = ANY(?) AND NOT ${liveChannelOn('cm')} LIMIT 1`,
@@ -235,6 +236,10 @@ async function _saveSummary(scope, subjectId, window, { rows, startedAt, parsed,
         const fresh = await db.getChatAiSummary(scope, subjectId, window);
         if (prior && (!fresh || Number(fresh.last_message_id || 0) < Number(prior.last_message_id || 0)
             || String(fresh.updated_at) !== String(prior.updated_at))) return null;
+        const gone = forgetWords.takenOut(prior, fresh);
+        const g = gone ? { text: (s) => gone.text(forgot.text(s)), timeline: (a) => gone.timeline(forgot.timeline(a)) } : forgot;
+        // What was taken out of the row since the read (gone) is looked for in the answer's new moments only: the row as it
+        // is now was scrubbed already, and a moment it kept (one sharing a removed moment's detail) stays.
         const added = g.timeline(events(_stampAdditions(parsed.timeline, nowIso, now)));
         const learned = g.text(parsed.memory || '');
         await db.addChatTimelineEvents(scope, subjectId, added);
@@ -242,7 +247,7 @@ async function _saveSummary(scope, subjectId, window, { rows, startedAt, parsed,
             scope, subject_id: subjectId, window,
             overview: _clip(g.text(parsed.recent_overview || ''), 2000),
             memory_json: _clip(learned || g.text(priorMemory), MEMORY_MAX_CHARS),
-            timeline_json: _mergeStamped(fresh ? fresh.timeline_json : '[]', added, g.timeline),
+            timeline_json: _mergeStamped(fresh ? fresh.timeline_json : '[]', added, forgot.timeline),
             message_count: (fresh ? (fresh.message_count || 0) : 0) + newCount,
             window_message_count: rows.length,
             window_end: nowIso,
@@ -387,7 +392,7 @@ async function _refreshRoom(room) {
 
     const newCount = _newSince(rows, prior);
     const learned = await _saveSummary('room', room.id, 'rolling', {
-        rows, startedAt, parsed, priorMemory, now, newCount,
+        rows, startedAt, parsed, priorMemory, prior, now, newCount,
         fields: { last_message_id: Number(room.max_id) || (rows[rows.length - 1] || {}).id || 0, window_label: windowLabel, window_start: windowStart },
     });
     if (learned === null) return false;
