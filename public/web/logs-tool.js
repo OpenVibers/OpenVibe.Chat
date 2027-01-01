@@ -68,6 +68,7 @@
     redraw();
   }
 
+  var fails = 0, later = null;
   function ask(words, cursor, fresh) {
     var mine = ++turn;
     if (ctl) ctl.abort();
@@ -93,7 +94,10 @@
         if (mine !== turn) return false;
         busy = false;
         root.removeAttribute('aria-busy');
-        watch();
+        // Not read: asked again by itself after 4, 8, 16 … seconds, at most a minute apart (the foot in view asked at once, without end).
+        clearTimeout(later);
+        fails = ok ? 0 : fails + 1;
+        if (ok) watch(); else { io.unobserve(foot); later = setTimeout(watch, Math.min(60000, 2000 * Math.pow(2, fails))); }
         return ok;
       });
   }
