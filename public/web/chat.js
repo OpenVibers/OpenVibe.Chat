@@ -722,7 +722,7 @@
     plainEdit(li, m);
   }
   function deleteRow(li, m) {
-    var f = li && li.querySelector('.oc-del form');
+    var f = li && li.querySelector('form.oc-del, .oc-del form');
     if (f) { if (f.requestSubmit) f.requestSubmit(); else f.submit(); return; }
     if (cfg.view === 'dm') {
       fetch('/api/dm/conversations/' + encodeURIComponent(cfg.conversation) + '/messages/' + encodeURIComponent(m.id), { method: 'DELETE', credentials: 'same-origin' })
