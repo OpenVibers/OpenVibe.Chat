@@ -111,6 +111,32 @@ t('Show this conversation: shown until covered again, or until the stream ends',
     assert.ok(!(await page(`/messages/${conv}`, ann)).includes('blue pot'), 'the next stream covers it again: shown ended with the last one');
 });
 
+t('independent-expiry: each shown conversation covers again after its own five idle minutes', async () => {
+    // Ann in two conversations (A with Bob, B with Carl), covering always. Reading B, covered or shown, does not
+    // extend A: A shown at 0 s, B checked at 240 s, A at 301 s is covered (it was read last 301 s ago).
+    const made = await api('POST', '/api/dm/conversations', carl, { user_ids: [ann.id] });
+    assert.strictEqual(made.status, 200, JSON.stringify(made.body));
+    const A = conv, B = made.body.conversation.id, s = 1000;
+    assert.ok(await cover.setMode(ann.id, 'always'));
+    cover._shown.delete(ann.id);
+    const base = Date.now();
+    cover.setShown(ann.id, A, true, base);
+    assert.strictEqual(await cover.coveredFor(ann.id, B, base + 240 * s), true, 'B was never shown: covered');
+    assert.strictEqual(await cover.coveredFor(ann.id, A, base + 301 * s), true, 'A idle 301 s: covered, whatever B did');
+    const r = await api('GET', `/api/dm/conversations/${A}/messages`, ann);
+    assert.deepStrictEqual(r.body, { messages: [], more: false, covered: true }, 'and its messages are not read');
+    // Both shown: reading A at 240 s keeps A shown and leaves B's own time alone; both idle past five minutes: covered.
+    cover.setShown(ann.id, A, true, base);
+    cover.setShown(ann.id, B, true, base);
+    assert.strictEqual(await cover.coveredFor(ann.id, A, base + 240 * s), false, 'A read at 240 s: still shown');
+    assert.strictEqual(await cover.coveredFor(ann.id, A, base + 480 * s), false, 'A read 240 s after its last read: still shown');
+    assert.strictEqual(await cover.coveredFor(ann.id, B, base + 301 * s), true, 'B idle 301 s: covered, whatever A did');
+    assert.strictEqual(await cover.coveredFor(ann.id, A, base + 781 * s), true, 'A idle 301 s: covered');
+    assert.strictEqual((await api('GET', `/api/dm/conversations/${B}/messages`, ann)).body.covered, true);
+    assert.ok(!cover._shown.has(ann.id), 'nothing shown is left behind');
+    await h.db.run('DELETE FROM dm_cover_settings WHERE user_id = ?', [ann.id]);
+});
+
 t('the eye: on the covered list, the last lines only when asked; the line about being live once a stream', async () => {
     await goLive(false, { endedAgoMs: cover.AFTER_MS + 60_000 });
     cover._seenLive.delete(ann.id);

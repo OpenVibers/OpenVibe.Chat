@@ -12,8 +12,9 @@
  * row keeps its name, picture, time and unread count and says "New message" when something is unread.
  *
  * A conversation opens covered too: no message is read for its page, its JSON or its socket frames (the writer's name
- * and "Show this conversation"). Shown, it stays shown until the cover ends or the person covers it again (kept in
- * this process only: a restart covers it again, never the other way).
+ * and "Show this conversation"). Shown, it stays shown until the cover ends, the person covers it again, or that
+ * conversation goes five minutes unread (each on its own time; kept in this process only: a restart covers it again,
+ * never the other way).
  *
  * Live means live on OpenVibe: Chat's copy of Live's streams (ctx_streams, kept by server/live-context.js), read on
  * every list, so a page that polls its list covers within its next poll without a reload; or live on Twitch, Kick or
@@ -28,7 +29,7 @@ const db = require('../db/database');
 const MODES = ['live', 'always', 'never'];
 const AFTER_MS = 5 * 60_000;
 const seenLive = new Map();   // user id -> the last time (ms) a read found them live
-const shown = new Map();      // user id -> { ids, at }: the conversations they chose to show while covered, last read at
+const shown = new Map();      // user id -> Map(conversation id -> last read at, ms): the conversations they chose to show while covered
 const told = new Set();       // people told "You're live, so messages are covered." in this stream
 
 const msOf = (s) => { if (!s) return NaN; const t = String(s); return Date.parse(/[zZ]|[+-]\d\d:?\d\d$/.test(t) ? t : `${t.replace(' ', 'T')}Z`); };
@@ -75,19 +76,21 @@ async function stateOf(userId) {
 /** Whether this conversation is covered for this reader now: covering, and not shown by them. */
 async function coveredFor(userId, conversationId, now = Date.now()) {
     if (!(await stateOf(userId)).on) return false;
-    const s = shown.get(Number(userId));
-    // Nothing read for five minutes: the stream may have ended and started again unseen, so it covers again.
-    if (s && now - s.at > AFTER_MS) { shown.delete(Number(userId)); return true; }
-    if (s) s.at = now;
-    return !(s && s.ids.has(Number(conversationId)));
+    const id = Number(userId), conv = Number(conversationId), s = shown.get(id);
+    const at = s && s.get(conv);
+    if (at === undefined) return true;
+    // This conversation not read for five minutes: the stream may have ended and started again unseen, so it covers
+    // again. Each shown conversation keeps its own time: reading another one (covered or shown) does not extend it.
+    if (now - at > AFTER_MS) { s.delete(conv); if (!s.size) shown.delete(id); return true; }
+    s.set(conv, now);
+    return false;
 }
 
 /** "Show this conversation" (on) or cover it again (off). */
-function setShown(userId, conversationId, on) {
-    const id = Number(userId), s = shown.get(id) || { ids: new Set(), at: 0 };
-    if (on) s.ids.add(Number(conversationId)); else s.ids.delete(Number(conversationId));
-    s.at = Date.now();
-    if (s.ids.size) shown.set(id, s); else shown.delete(id);
+function setShown(userId, conversationId, on, now = Date.now()) {
+    const id = Number(userId), s = shown.get(id) || new Map();
+    if (on) s.set(Number(conversationId), now); else s.delete(Number(conversationId));
+    if (s.size) shown.set(id, s); else shown.delete(id);
 }
 
 /** True once per stream: the list says "You're live, so messages are covered." the first time it covers for a stream. */
