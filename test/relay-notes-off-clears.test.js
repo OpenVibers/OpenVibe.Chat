@@ -178,4 +178,40 @@ t('a name turned off before this release leaves the channel summary once, at the
     assert.strictEqual(await relayNotes.catchUp(), 0);
 });
 
+// Off while the channel summary is being written, when the name's moment and Alice's share a detail: the write drops the
+// name's moment and its echo, and keeps Alice's moment and hers.
+t('off while a channel summary is being written: a moment sharing a detail with the name\'s stays', async () => {
+    let ch = 990110;
+    async function run({ off, detail, echo }) {
+        const CH = ch++;
+        const say = (o, ago) => db.run(`INSERT INTO chat_messages (user_id, username, message, message_type, is_global, channel_user_id, timestamp, subject_id, source_platform)
+            VALUES (?, ?, ?, 'chat', 0, ?, ?, ?, ?)`, [o.user ? o.user.id : null, o.username || o.user.username, o.text, CH, sqliteNow(-ago), o.user ? o.user.subject_id : null, o.platform || null]);
+        await say({ username: '[Twitch] QuietFan', platform: 'twitch', text: 'quietfan juggles crimson marmots' }, 3600e3);
+        for (let i = 0; i < 30; i++) await say({ user: alice, text: `alice chats along ${i}` }, 600e3 - i * 1000);
+        await db.run(`INSERT INTO chat_ai_summaries (scope, subject_id, "window", overview, memory_json, timeline_json, window_start, last_message_id)
+            VALUES ('channel', ?, 'rolling', 'Alice chats.', 'Alice chats along.', ?, ?, 0)`, [CH, JSON.stringify([
+            { ts: sqliteNow(-3600e3), label: 'quietfan juggles crimson marmots', detail: 'During the show' },
+            { ts: sqliteNow(-3000e3), label: 'Alice paints lighthouses', detail: detail }]), sqliteNow(-7200e3)]);
+        aiClient._setClient({ runs: { create: async (workflow, input) => {
+            if (off) await save(plain, 'twitch/quietfan', 'off');
+            const timeline = echo ? input.recent_labels.map((label) => ({ label, detail: 'During the show', mins_ago: 0 })) : [];
+            return { run: { status: 'succeeded', output: { recent_overview: 'Alice chats.', memory: 'Alice chats along.', timeline } } };
+        } } });
+        try { assert.strictEqual(await chatAi._refreshChannel({ channel_id: CH }), true); } finally { aiClient._reset(); }
+        if (off) await save(plain, 'twitch/quietfan', 'public');
+        const row = await db.getChatAiSummary('channel', CH, 'rolling');
+        const events = await db.all("SELECT label FROM chat_timeline_events WHERE scope = 'channel' AND subject_id = ?", [CH]);
+        return { labels: JSON.parse(row.timeline_json).map((e) => e.label), events: events.map((e) => e.label) };
+    }
+    const MARMOT = 'quietfan juggles crimson marmots', ALICE = 'Alice paints lighthouses';
+    // The reviewer's case: the AI answers no moment of its own.
+    assert.deepStrictEqual((await run({ off: true, detail: 'During the show' })).labels, [ALICE], 'shared detail: Alice alone');
+    assert.deepStrictEqual((await run({ off: true, detail: 'Later on' })).labels, [ALICE], 'distinct detail: Alice alone');
+    assert.deepStrictEqual((await run({ off: false, detail: 'During the show' })).labels, [MARMOT, ALICE], 'no Off: both');
+    // The AI echoes both moments with the shared detail: the name's echo goes, Alice's is kept.
+    const echoed = await run({ off: true, detail: 'During the show', echo: true });
+    assert.deepStrictEqual(echoed.labels, [ALICE, ALICE], JSON.stringify(echoed));
+    assert.deepStrictEqual(echoed.events, [ALICE], JSON.stringify(echoed));
+});
+
 t.run(() => h && h.close());

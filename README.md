@@ -183,7 +183,8 @@ before changing behaviour.** Browser JavaScript does not change; nginx routes th
     transaction (`forgetShared`: its lines of the last 14 days, those in a channel summary's window, and older lines a
     timeline event cites), and the channel discovery does not count its lines, so a channel where only Off names talk is
     not picked before the others. A channel or room write that began before the Off drops what was taken out of the summary
-    since it read it (`forgetWords.takenOut`), and a name turned off before this release is done once at boot
+    since it read it from the moments it adds (`forgetWords.takenOut`), and keeps the moments the summary still holds (one
+    sharing a removed moment's detail stays), and a name turned off before this release is done once at boot
     (`relayNotes.catchUp`, migration 0175).
     A line taken out of the public log (a removal request a moderator approves, or a proven name at `/logs/mine`) leaves
     the global, channel and room summaries that quote it, their timeline events and the room's memory entries, in the same

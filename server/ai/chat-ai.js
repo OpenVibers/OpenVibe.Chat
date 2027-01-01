@@ -238,6 +238,8 @@ async function _saveSummary(scope, subjectId, window, { rows, startedAt, parsed,
             || String(fresh.updated_at) !== String(prior.updated_at))) return null;
         const gone = forgetWords.takenOut(prior, fresh);
         const g = gone ? { text: (s) => gone.text(forgot.text(s)), timeline: (a) => gone.timeline(forgot.timeline(a)) } : forgot;
+        // What was taken out of the row since the read (gone) is looked for in the answer's new moments only: the row as it
+        // is now was scrubbed already, and a moment it kept (one sharing a removed moment's detail) stays.
         const added = g.timeline(events(_stampAdditions(parsed.timeline, nowIso, now)));
         const learned = g.text(parsed.memory || '');
         await db.addChatTimelineEvents(scope, subjectId, added);
@@ -245,7 +247,7 @@ async function _saveSummary(scope, subjectId, window, { rows, startedAt, parsed,
             scope, subject_id: subjectId, window,
             overview: _clip(g.text(parsed.recent_overview || ''), 2000),
             memory_json: _clip(learned || g.text(priorMemory), MEMORY_MAX_CHARS),
-            timeline_json: _mergeStamped(fresh ? fresh.timeline_json : '[]', added, g.timeline),
+            timeline_json: _mergeStamped(fresh ? fresh.timeline_json : '[]', added, forgot.timeline),
             message_count: (fresh ? (fresh.message_count || 0) : 0) + newCount,
             window_message_count: rows.length,
             window_end: nowIso,

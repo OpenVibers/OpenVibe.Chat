@@ -283,7 +283,14 @@ function takenOut(before, now) {
     }
     const tl = (row) => { try { const a = JSON.parse((row && row.timeline_json) || '[]'); return Array.isArray(a) ? a.filter(Boolean) : []; } catch { return []; } };
     const keptTl = new Set(tl(now).map((e) => JSON.stringify([e.label, e.detail])));
-    for (const e of tl(before)) if (!keptTl.has(JSON.stringify([e.label, e.detail]))) pieces.push(e.label, e.detail);
+    // A label or detail a kept moment still holds ("During the show" on another's moment too) did not quote what was taken
+    // out (the scrub drops a moment when its label or its detail quotes a line): it is not looked for, or it would take the
+    // kept moment, and every echo of it, along.
+    const keptPiece = new Set(tl(now).flatMap((e) => [norm(e.label), norm(e.detail)]).filter(Boolean));
+    for (const e of tl(before)) {
+        if (keptTl.has(JSON.stringify([e.label, e.detail]))) continue;
+        for (const p of [e.label, e.detail]) if (!keptPiece.has(norm(p))) pieces.push(p);
+    }
     const texts = pieces.filter((p) => norm(p));
     if (!texts.length) return null;
     // The pieces are whole sentences already: a sentence of the answer goes when it quotes one, and the next one stays (the
