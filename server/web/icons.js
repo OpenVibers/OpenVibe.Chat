@@ -56,6 +56,8 @@ const ICONS = {
     hand: svg(glyphs.path('hand')),
     eye: svg(glyphs.path('eye')),
     eyeOff: svg(glyphs.path('eyeOff')),
+    // The Logs place on the rail (12-31): the log as a scroll, a glyph no other place there wears.
+    logs: svg(glyphs.path('scroll')),
 };
 
 module.exports = { ICONS };

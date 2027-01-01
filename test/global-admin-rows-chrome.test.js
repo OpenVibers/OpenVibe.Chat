@@ -1,7 +1,8 @@
 'use strict';
 /**
- * One more view choice for an admin (server/web/admin-rows.js; the owner, 2026-12-28): on Global beside the filters and in a
- * channel's room in its head, the red rows on an admin's own screen or not. In Chrome, on the real pages: on by default, off
+ * One more view choice for an admin (server/web/admin-rows.js; the owner, 2026-12-28): on Global beside the filters, the red
+ * rows on an admin's own screen or not. A streamer's room has neither for an admin: its held lines are its streamer's
+ * (server/chat/held-lines.js; the owner, 12-31). In Chrome, on the real pages: on by default, off
  * at once (gone, not merely hidden behind a layout rule) with the lines around them still grouped under their writer's name,
  * still off after a reload before the rows are drawn, on again. At 390 (touch) and 1280 (mouse), dark and light: a 44 px
  * target and no sideways scroll. A viewer's page, a guest's and a streamer's do not contain the switch.
@@ -43,7 +44,7 @@ const STATE = `(() => {
     h.addChannel(streamer.id, {});
     await h.ctx.sync();
     const say = async (u, message, extra = {}) => (await db.saveChatMessage({ message_type: 'chat', is_global: true, user_id: u.id, username: u.username, message, ...extra })).lastInsertRowid;
-    // Global: one red line inside bob's run, and one that starts carol's run.
+    // Global: one red line inside bob's run, and one that starts carol's run; both red on an admin's Global, the room's not.
     await say(bob, 'bob one');
     const red = [await say(bob, 'bob two'), await say(carol, 'carol first')];
     await say(carol, 'carol again');
@@ -57,15 +58,16 @@ const STATE = `(() => {
 
     let browser;
     try {
-        // Nobody else's markup carries it: not a viewer's, a guest's or a streamer's, on either page; an admin's does.
+        // Nobody else's markup carries it: not a viewer's, a guest's or a streamer's, on either page; an admin's Global does,
+        // and a streamer's room not even for an admin.
         for (const path of ['/', '/channel/astreamer']) {
-            for (const who of [viewer, null, streamer]) {
+            for (const who of [viewer, null, streamer, ...(path === '/' ? [] : [admin])]) {
                 const html = (await h.http('GET', path, { headers: who ? { cookie: 'ov_token=' + who.token } : {} })).text;
                 for (const mark of MARKS) assert.ok(!html.includes(mark), `${path} for ${who ? who.username : 'a guest'} has no ${mark}`);
             }
-            const mine = (await h.http('GET', path, { headers: { cookie: 'ov_token=' + admin.token } })).text;
-            assert.ok(MARKS.every((mark) => mine.includes(mark)), path + ': an admin has it');
         }
+        const mine = (await h.http('GET', '/', { headers: { cookie: 'ov_token=' + admin.token } })).text;
+        assert.ok(MARKS.every((mark) => mine.includes(mark)), 'Global: an admin has it');
 
         browser = await b.launch({ args: ['--no-proxy-server', '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1'] });
         for (const [width, scheme] of [[390, 'dark'], [1280, 'light'], [390, 'light'], [1280, 'dark']]) {
@@ -94,33 +96,29 @@ const STATE = `(() => {
                 let s = await p.evaluate(STATE);
                 assert.equal(s.pressed, 'true', label + ': on by default');
                 assert.ok(s.box.w >= 44 && s.box.h >= 44 && s.box.right <= width + 1 && s.sideways <= 1, label + ': fits ' + JSON.stringify(s));
-                assert.deepEqual([s.held, s.neighbours, s.carolFirst, s.kept], [[true, true, true], [true, true, true], false, null], label + ' on ' + JSON.stringify(s));
+                assert.deepEqual([s.held, s.neighbours, s.carolFirst, s.kept], [[true, true], [true, true, true], false, null], label + ' on ' + JSON.stringify(s));
 
                 await press();
                 s = await p.evaluate(STATE);   // at once: no wait, no reload
-                assert.deepEqual([s.pressed, s.held, s.neighbours, s.kept], ['false', [false, false, false], [true, true, true], 'off'], label + ' off ' + JSON.stringify(s));
+                assert.deepEqual([s.pressed, s.held, s.neighbours, s.kept], ['false', [false, false], [true, true, true], 'off'], label + ' off ' + JSON.stringify(s));
                 assert.ok(s.carolFirst && s.carolName, label + ': carol\'s next line has her name again ' + JSON.stringify(s));
 
                 await p.goto(origin + '/');
                 await b.eventually(async () => assert.ok(await p.evaluate('!!document.querySelector(".oc-feed.is-grouped .oc-msg.is-first")')), { timeout: 8000 });
                 s = await p.evaluate(STATE);
-                assert.deepEqual([s.offAtParse, s.pressed, s.held, s.carolFirst, s.carolName], [true, 'false', [false, false, false], true, true], label + ' kept after a reload ' + JSON.stringify(s));
+                assert.deepEqual([s.offAtParse, s.pressed, s.held, s.carolFirst, s.carolName], [true, 'false', [false, false], true, true], label + ' kept after a reload ' + JSON.stringify(s));
 
                 await press();
                 s = await p.evaluate(STATE);
-                assert.deepEqual([s.pressed, s.held, s.neighbours, s.carolFirst, s.kept], ['true', [true, true, true], [true, true, true], false, null], label + ' on again ' + JSON.stringify(s));
+                assert.deepEqual([s.pressed, s.held, s.neighbours, s.carolFirst, s.kept], ['true', [true, true], [true, true, true], false, null], label + ' on again ' + JSON.stringify(s));
 
-                // The channel's room: the same choice in its head, read from the same place.
-                await press();
+                // A streamer's room: what it holds is its streamer's, so an admin has no red row there and no switch.
                 await p.goto(origin + '/channel/astreamer');
                 const roomRows = `[...document.querySelectorAll('#oc-feed .oc-msg')].map((li) => [li.querySelector('.oc-text').textContent.trim(), li.getClientRects().length > 0])`;
-                await b.eventually(async () => assert.ok(await p.evaluate('!!document.querySelector("#oc-feed .oc-msg.oc-held")')), { timeout: 8000 });
-                assert.deepEqual(await p.evaluate(roomRows), [['room one', true], ['room two', false], ['room three', true]], label + ': room, off');
+                await b.eventually(async () => assert.equal((await p.evaluate(roomRows)).length, 2), { timeout: 8000 });
+                assert.deepEqual(await p.evaluate(roomRows), [['room one', true], ['room three', true]], label + ': room');
                 s = await p.evaluate(STATE);
-                assert.ok(s.pressed === 'false' && s.box.w >= 44 && s.box.h >= 44 && s.box.right <= width + 1 && s.sideways <= 1, label + ': room head ' + JSON.stringify(s));
-                await press();
-                assert.deepEqual(await p.evaluate(roomRows), [['room one', true], ['room two', true], ['room three', true]], label + ': room, on');
-                assert.equal(await p.evaluate("localStorage.getItem('oc-admin-rows')"), null);
+                assert.ok(s.pressed === null && s.sideways <= 1, label + ': no switch in the room head ' + JSON.stringify(s));
             } finally { await p.close(); await ctx.dispose(); }
         }
 
@@ -132,7 +130,7 @@ const STATE = `(() => {
         await b.eventually(async () => assert.ok(await p.evaluate('!!document.querySelector(".oc-feed .oc-msg")')), { timeout: 8000 });
         assert.deepEqual(await p.evaluate(`[!!document.querySelector('[data-oc-admin-rows], .oc-msg.oc-held'), document.documentElement.outerHTML.includes('Hidden from viewers')]`), [false, false]);
         await p.close(); await ctx.dispose();
-        console.log('global-admin-rows-chrome: on, off at once, kept after a reload, on again; Global and a channel room; 390/1280 dark/light; nobody else has it');
+        console.log('global-admin-rows-chrome: on, off at once, kept after a reload, on again; none in a streamer\'s room; 390/1280 dark/light; nobody else has it');
     } finally {
         if (browser) await browser.close();
         await h.close();

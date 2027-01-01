@@ -520,7 +520,7 @@ ${about ? `<p>${esc(about)}</p>
         // Not the lines of people this reader blocked on the network (chat/network-blocks.js).
         const hidden = actor.kind === 'user' ? await require('../chat/network-blocks').blockedUserIds(actor.user) : new Set();
         // And not what OpenVibe's global room does not show of other rooms' lines (chat/global-standard.js).
-        // Its racist lines are held back: a signed-in writer still finds their own, an admin finds them all, in red (chat/held-lines.js).
+        // Held lines: a signed-in writer still finds their own, an admin those said in Global itself, in red (chat/held-lines.js).
         const mine = await heldLines.forReader({ messages, more: historyMore }, heldLines.readerOf(actor.kind === 'user' ? actor.user : null, null), { before: message ? message + 24 : null });
         const shown = heldLines.stamp(mine.messages.map((m) => ({ ...m })), mine.marks)
             // 12-16: the announcements Global carries (live, a saved broadcast, updates, a Rundown story) show as their cards.
@@ -729,6 +729,9 @@ ${foldBlock({ id: 'more', head: '<h2 id="oc-h-more">More on OpenVibe</h2>', html
         return `<li class="oc-row${unread ? ' oc-unread' : ''}${covered ? ' oc-row-covered' : ''}"${covered ? ` data-conv="${Number(covered)}"` : ''}><a href="${esc(href)}">${ui.initials(title, personPresence, { avatarUrl })}<span class="oc-row-main"><span class="oc-row-top"><strong${who ? nameAttr(who, who.username) : ''}>${esc(title)}</strong>${badge}${t.text ? `<time datetime="${t.iso}">${esc(t.text)}</time>` : ''}</span>`
             + `<span class="oc-row-sub">${bar}<span class="oc-cover-says">${esc(preview)}</span>${unread ? `<span class="oc-dot" aria-label="${unread} new">${unread > 9 ? '9+' : unread}</span>` : ''}</span></span></a></li>`;
     };
+    // ── Logs (the rail's place): the public log as a tool in the app (./logs-tool.js) ──
+    require('./logs-tool').mountLogsTool(router, { config, page, viewerOf });
+
     // ── Activity (the bottom bar's fourth place): what is waiting for you, in one page. People who asked to be your
     // friend, conversations with something new, and the channels and rooms with unread messages, each a row that opens
     // the place. Nothing waiting is said as that, with the two places most people go next. ──
@@ -2284,7 +2287,7 @@ ${notice('ok', 'Copy the secret now: it is not shown again. Anyone with the addr
                 body: `<div class="oc-channel-page">${shell.shell({
                     side: '<button type="button" class="oc-channel-return" data-oc-panel="main">Back to channel chat</button>' + shell.sideHome({ dms: [], friends: null, requests: null, you: me ? { name: me.display_name || me.username, status: 'Online', avatarUrl: me.avatar_url || '' } : null }),
                     sideLabel: 'Home',
-                    main: `${ui.head({ title: `<span${nameAttr({ subject: owner.subject_id }, owner.username)}>${esc(name)}</span>`, sub: liveRow && liveRow.is_live ? '<span id="oc-channel-status">Live now</span>' : `<span id="oc-channel-status">@${esc(owner.username)}</span>`, avatar, actions: [require('./admin-rows').switchHtml(me), '<button type="button" class="oc-button oc-tolist oc-channel-nav" data-oc-panel="side" aria-expanded="false">All chats</button>'], cls: 'oc-dm-head' })}
+                    main: `${ui.head({ title: `<span${nameAttr({ subject: owner.subject_id }, owner.username)}>${esc(name)}</span>`, sub: liveRow && liveRow.is_live ? '<span id="oc-channel-status">Live now</span>' : `<span id="oc-channel-status">@${esc(owner.username)}</span>`, avatar, actions: ['<button type="button" class="oc-button oc-tolist oc-channel-nav" data-oc-panel="side" aria-expanded="false">All chats</button>'], cls: 'oc-dm-head' })}
 <ol class="oc-feed oc-room-feed" id="oc-feed" aria-live="polite" aria-label="Channel chat">${rows.slice().reverse().map((m) => globalMessage(m, { typed: true })).join('\n') || '<li class="oc-empty oc-muted">No messages yet.</li>'}</ol>
 <p class="oc-muted oc-channel-note" id="oc-channel-note" role="status" hidden></p>
 ${composer}`,

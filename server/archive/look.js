@@ -62,6 +62,15 @@ const CSS = `.ov-logs{--l:color-mix(in srgb,currentColor 13%,transparent);--soft
 .ov-logs-by b{font-size:1.05rem}
 .ov-logs-by span{color:var(--dim);font-size:.9rem}
 .ov-logs-acts,.ov-logs-nav{display:flex;flex-wrap:wrap;gap:.5rem;margin:1rem 0 0}
+.ov-logs-oops{max-width:34rem;margin:clamp(1.5rem,8vh,5rem) auto 2rem;text-align:center}
+.ov-logs-oops .ov-logs-acts{justify-content:center}
+.ov-logs-oops-lines{display:grid;gap:.6rem;width:min(16rem,70%);margin:0 auto 1.4rem}
+.ov-logs-oops-lines i{display:block;height:2.1rem;border-radius:1.05rem;background:color-mix(in srgb,var(--text-primary,#eef) 9%,transparent)}
+.ov-logs-oops-lines i:nth-child(1){width:72%}
+.ov-logs-oops-lines i:nth-child(2){background:none;border:2px dashed color-mix(in srgb,var(--accent,#6ea8fe) 70%,transparent);height:calc(2.1rem - 4px)}
+.ov-logs-oops-lines i:nth-child(3){width:58%}
+html:not([data-ov-motion=off]) .ov-logs-oops-lines i:nth-child(2){animation:ov-logs-oops 2.6s ease-in-out infinite alternate}
+@keyframes ov-logs-oops{from{opacity:.35;transform:translateX(0)}to{opacity:1;transform:translateX(calc(.5rem*var(--ov-move,1)))}}
 .ov-logs .ov-logs-chip{display:inline-flex;align-items:center;gap:.45rem;min-height:2.75rem;padding:0 .95rem;border:1px solid var(--l);border-radius:999px;background:transparent;color:inherit;font:inherit;font-size:.92rem;cursor:pointer}
 .ov-logs .ov-logs-chip:hover,.ov-logs .ov-logs-chip:focus-visible{background:var(--soft);text-decoration:none}
 .ov-logs-nav{margin:1.4rem 0 0}
@@ -251,20 +260,20 @@ function authorHtml(m, tz = null) {
 /** Covered words (server/archive/blackouts.js) as a bar, with a name for a screen reader. Takes escaped text. */
 const bars = (safe) => safe.split(BAR).join(`<span class="ov-logs-black" role="img" aria-label="covered" title="Covered: private">${BAR}</span>`);
 
-/** Escape text, then mark the (escaped) query's matches. Split/join keeps escaping honest. */
+/** Escape text, then mark each word of the query where it stands (the search matches words, not the phrase: 12-31, the
+ * Logs tool lights every word it found). The text is split before it is escaped, so a word never matches inside an
+ * escape ("amp" lit "&amp;" in two). */
 function markedText(text, q) {
-    const safe = esc(text || '');
-    const needle = q ? esc(String(q).trim()) : '';
-    if (!needle) return safe;
-    const lower = safe.toLowerCase(), want = needle.toLowerCase();
+    const raw = String(text || '');
+    const words = [...new Set(String(q || '').trim().toLowerCase().split(/\s+/).filter(Boolean))].sort((a, b) => b.length - a.length);
+    if (!words.length) return esc(raw);
+    const find = new RegExp(words.map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|'), 'gi');
     let out = '', i = 0;
-    for (;;) {
-        const at = lower.indexOf(want, i);
-        if (at < 0) { out += safe.slice(i); break; }
-        out += `${safe.slice(i, at)}<mark>${safe.slice(at, at + needle.length)}</mark>`;
-        i = at + needle.length;
+    for (const hit of raw.matchAll(find)) {
+        out += `${esc(raw.slice(i, hit.index))}<mark>${esc(hit[0])}</mark>`;
+        i = hit.index + hit[0].length;
     }
-    return out;
+    return out + esc(raw.slice(i));
 }
 
 /** Where a line was said: { key, name, href, platform }. A channel on an outside platform links to its day. */

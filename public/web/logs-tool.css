@@ -1,0 +1,46 @@
+/* openvibe.chat — Logs, the rail's place (server/web/logs-tool.js): one search field held at the top of the column, the
+   lines under it as /logs draws them (server/archive/look.js CSS), older ones as the end comes near. One column, read
+   width on a computer; the whole width on a phone. Theme tokens only. */
+.oc-logs { max-width: 52rem; margin: 0 auto; }
+.oc-logs-head { display: flex; align-items: center; gap: 8px; min-height: 48px; }
+.oc-logs-head h1 { flex: 1; min-width: 0; margin: 0; font-size: 1.35rem; line-height: 1.2; }
+.oc-logs-pub, .oc-logs-more { display: inline-flex; align-items: center; gap: 6px; min-height: 44px; padding: 0 12px; border-radius: 999px; color: var(--oc-muted); text-decoration: none; font-size: .9rem; }
+.oc-logs-pub:hover, .oc-logs-pub:focus-visible, .oc-logs-more:hover, .oc-logs-more:focus-visible { background: var(--oc-panel-2); color: var(--oc-text); }
+.oc-logs-pub .oc-i, .oc-logs-more .oc-i { width: 18px; height: 18px; }
+
+/* The field stays in reach while the lines scroll under it. */
+.oc-logs-find { position: sticky; top: -12px; z-index: 2; display: flex; gap: 8px; margin: 0 -4px; padding: 8px 4px; background: var(--oc-panel); }
+.oc-logs-field { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; min-height: 44px; padding: 0 12px; border: 1px solid var(--oc-line); border-radius: 999px; background: var(--oc-panel-2); color: var(--oc-muted); cursor: text; }
+.oc-logs-field:focus-within { border-color: var(--oc-accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--oc-accent) 22%, transparent); }
+.oc-logs-field .oc-i { flex: none; width: 18px; height: 18px; }
+.oc-logs-field input { flex: 1; min-width: 0; height: 42px; margin: 0; padding: 0; border: 0; background: none; color: var(--oc-text); font: inherit; font-size: 1rem; outline: 0; }
+.oc-logs-field input::-webkit-search-cancel-button { cursor: pointer; }
+.oc-logs-field kbd { flex: none; min-width: 22px; padding: 1px 6px; border: 1px solid var(--oc-line); border-radius: 6px; font: 600 .78rem/1.4 inherit; text-align: center; color: var(--oc-muted); }
+.oc-logs-field:focus-within kbd { visibility: hidden; }
+.oc-logs-go { flex: none; min-height: 44px; padding: 0 18px; border: 0; border-radius: 999px; background: var(--oc-accent); color: var(--oc-on-accent); font: inherit; font-weight: 700; cursor: pointer; }
+.oc-logs-go:focus-visible { outline: 2px solid var(--oc-text); outline-offset: 2px; }
+.oc-logs-say { margin: 4px 2px 8px; color: var(--oc-muted); font-size: .88rem; }
+.oc-logs[aria-busy="true"] .oc-logs-say::after { content: " …"; }
+
+/* The lines: /logs's look, in the column's width. */
+.oc-logs .oc-logs-lines { max-width: none; padding: 0; color: var(--oc-text); }
+.oc-logs .ov-logs-line { scroll-margin: 72px 0 24px; }
+.oc-logs .ov-logs-line:focus { outline: 0; }
+.oc-logs .ov-logs-line:focus-visible { outline: 2px solid var(--oc-accent); outline-offset: -2px; background: color-mix(in srgb, var(--oc-accent) 10%, transparent); }
+.oc-logs-foot { display: flex; justify-content: center; min-height: 44px; margin: 12px 0 0; font-size: .88rem; }
+.oc-logs-foot .oc-muted { align-self: center; }
+
+/* Lines that came in ease in, when the site's motion is on. */
+html:not([data-ov-motion="off"]) .oc-logs .is-new { animation: oc-logs-in .24s ease-out both; }
+@keyframes oc-logs-in { from { opacity: 0; transform: translateY(6px); } }
+@media (prefers-reduced-motion: reduce) { html:not([data-ov-motion="on"]) .oc-logs .is-new { animation: none; } }
+
+/* A touch screen has no "/" key to press; a phone gives the field the width and keeps the way to the list. */
+@media (pointer: coarse), (max-width: 760px) { .oc-logs-field kbd { display: none; } }
+@media (max-width: 760px) {
+  .oc-logs-head h1 { font-size: 1.2rem; }
+  .oc-logs-pub span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  .oc-logs-pub { width: 44px; justify-content: center; padding: 0; }
+  .oc-logs-find { top: -14px; margin: 0 -16px; padding: 8px 16px; }
+  .oc-logs-go { padding: 0 14px; }
+}
