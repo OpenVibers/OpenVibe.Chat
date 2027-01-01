@@ -29,7 +29,7 @@ const tally = "(() => ({ cards: document.querySelectorAll('#oc-feed > .oc-global
     "nested: document.querySelectorAll('.oc-global-room-lines .oc-msg').length, " +
     "visibleAi: Array.from(document.querySelectorAll('.oc-global-room .chat-ai-badge')).filter(x => x.getClientRects().length).length, " +
     "overflow: Math.max(0, document.documentElement.scrollWidth - document.documentElement.clientWidth), " +
-    "faded: document.querySelectorAll('.oc-global-room-fade').length }))()";
+    "folds: document.querySelectorAll('.oc-global-room[data-room-fold]').length }))()";
 const wire = (origin, id, text, ai = false) => ({ type: 'chat', id, message_type: 'chat', message: text,
     username: ai ? 'luckymuffin42' : 'Speaker', timestamp: '2026-12-19T11:00:00Z',
     is_global: origin === 'global', ...(ai ? { source_platform: 'ai' } : {}),
@@ -107,7 +107,8 @@ function mockWire(realHistory = false) {
             assert.equal(r.status, 200, html.slice(0, 300));
             assert.equal((html.match(/class="oc-global-room"/g) || []).length, 1);
             assert.match(html, /class="oc-global-room-link" href="https:\/\/openvibe\.live\/u\/[^"]+" target="_blank" rel="noopener">in GraveGateKeeper’s room/);
-            assert.match(html, /<details class="oc-global-room-disclosure"><summary class="oc-global-room-toggle">\+3 more from GraveGateKeeper’s room<\/summary>/);
+            // The newest of the five is on the card; the four before it wait under one slim line with their writers' faces.
+            assert.match(html, /<details class="oc-global-room-disclosure"><summary class="oc-global-room-toggle"><span class="oc-global-room-faces" aria-hidden="true">(<i class="oc-global-room-face"><\/i>){1,3}<\/span><span class="oc-global-room-say"><span class="oc-global-room-n">4<\/span><span class="oc-global-room-what"> earlier in GraveGateKeeper’s room<\/span><\/span><\/summary>/);
             assert.doesNotMatch(html, /oc-global-room-fade|class="oc-msg" hidden data-id/);
             assert.doesNotMatch(html, /oc-global-room-count|oc-global-room-preview/);
             assert.doesNotMatch(html, /Unbound row must not show|Unbound AI must not become Global/);
@@ -183,11 +184,11 @@ function mockWire(realHistory = false) {
                     const img = await pg.send('Page.captureScreenshot', { format: 'png', clip });
                     fs.writeFileSync(path.join(shots, theme + '-' + state + '.png'), Buffer.from(img.data, 'base64'));
                 };
-                assert.deepEqual(await view(tally), { cards: 1, global: 3, shown: 4, nested: 5, visibleAi: 1, overflow: 0, faded: 1 });
-                assert.deepEqual(await view(visible), [true, true, true, false, false]);
+                assert.deepEqual(await view(tally), { cards: 1, global: 3, shown: 4, nested: 5, visibleAi: 0, overflow: 0, folds: 1 });
+                assert.deepEqual(await view(visible), [false, false, false, false, true], 'the newest line is the one shown');
                 assert.equal(await view(room + ".querySelector('details') === null"), true);
-                assert.equal(await view("getComputedStyle(" + room + ").backgroundColor"), 'rgba(0, 0, 0, 0)');
-                assert.match(await view("getComputedStyle(" + room + ".querySelector('.oc-global-room-fade')).maskImage"), /40%/);
+                assert.equal(await view("getComputedStyle(" + room + ").borderTopWidth"), '0px', 'the card is a shade, not a border inside a border');
+                assert.equal(await view("getComputedStyle(" + room + ").maskImage"), 'none', 'no fade over its words');
                 const checkRoomLink = async (card) => {
                     assert.deepEqual(await view(`(() => {
                         const link = ${card}.querySelector('.oc-global-room-link');
@@ -198,14 +199,14 @@ function mockWire(realHistory = false) {
                 await checkRoomLink(room);
                 assert.equal(await view(room + ".querySelectorAll('.oc-global-room-link').length"), 1);
                 assert.ok(await view(room + ".querySelector('.oc-spoiler') !== null"), 'normal room text retains its spoiler control');
-                assert.equal(await view(toggle + '.textContent'), '+3 more from GraveGateKeeper’s room');
+                assert.equal(await view(toggle + '.textContent'), '4 earlier in GraveGateKeeper’s room');
                 await shot('collapsed');
                 await view("document.documentElement.dataset.ovMotion = 'reduced'");
-                await view(room + ".querySelector('.oc-global-room-fade').click()");
+                await view(toggle + '.click()');
                 assert.deepEqual(await view(visible), [true, true, true, true, true]);
-                assert.equal(await view(toggle + '.textContent'), 'Show less');
-                assert.equal(await view(room + ".querySelector('ol').__roomAnimation.effect.getTiming().duration"), 120);
-                await view(room + ".querySelector('ol').__roomAnimation.finished");
+                assert.equal(await view(toggle + '.textContent'), 'Fold');
+                assert.ok(await view(room + ".getAnimations({ subtree: true }).length > 0"), 'Calm still unfolds the earlier lines');
+                await view('Promise.all(' + room + '.getAnimations({ subtree: true }).map((a) => a.finished))');
                 await shot('expanded');
                 await view("document.querySelector('[data-room-filter=global]').click()");
                 assert.equal((await view(tally)).shown, 3);
@@ -218,10 +219,10 @@ function mockWire(realHistory = false) {
                 await view(toggle + '.focus()');
                 await pg.send('Input.dispatchKeyEvent', { type: 'keyDown', key: ' ', code: 'Space', text: ' ', windowsVirtualKeyCode: 32 });
                 await pg.send('Input.dispatchKeyEvent', { type: 'keyUp', key: ' ', code: 'Space', windowsVirtualKeyCode: 32 });
-                await b.eventually(async () => assert.deepEqual(await view(visible), [true, true, true, false, false]), { timeout: 3000 });
+                await b.eventually(async () => assert.deepEqual(await view(visible), [false, false, false, false, true]), { timeout: 3000 });
                 assert.equal(await view('document.activeElement === ' + toggle), true, 'collapse keeps focus on the native button');
-                assert.equal(await view(room + ".querySelector('ol').getAnimations().length"), 0, 'Off skips the height animation');
-                const parentId = await view('Number(' + room + '.querySelectorAll(".oc-msg")[4].dataset.id)');
+                assert.equal(await view(room + ".getAnimations({ subtree: true }).length"), 0, 'Off moves nothing');
+                const parentId = await view('Number(' + room + '.querySelectorAll(".oc-msg")[0].dataset.id)');
                 await view('receiveChat(' + JSON.stringify({ ...wire('global', 799, 'A reply to the fifth room line'),
                     reply_to: { id: parentId, username: 'Speaker', message: 'A room message' } }) + ')');
                 await view("document.querySelector('[data-id=\"799\"] .oc-reply-to').click()");
@@ -238,7 +239,7 @@ function mockWire(realHistory = false) {
                 await checkRoomLink(second);
                 await shot('singleton');
                 await view('receiveChat(' + JSON.stringify(wire('room', 801, 'AI after hydration', true)) + ')');
-                assert.deepEqual(await view(tally), { cards: 2, global: 3, shown: 5, nested: 7, visibleAi: 2, overflow: 0, faded: 1 });
+                assert.deepEqual(await view(tally), { cards: 2, global: 3, shown: 5, nested: 7, visibleAi: 1, overflow: 0, folds: 1 });
                 await view("receiveChat({type:'delete-messages',ids:[800]})");
                 assert.equal(await view(second + ".querySelector('.oc-global-room-link').closest('.oc-msg').dataset.id"), '801',
                     'the quiet room tag moves to the first remaining row after a deletion');
@@ -260,7 +261,7 @@ function mockWire(realHistory = false) {
                 await respond(0, { messages: [recovered], deleted_ids: [], latest_id: 802, complete: true });
                 await b.eventually(async () => {
                     const s = await pg.evaluate(tally);
-                    assert.equal(s.cards, 2); assert.equal(s.global, 4); assert.equal(s.nested, 7); assert.equal(s.visibleAi, 2);
+                    assert.equal(s.cards, 2); assert.equal(s.global, 4); assert.equal(s.nested, 7); assert.equal(s.visibleAi, 1);
                     assert.deepEqual((await ids()).slice(-3), [801, 802, 803]);
                 }, { timeout: 3500 });
                 await checkRoomLink(second);

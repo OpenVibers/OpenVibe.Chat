@@ -1,5 +1,6 @@
 'use strict';
-// Global names a room once, "in Alex’s room", on the first line of the room's card (12-27). A name's card says where its
+// Global names a room once, "in Alex’s room", on the line of the room's card that is always shown (12-27): the first, or
+// the newest of a folded run (12-31). A name's card says where its
 // line was said; every line of the card was said in that room, not only the first, and all three cards ask the same
 // question: the relay card, the account card, and the shared Network card (the `where` it is handed).
 const assert = require('assert'), fs = require('fs'), os = require('os'), path = require('path'), http = require('http');
@@ -49,7 +50,7 @@ const press = (p, sel) => p.evaluate(`document.querySelector(${JSON.stringify(se
         await p.goto(base, { maxMs: 8000 });
         await h.eventually(async () => assert.ok(await p.evaluate("!!document.querySelector('.oc-global-room [data-id=\"3\"] button.oc-relay-name')")));
         const tags = await p.evaluate("[...document.querySelectorAll('.oc-global-room .oc-msg')].map((li) => li.dataset.id + ':' + !!li.querySelector('.oc-global-room-link'))");
-        assert.deepStrictEqual(tags, ['1:true', '2:false', '3:false', '4:false'], 'the room is named once, on its first line');
+        assert.deepStrictEqual(tags, ['1:false', '2:false', '3:false', '4:true'], 'the room is named once, on the newest line of its fold');
         for (const id of [2, 3]) {
             await press(p, `.oc-msg[data-id="${id}"] button.oc-relay-name`);
             assert.strictEqual(await said(p), 'Said in Alex’s room', `the relay card of line ${id} says where it was said`);
