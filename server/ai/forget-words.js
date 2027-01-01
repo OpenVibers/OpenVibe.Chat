@@ -196,8 +196,7 @@ const keeps = (database, scope, subjectId, lines) => scrub(database, scope, subj
 // _CHAT_AI_WHERE) leaves out every copy of a forgotten line by this same rule, so a copy that lands after the removal (a
 // relay retry) or after the line is put back is not read either.
 const COPY_OF_LOG_LINE = `cm.user_id IS NULL
-    AND l.platform = (CASE lower(btrim(COALESCE(cm.source_platform, ''))) WHEN 'robotstreamer' THEN 'rs' WHEN 'yt' THEN 'youtube'
-        ELSE lower(btrim(COALESCE(cm.source_platform, ''))) END)
+    AND l.platform = (${require('../chat/platforms').sqlSpelled("lower(btrim(COALESCE(cm.source_platform, '')))")})
     AND l.username_key = lower(left(regexp_replace(regexp_replace(COALESCE(cm.username, ''), '^\\s*\\[[A-Za-z]+\\]\\s*', ''), '^\\s+|\\s+$', '', 'g'), 80))
     AND l.message = left(cm.message, 4000)
     AND abs(extract(epoch FROM ov_ts(l.sent_at) - ov_ts(cm.timestamp))) <= 86400`;

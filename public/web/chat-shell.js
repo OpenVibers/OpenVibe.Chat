@@ -392,8 +392,8 @@
   }
 
   // ── A phone's two levels: the list (the rail and the list beside it), then the conversation ──
-  // A first-contact Call draft is a conversation even before it has a composer.
-  var talk = app.querySelector(':scope > .oc-col-main > :is(.oc-dock, .oc-compose, .oc-dm-call-confirm)');
+  // A first-contact Call draft is a conversation even before it has a composer; so is one covered while you are live.
+  var talk = app.querySelector(':scope > .oc-col-main > :is(.oc-dock, .oc-compose, .oc-dm-call-confirm), #oc-covered');
   var sideCol = app.querySelector(':scope > .oc-side');
   var phone = function () { return window.matchMedia && window.matchMedia('(max-width: 760px)').matches; };
   // The place that is open, pressed again from the list: back into its conversation, with no reload.
