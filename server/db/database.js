@@ -1978,6 +1978,8 @@ module.exports = {
     deleteChatMessage,
     // For the boot catch-up of lines an older release deleted (server/ai/forget-words.js catchUpDeleted), in its transaction.
     forgetDeletedLines: _forgetDeleted,
+    // For the move of a retired platform's lines (server/db/frozen-rs.js), in its transaction.
+    announceDeletedLines: _announceDeleted,
     holdLines,
     releaseHeldLine,
     heldSql,
