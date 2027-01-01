@@ -643,22 +643,33 @@ async function _refreshAnon(anonId) {
     if (!parsed) return false;
 
     const nowIso = _sqlTime(now);
-    await db.upsertChatAiSummary({
-        scope: 'anon', subject_id: subjectId, window: 'rolling',
-        overview: JSON.stringify({
-            today: _clip(parsed.overview_24h || '', 1200),
-            alltime: _clip(parsed.overview_alltime || '', 1200),
-            has_24h: has24h,
-        }),
-        memory_json: _clip(parsed.memory || priorMemory, USER_MEMORY_MAX_CHARS),
-        timeline_json: _mergeTimeline(prior ? prior.timeline_json : '[]', parsed.timeline, nowIso, now),
-        message_count: dayRows.length,
-        window_message_count: dayRows.length,
-        last_message_id: await db.getMaxChatMessageId(),
-        window_label: has24h ? 'past 24h' : 'recent',
-        window_start: has24h ? dayStart : null,
-        window_end: nowIso,
+    // Under the profile's lock, as a delete takes it (server/db/database.js _forgetDeleted): a line it read deleted while the
+    // AI wrote, or the profile it started from forgotten meanwhile, writes nothing.
+    const kept = await db.transaction(async () => {
+        await forgetWords.lock(db, 'anon', subjectId);
+        const gone = await db.get('SELECT 1 AS gone FROM chat_messages WHERE id = ANY(?) AND (is_deleted = 1 OR ai_forgotten_at IS NOT NULL OR archive_removed_at IS NOT NULL) LIMIT 1',
+            [dayRows.map((r) => Number(r.id))]);
+        const fresh = await db.getChatAiSummary('anon', subjectId, 'rolling');
+        if (gone || !!fresh !== !!prior || (prior && fresh.memory_json !== prior.memory_json)) return false;
+        await db.upsertChatAiSummary({
+            scope: 'anon', subject_id: subjectId, window: 'rolling',
+            overview: JSON.stringify({
+                today: _clip(parsed.overview_24h || '', 1200),
+                alltime: _clip(parsed.overview_alltime || '', 1200),
+                has_24h: has24h,
+            }),
+            memory_json: _clip(parsed.memory || priorMemory, USER_MEMORY_MAX_CHARS),
+            timeline_json: _mergeTimeline(prior ? prior.timeline_json : '[]', parsed.timeline, nowIso, now),
+            message_count: dayRows.length,
+            window_message_count: dayRows.length,
+            last_message_id: await db.getMaxChatMessageId(),
+            window_label: has24h ? 'past 24h' : 'recent',
+            window_start: has24h ? dayStart : null,
+            window_end: nowIso,
+        });
+        return true;
     });
+    if (!kept) return false;
     console.log(`[ChatAI] anon ${anonId} refreshed (24h=${has24h}, ${dayRows.length} msgs)`);
     return true;
 }
@@ -786,7 +797,7 @@ async function getAnonInsight(anonId) {
 }
 
 module.exports = {
-    start, stop, _tick, _msgData, _topics, _people, _refreshGlobal, _refreshRoom, _refreshChannel, _roomPass, _channelPass, _refreshUser, _userPass, _refreshRelayUser, WORKFLOW_GLOBAL,
+    start, stop, _tick, _msgData, _topics, _people, _refreshGlobal, _refreshRoom, _refreshChannel, _roomPass, _channelPass, _refreshUser, _userPass, _refreshRelayUser, _refreshAnon, WORKFLOW_GLOBAL,
     getGlobalInsight, getVerifiedGlobalSummary, _sourceStamp: sourceStamp, getUserInsight, getRelayUserInsight, getAnonInsight,
     WORKFLOW_PROFILE,
 };

@@ -99,9 +99,13 @@ async function start() {
     chatAi.start();
     // Lines taken out of the log before this release leave the stored summaries once (server/ai/forget-words.js), whatever
     // the job's switch: the summaries are served either way. A failure is logged and the next boot tries again.
+    // Lines deleted before this release, likewise, after those.
     require('./ai/forget-words').catchUp(db)
         .then((n) => { if (n) console.log(`[ChatAI] forgot ${n} line(s) taken out of the log before`); })
-        .catch((e) => console.warn('[ChatAI] forgetting lines taken out before failed:', e.message));
+        .catch((e) => console.warn('[ChatAI] forgetting lines taken out before failed:', e.message))
+        .then(() => require('./ai/forget-words').catchUpDeleted(db))
+        .then((n) => { if (n) console.log(`[ChatAI] forgot ${n} line(s) deleted before`); })
+        .catch((e) => console.warn('[ChatAI] forgetting lines deleted before failed:', e.message));
     require('./ai/person-memory').start();
     // Workspace rooms' queues (server/rooms/workspace.js): the OpenVibe.Actor tasks they started, followed every 10 s.
     require('./rooms/workspace').start();
