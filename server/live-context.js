@@ -1114,23 +1114,39 @@ async function syncActiveStreams() {
     }
 }
 
-// One read of Live's active list at a time: the schedule's, and the one somebody waits for (freshActive).
-let _activeAt = 0, _activeRead = null;
+// One read of Live's active list at a time: the schedule's, and the one somebody waits for (freshActive). A read is as
+// old as the moment Live was asked, not the moment Chat finished storing it: a stream that began while the answer was on
+// its way or being stored is not in it.
+let _activeAt = 0, _activeStarted = 0, _activeRead = null;
 function readActive() {
-    if (!_activeRead) _activeRead = syncActiveStreams().then(() => { _activeAt = Date.now(); }).finally(() => { _activeRead = null; });
+    if (!_activeRead) {
+        const at = Date.now();
+        _activeStarted = at;
+        _activeRead = syncActiveStreams().then(() => { _activeAt = Math.max(_activeAt, at); }).finally(() => { _activeRead = null; });
+    }
     return _activeRead;
 }
 /**
- * Who is live, at most `maxAgeMs` old, for an answer that must not be late (dm-cover: messages are covered from the first
- * moment of a stream, not after the next pass). Everybody who asks at once shares one read, nobody waits longer than
+ * Who is live, at most `maxAgeMs` old (counted from when Live was asked), for an answer that must not be late (dm-cover:
+ * messages are covered from the first moment of a stream, not after the next pass). Everybody who asks at once shares one
+ * read; a read already on its way that was asked longer ago than that is followed by a new one. Nobody waits longer than
  * `waitMs`, and with Live away what is known stands.
  */
 let _activeAsked = 0;
 async function freshActive(maxAgeMs = 2000, waitMs = 800) {
     const now = Date.now();
     if (!_activeRead && now - Math.max(_activeAt, _activeAsked) < maxAgeMs) return;
-    if (!_activeRead) _activeAsked = now;
-    const read = readActive().catch(() => {});
+    let read;
+    if (!_activeRead) { _activeAsked = now; read = readActive(); }
+    else if (now - _activeStarted < maxAgeMs) read = _activeRead;
+    else {
+        read = _activeRead.catch(() => {}).then(() => {
+            if (_activeAt > now - maxAgeMs) return;     // a newer read landed meanwhile
+            if (!_activeRead) _activeAsked = Date.now();
+            return readActive();
+        });
+    }
+    read = read.catch(() => {});
     let timer;
     await Promise.race([read, new Promise((r) => { timer = setTimeout(r, waitMs); })]);
     clearTimeout(timer);

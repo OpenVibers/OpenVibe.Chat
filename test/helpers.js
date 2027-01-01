@@ -284,6 +284,7 @@ async function boot({ env = {} } = {}) {
         settings: { tts_enabled: true, tts_per_user_voices: true, gif_tenor_api_key: '' },
         decor: new Map(),          // userId → { cosmetic, tag }
         onDecor: null,             // async (ids) => 'fail' | void: hold or fail a /decor read
+        activeHold: null,          // async (rows) => void: GET /streams/active answers its snapshot (taken on arrival) after it
         anon: new Map(),           // ip → { num, first_seen }
         effects: [],               // { name, body }
         down: false,               // Live refuses: every connection is dropped at once
@@ -355,7 +356,13 @@ async function boot({ env = {} } = {}) {
             }
             const withPublic = (s) => ({ ...s });
             if (q === '/streams') return send(200, { rows: pageOf(live.streams).map(withPublic) });
-            if (q === '/streams/active') return send(200, { rows: [...live.streams.values()].filter((s) => s.is_live).map(withPublic) });
+            if (q === '/streams/active') {
+                // The snapshot is taken as the read arrives; a test may hold the answer (live.activeHold(rows), awaited) to
+                // see what a read that began before a stream went live leaves behind.
+                const rows = [...live.streams.values()].filter((s) => s.is_live).map(withPublic);
+                if (live.activeHold) await live.activeHold(rows);
+                return send(200, { rows });
+            }
             if ((m = /^\/streams\/(\d+)$/.exec(q))) {
                 const s = live.streams.get(Number(m[1]));
                 if (!s) return send(200, { stream: null });

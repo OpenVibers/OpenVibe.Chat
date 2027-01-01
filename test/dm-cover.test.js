@@ -148,16 +148,86 @@ t('Always: covered off air; Never: open while live', async () => {
     assert.strictEqual(await cover.modeOf(ann.id), 'always', 'an unknown choice changes nothing');
 });
 
-t('a stream that began a moment ago covers by itself, without the next pass over Live', async () => {
+// Freshness of Live's active list is counted on a clock that stands still unless the test moves it (Date.now), with the
+// schedule stopped, so each read of Live below is one the lists made: no waits, no polls.
+const realNow = Date.now;
+let clockBase = 0, clockAt = 0;
+const clock = (ms) => { clockAt = clockBase + ms; Date.now = () => clockAt; };
+const newClock = () => { clockBase = Math.max(realNow(), clockAt + 1); clock(0); };
+const activeReads = () => h.live.requests.filter((p) => p === '/internal/chat-context/streams/active').length;
+const coveredNow = async () => !!(await list(ann)).find((x) => x.id === conv).covered;
+const offAir = async () => {
     await saveCover(ann, 'live');
     await goLive(false, { endedAgoMs: cover.AFTER_MS + 60_000 });
     cover._seenLive.delete(ann.id);
-    assert.ok(!(await list(ann)).find((x) => x.id === conv).covered, 'off air: open');
+};
+/** A read of Live's active list asked at t = 0: Live's answer is what it saw then, held until `release()`. */
+async function heldRead() {
+    let arrived, release;
+    const there = new Promise((r) => { arrived = r; });
+    const held = new Promise((r) => { release = r; });
+    h.live.activeHold = () => { arrived(); return held; };
+    newClock();
+    const done = h.ctx.freshActive(0, 60_000);
+    await there;
+    h.live.activeHold = null;
+    return { release, done };
+}
+const withClock = (name, fn) => t(name, async () => {
+    h.ctx.stop();
+    try { await fn(); } finally { Date.now = realNow; h.live.activeHold = null; h.ctx.start(); }
+});
+
+withClock('a stream that began a moment ago covers by itself on the next list, without the next pass over Live', async () => {
+    await offAir();
+    newClock();
+    await h.ctx.freshActive(0, 60_000);                 // Chat's last read: off air
+    assert.ok(!(await coveredNow()), 'off air: open');
     Object.assign(h.live.streams.get(streamId), { is_live: 1, ended_at: null });   // Live knows; Chat made no pass since
-    const began = Date.now();
-    let covered = false;
-    while (!covered && Date.now() - began < 6000) { covered = !!(await list(ann)).find((x) => x.id === conv).covered; if (!covered) await new Promise((r) => setTimeout(r, 100)); }
-    assert.ok(covered && Date.now() - began < 4000, `covered within seconds (${Date.now() - began} ms)`);
+    clock(2000);
+    assert.ok(await coveredNow(), 'one list two seconds after the last read covers');
+});
+
+withClock('delayed-snapshot: a read is as old as the moment Live was asked, not the moment it was stored', async () => {
+    // Unchanged off air: the list past two seconds from the ask reads Live again, and it stays open.
+    await offAir();
+    let r = await heldRead();
+    clock(700); r.release(); await r.done;
+    let before = activeReads();
+    clock(2200);
+    assert.ok(!(await coveredNow()), 'still off air: open');
+    assert.strictEqual(activeReads(), before + 1, 'the 2200 ms old answer was read again, though stored only 1500 ms ago');
+
+    // Went live while Live's answer was on its way: covered on the first list past two seconds.
+    await offAir();
+    r = await heldRead();
+    clock(100); Object.assign(h.live.streams.get(streamId), { is_live: 1, ended_at: null });
+    clock(700); r.release(); await r.done;
+    clock(2200);
+    assert.ok(await coveredNow(), 'a stream that began during the held read covers');
+
+    // The edge: 1999 ms from the ask it stands, 2000 and 2001 ms it is asked again.
+    for (const [at, reads] of [[1999, 0], [2000, 1], [2001, 1]]) {
+        await offAir();
+        r = await heldRead();
+        clock(700); r.release(); await r.done;
+        before = activeReads();
+        clock(at);
+        await h.ctx.freshActive();
+        assert.strictEqual(activeReads() - before, reads, `${at} ms after the ask`);
+    }
+});
+
+withClock('delayed-snapshot: a read still on its way that was asked too long ago is followed by a new one', async () => {
+    await offAir();
+    const r = await heldRead();
+    clock(100); Object.assign(h.live.streams.get(streamId), { is_live: 1, ended_at: null });
+    clock(2200);
+    const before = activeReads();
+    const late = h.ctx.freshActive(2000, 60_000);       // asks while the 2200 ms old read is still held
+    clock(2300); r.release(); await r.done; await late;
+    assert.strictEqual(activeReads(), before + 1, 'Live was asked again once the old read landed');
+    assert.ok(await coveredNow(), 'covered');
 });
 
 t.run();
