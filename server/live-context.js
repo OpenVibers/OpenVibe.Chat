@@ -28,7 +28,7 @@
  *                upsertUser(row), invalidateUser(id), subjectFor(id)
  * users          getUserById, getUserByUsername, getUserByDisplayName (sync, projection)
  *                ensureUsers(ids), ensureUserByUsername(name)    (async, fetch misses)
- * streams        getStreamById, latestStreamIdForUser, getLiveStreamsByUserId,
+ * streams        getStreamById, latestStreamIdForUser, getLiveStreamsByUserId, liveElsewhere(uid) (Twitch, Kick, YouTube),
  *                getStreamsByUserId, getManagedStreamsByUserId   (sync) · ensureStream(id),
  *                refreshStream(id) (a fresh read past the cache)
  * channels       getChannelById, getChannelByUserId (sync) · ensureChannelForUser(uid),
@@ -122,6 +122,8 @@ function defaultModerationSettings(channelId) {
         sound_min_pitch_cents: -1200,
         sound_max_pitch_cents: 1200,
         sub_only: 0,
+        help_notice_enabled: 1,   // the owner hears it when somebody in the chat may need help (server/chat/help-notice.js)
+        reader_translation: 0,    // a model translates the chat for each reader (server/chat/reader-translate.js)
     };
 }
 
@@ -913,6 +915,37 @@ async function fetchTtsAudio(file) {
         return { body: Buffer.from(await res.arrayBuffer()), mimeType: res.headers.get('content-type') || 'audio/mpeg' };
     } catch { return null; }
 }
+// ── Live somewhere else: Live's GET /internal/live-now/:subject (live.live_now.read) says whether the person is live on
+// Twitch, Kick or YouTube with an account they linked to OpenVibe. Chat asks it to cover direct messages
+// (server/chat/dm-cover.js). An answer is kept a minute. A site's true or false stands ten minutes when nobody can say
+// again (Live away, the read not there yet, a site answering null). Until Live has the read, OpenVibe alone counts.
+// It stays out of `stats`, so a Live without the read does not show as a failing sync. ──
+const LIVE_NOW = { ttl: 60_000, stands: 10 * 60_000, sites: ['twitch', 'kick', 'youtube'] };
+const _liveNow = new Map();   // subject → { at, said: { site: [true|false, ms] }, pending }
+async function liveElsewhere(userId, now = Date.now()) {
+    const subject = await subjectFor(userId).catch(() => null);
+    if (!subject) return false;
+    const hit = _liveNow.get(subject) || { at: 0, said: {}, pending: null };
+    if (!_liveNow.has(subject)) {
+        if (_liveNow.size > 5000) for (const [k, v] of _liveNow) if (now - v.at > LIVE_NOW.stands) _liveNow.delete(k);
+        _liveNow.set(subject, hit);
+    }
+    if (now - hit.at >= LIVE_NOW.ttl && !hit.pending) {
+        hit.pending = (async () => {
+            try {
+                const res = await _fetch(`${config.live.internalUrl}/internal/live-now/${encodeURIComponent(subject)}`, {
+                    headers: { Accept: 'application/json', ...(await serviceAuth.headers(config.live.audience, 'live.live_now.read')) },
+                    signal: AbortSignal.timeout(Math.min(config.live.requestTimeoutMs, 2000)),
+                });
+                const a = res.ok ? await res.json().catch(() => null) : null;
+                for (const site of LIVE_NOW.sites) if (a && typeof a[site] === 'boolean') hit.said[site] = [a[site], now];
+            } catch { /* nobody can say: what was said stands */ }
+            hit.at = now; hit.pending = null;
+        })();
+    }
+    if (hit.pending) await hit.pending;
+    return LIVE_NOW.sites.some((s) => hit.said[s] && hit.said[s][0] === true && now - hit.said[s][1] < LIVE_NOW.stands);
+}
 async function anonFirstSeenByNum(num) {
     try { return (await read(`/anon/${parseInt(num, 10)}`)).first_seen || null; } catch { return null; }
 }
@@ -1082,12 +1115,53 @@ async function syncActiveStreams() {
     }
 }
 
+// One read of Live's active list at a time: the schedule's, and the one somebody waits for (freshActive). A read is as
+// old as the moment Live was asked, not the moment Chat finished storing it: a stream that began while the answer was on
+// its way or being stored is not in it.
+let _activeAt = 0, _activeStarted = 0, _activeRead = null;
+function readActive() {
+    if (!_activeRead) {
+        const at = Date.now();
+        _activeStarted = at;
+        _activeRead = syncActiveStreams().then(() => { _activeAt = Math.max(_activeAt, at); }).finally(() => { _activeRead = null; });
+    }
+    return _activeRead;
+}
+/**
+ * Who is live, at most `maxAgeMs` old (counted from when Live was asked), for an answer that must not be late (dm-cover:
+ * messages are covered from the first moment of a stream, not after the next pass). Everybody who asks at once shares one
+ * read. The age is counted again when a read the caller waited for lands, not only when it asked: a read asked before
+ * the caller that is `maxAgeMs` old by the time it lands (shared at 1999 ms, landed at 2300 ms) is followed by a new one.
+ * A read asked at or after the caller is the freshest there is. Nobody waits longer than `waitMs`, no new read is asked
+ * after it, and with Live away what is known stands.
+ */
+let _activeAsked = 0;
+async function freshActive(maxAgeMs = 2000, waitMs = 800) {
+    const asked = Date.now(), until = asked + waitMs;
+    const settle = async () => {
+        for (;;) {
+            const now = Date.now();
+            if (!_activeRead) {
+                if (_activeAt >= asked || now - Math.max(_activeAt, _activeAsked) < maxAgeMs || now >= until) return;
+                _activeAsked = now;
+                readActive();
+            }
+            const started = _activeStarted;
+            await _activeRead.catch(() => {});
+            if (started >= asked) return;
+        }
+    };
+    let timer;
+    await Promise.race([settle().catch(() => {}), new Promise((r) => { timer = setTimeout(r, waitMs); })]);
+    clearTimeout(timer);
+}
+
 const SCHEDULE = [
     // [name, every ms, fn]
     ['users+', 30_000, async () => await syncTable('users', 'ctx_users', USER_COLS)],
     ['users*', 15 * 60_000, async () => await syncTable('users', 'ctx_users', USER_COLS, { full: true })],
     ['streams+', 10_000, async () => await syncTable('streams', 'ctx_streams', STREAM_COLS)],
-    ['streams~', 10_000, syncActiveStreams],
+    ['streams~', 10_000, readActive],
     ['streams*', 30 * 60_000, async () => await syncTable('streams', 'ctx_streams', STREAM_COLS, { full: true })],
     ['managed*', 5 * 60_000, async () => await syncTable('managed-streams', 'ctx_managed_streams', MS_COLS, { full: true })],
     ['channels*', 5 * 60_000, async () => await syncTable('channels', 'ctx_channels', CHANNEL_COLS, { full: true })],
@@ -1271,7 +1345,7 @@ module.exports = {
     authenticate, authAnswered, authFailureReason, upsertUser, refreshUser, reconcileUserNames, invalidateUser, subjectFor,
     getUserById, getUserByUsername, getUserBySubject, getUserByDisplayName, ensureUsers, ensureUserByUsername,
     // streams + channels
-    getStreamById, ensureStream, refreshStream, latestStreamIdForUser, getLiveStreamsByUserId, getStreamsByUserId, getManagedStreamsByUserId, liveStreamForSlot, listedSql, isStreamListed,
+    getStreamById, ensureStream, refreshStream, latestStreamIdForUser, getLiveStreamsByUserId, liveElsewhere, freshActive, getStreamsByUserId, getManagedStreamsByUserId, liveStreamForSlot, listedSql, isStreamListed,
     getChannelById, getChannelByUserId, ensureChannelForUser, createChannel,
     emoteSources, setChannelEmoteSources,
     // policy
@@ -1292,6 +1366,6 @@ module.exports = {
     _setFetch(fn) { _fetch = fn; },
     _reset() {
         _policy.clear(); _follows.clear(); _approvals.clear(); _decor.clear(); _auth.clear(); _anon.clear(); _anonSeen.clear(); _streamFetch.clear(); _subs.clear();
-        _bans = { rows: [], version: null, at: 0, cidr: [] }; _settings = { values: {}, at: 0 }; _lastRun.clear();
+        _bans = { rows: [], version: null, at: 0, cidr: [] }; _settings = { values: {}, at: 0 }; _lastRun.clear(); _liveNow.clear();
     },
 };

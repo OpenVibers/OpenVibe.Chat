@@ -91,15 +91,15 @@ t('the state machine and clip lengths', async () => {
 });
 
 t('a line read in the streamer\'s other live stream is heard where the line is shown (the channel room)', async () => {
-    // 12-01: the robot stream and a second stream carrying the RobotStreamer bridge; the bridge's lines showed in the
+    // 12-01: the robot stream and a second stream carrying the Kick bridge; the bridge's lines showed in the
     // robot stream's chat, their audio went only to the other stream's room.
     stubSynth();
     synthPlan = [0.2];
     const other = h.addStream(streamer.id, channelId, { title: 'Second slot' });
     await h.ctx.sync();
-    await h.chatServer.synthesizeAndBroadcastTTS(other, '[RS] anon1', 'from the other stream', null, 'rs', 'rs:[RS] anon1', null, 'm-other-1');
+    await h.chatServer.synthesizeAndBroadcastTTS(other, '[Kick] anon1', 'from the other stream', null, 'kick', 'kick:[Kick] anon1', null, 'm-other-1');
     const heard = await listener.next((m) => m.type === 'tts-audio' && m.message === 'from the other stream', 4000);
-    assert.strictEqual(heard.source_platform, 'rs');
+    assert.strictEqual(heard.source_platform, 'kick');
     await until(async () => { const r = await byLabel('from the other stream'); return r && r.state === 'played'; }, 4000);
 });
 
@@ -369,9 +369,9 @@ t('refusal-costs: a refused sound leaves the stream\'s sound window, a relayed p
 
     // 3. A relayed chatter's lines are read under `<platform>:<name>` (Live's relays): their sounds count with them.
     const rs = await sid('Relayed requester');
-    await fill(rs, limits.maxPerUser - 1, 'rs:robofan');
+    await fill(rs, limits.maxPerUser - 1, 'kick:robofan');
     const rsStream = await ctxMod.ensureStream(rs);
-    await h.chatServer.triggerChannelSound(null, { streamId: rs, user: null, anonId: null }, rsStream, 'honk', [], { username: 'robofan', role: 'external', sourcePlatform: 'rs' });
+    await h.chatServer.triggerChannelSound(null, { streamId: rs, user: null, anonId: null }, rsStream, 'honk', [], { username: 'robofan', role: 'external', sourcePlatform: 'kick' });
     assert.strictEqual(await pending(rs), limits.maxPerUser, 'robofan already has their limit waiting: the sound is refused');
     assert.strictEqual(Number((await h.db.get("SELECT COUNT(*) AS n FROM chat_messages WHERE stream_id = ? AND message_type = 'channel-sound'", [rs])).n), 0, 'and not announced');
 

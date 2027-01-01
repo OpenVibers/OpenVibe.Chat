@@ -47,8 +47,8 @@
 .oc-rail-icon::before { content: ''; position: absolute; left: 0; top: 50%; width: 4px; height: 0; border-radius: 0 4px 4px 0; background: var(--oc-text); transform: translateY(-50%); transition: height .18s ease; }
 .oc-rail-icon:hover::before, .oc-rail-icon:focus-visible::before { height: 16px; }
 .oc-rail-icon.is-active::before { height: 32px; }
-.oc-rail-home:hover .oc-rail-tile, .oc-rail-global:hover .oc-rail-tile, .oc-rail-vibe:hover .oc-rail-tile, .oc-rail-explore:hover .oc-rail-tile { background: color-mix(in srgb, var(--oc-accent) 24%, var(--oc-panel-2)); }
-.oc-rail-home.is-active .oc-rail-tile, .oc-rail-global.is-active .oc-rail-tile, .oc-rail-vibe.is-active .oc-rail-tile, .oc-rail-explore.is-active .oc-rail-tile { background: var(--oc-accent); color: var(--oc-on-accent); }
+.oc-rail-home:hover .oc-rail-tile, .oc-rail-global:hover .oc-rail-tile, .oc-rail-vibe:hover .oc-rail-tile, .oc-rail-logs:hover .oc-rail-tile, .oc-rail-explore:hover .oc-rail-tile { background: color-mix(in srgb, var(--oc-accent) 24%, var(--oc-panel-2)); }
+.oc-rail-home.is-active .oc-rail-tile, .oc-rail-global.is-active .oc-rail-tile, .oc-rail-vibe.is-active .oc-rail-tile, .oc-rail-logs.is-active .oc-rail-tile, .oc-rail-explore.is-active .oc-rail-tile { background: var(--oc-accent); color: var(--oc-on-accent); }
 .oc-rail-server .oc-rail-tile { background: hsl(var(--oc-hue, 215) 52% 34%); color: #fff; }
 .oc-rail-server:hover .oc-rail-tile { background: hsl(var(--oc-hue, 215) 56% 40%); }
 .oc-rail-add .oc-rail-tile { color: var(--oc-ok); }
@@ -197,6 +197,11 @@ a.oc-voice-person:hover, a.oc-voice-person:focus-visible { color: var(--oc-text)
   /* A conversation (the middle column has a composer) takes the whole width and the bottom bar's place. */
   .oc-app:has(> .oc-col-main > :is(.oc-dock, .oc-compose)):not([data-oc-panel="side"]) { grid-template-columns: minmax(0, 1fr); }
   .oc-app:has(> .oc-col-main > :is(.oc-dock, .oc-compose)):not([data-oc-panel="side"]) > .oc-rail { display: none; }
+  /* A covered conversation (pages.js coveredBlock) has no composer, and is one all the same. */
+  .oc-app:has(#oc-covered):not([data-oc-panel="side"]) { grid-template-columns: minmax(0, 1fr); }
+  .oc-app:has(#oc-covered):not([data-oc-panel="side"]) > .oc-rail { display: none; }
+  html:has(.oc-app:not([data-oc-panel="side"]) #oc-covered) { --ovnav-appbar-h: 0px !important; }
+  html:has(.oc-app:not([data-oc-panel="side"]) #oc-covered) .ovnav-appbar { display: none !important; }
   /* A page that keeps the whole width on a phone (Activity): no server rail; the bottom bar is the way around. */
   .oc-app[data-oc-norail]:not([data-oc-panel="side"]) { grid-template-columns: minmax(0, 1fr); }
   .oc-app[data-oc-norail]:not([data-oc-panel="side"]) > .oc-rail { display: none; }
@@ -617,13 +622,16 @@ html.oc-shell-channel .oc-embedded .oc-app > .oc-side { display: none; }
 .oc-global-toolbar .oc-global-live { width: 8px; height: 8px; margin: 0; border-radius: 50%; flex: none; background: var(--oc-ok-fill, #22c55e); }
 .oc-col-main > .oc-global-toolbar > .oc-chan-tools { display: flex; flex: none; gap: 0; margin: 0; }
 .oc-global-toolbar .oc-icon-btn { flex: 0 0 auto; width: 44px; height: 44px; }
-.oc-global-toolbar .oc-global-nav-toggle { width: 44px; min-width: 44px; height: 44px; min-height: 44px; }
-.oc-global-toolbar .oc-global-nav-toggle[hidden] { display: none; }
+.oc-global-toolbar :is(.oc-global-nav-toggle, .oc-global-menu-toggle) { width: 44px; min-width: 44px; height: 44px; min-height: 44px; }
+.oc-global-toolbar :is(.oc-global-nav-toggle, .oc-global-menu-toggle)[hidden] { display: none; }
 .oc-global-toolbar .oc-icon-btn > svg { width: 22px; height: 22px; }
 /* Direct openvibe.chat carries the Global sidebar as the shared navbar's lead slot; keep that target 44 px at every
    width (the embedded host's own slot is sized by OpenVibe.Shared). */
 .openvibe-navbar .ovnav-slot.ovnav-lead { width: 44px; min-width: 44px; height: 44px; min-height: 44px; }
 .oc-global-toolbar .oc-here-btn { display: inline-flex; width: auto; min-width: 44px; height: 44px; padding: 0 6px; justify-content: center; }
+/* A guest's Who is here stays hidden until the first roster (chat.js hereList): shown early it is a wide empty pill
+   that wraps the phone toolbar onto a third row, which then jumps 44 px up under the reader's finger. */
+.oc-global-toolbar .oc-here-btn[hidden] { display: none; }
 /* Keep the real Shared composer and the no-script form's controls equally easy to tap in Global. */
 .oc-global-toolbar ~ .oc-dock :is(.oc-compose-add, .oc-emoji-toggle, .oc-send, .ovt-c-tools > .ovt-btn, .ovt-send) {
   width: 44px; min-width: 44px; height: 44px; min-height: 44px; transform: none;

@@ -1,5 +1,5 @@
 'use strict';
-/** /logs index lists the busiest public rooms and server channels (plan-public-chat-1218 piece 2). */
+/** /logs lists the public rooms and server channels with their lines today and this week, newest first. */
 const assert = require('assert');
 const { boot, suite } = require('./helpers');
 
@@ -27,17 +27,17 @@ t('boot and seed public/private rooms', async () => {
     await rm(9320, 9304, 'old room message', `${OLD}T10:00:00.000Z`);
 });
 
-t('/logs lists the busiest public rooms and channels only', async () => {
+t('/logs lists the public rooms and channels only, newest first', async () => {
     const r = await req('/logs');
     assert.strictEqual(r.status, 200);
-    assert.ok(r.text.includes('Busiest rooms'), 'busiest section');
+    assert.ok(r.text.includes('id="ov-logs-rooms"'), 'rooms section');
     assert.ok(r.text.includes(`/logs/rooms/room-public/${DAY}`), 'standalone public room link');
     assert.ok(r.text.includes(`/logs/rooms/server-one/general/${DAY}`), 'server channel link uses channel slug');
-    assert.ok(r.text.includes('2 public messages'), 'public room count');
-    assert.ok(r.text.includes('1 public message'), 'server room count');
+    assert.ok(r.text.includes('2 today · 2 this week'), 'public room count');
+    assert.ok(r.text.includes('1 today · 1 this week'), 'server room count');
     assert.ok(!r.text.includes('room-private'), 'private room never listed');
     assert.ok(!r.text.includes('room-old'), 'old room outside the window never listed');
-    assert.ok(r.text.indexOf('/logs/rooms/room-public/') < r.text.indexOf('/logs/rooms/server-one/'), 'busiest room first');
+    assert.ok(r.text.indexOf('/logs/rooms/room-public/') < r.text.indexOf('/logs/rooms/server-one/'), 'newest room first');
 });
 
 t('private directory labels stay out while eligible day pages and permalinks still work', async () => {

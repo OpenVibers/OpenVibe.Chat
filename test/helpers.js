@@ -272,6 +272,7 @@ async function boot({ env = {} } = {}) {
         users: new Map(),          // id → projection row
         tokens: new Map(),         // token → { userId, apiScopes? }
         streams: new Map(),        // id → stream row
+        liveNow: null,             // GET /internal/live-now/:subject: null = Live without the read (404), else subject → answer
         managed: new Map(),
         channels: new Map(),       // id → { id, user_id, title }
         policies: new Map(),       // channelId → { settings, moderator_ids }
@@ -283,6 +284,7 @@ async function boot({ env = {} } = {}) {
         settings: { tts_enabled: true, tts_per_user_voices: true, gif_tenor_api_key: '' },
         decor: new Map(),          // userId → { cosmetic, tag }
         onDecor: null,             // async (ids) => 'fail' | void: hold or fail a /decor read
+        activeHold: null,          // async (rows) => void: GET /streams/active answers its snapshot (taken on arrival) after it
         anon: new Map(),           // ip → { num, first_seen }
         effects: [],               // { name, body }
         down: false,               // Live refuses: every connection is dropped at once
@@ -354,7 +356,13 @@ async function boot({ env = {} } = {}) {
             }
             const withPublic = (s) => ({ ...s });
             if (q === '/streams') return send(200, { rows: pageOf(live.streams).map(withPublic) });
-            if (q === '/streams/active') return send(200, { rows: [...live.streams.values()].filter((s) => s.is_live).map(withPublic) });
+            if (q === '/streams/active') {
+                // The snapshot is taken as the read arrives; a test may hold the answer (live.activeHold(rows), awaited) to
+                // see what a read that began before a stream went live leaves behind.
+                const rows = [...live.streams.values()].filter((s) => s.is_live).map(withPublic);
+                if (live.activeHold) await live.activeHold(rows);
+                return send(200, { rows });
+            }
             if ((m = /^\/streams\/(\d+)$/.exec(q))) {
                 const s = live.streams.get(Number(m[1]));
                 if (!s) return send(200, { stream: null });
@@ -390,6 +398,13 @@ async function boot({ env = {} } = {}) {
                 return send(404, { error: 'No such clip' });
             }
             return send(404, { error: `no context ${q}` });
+        }
+        if (p.startsWith('/internal/live-now/')) {
+            if (!live.liveNow) return send(404, { error: 'not found' });
+            const bad = verify(req, 'live.live_now.read');
+            if (bad) return send(403, { error: bad });
+            const a = live.liveNow.get(decodeURIComponent(p.slice('/internal/live-now/'.length)));
+            return send(200, { openvibe: false, twitch: null, kick: null, youtube: null, since: null, ...(a || {}) });
         }
         if (p.startsWith('/internal/chat-effects/')) {
             const name = p.slice('/internal/chat-effects/'.length);
@@ -654,7 +669,7 @@ async function boot({ env = {} } = {}) {
     };
     /** The environment a process this test spawns needs to reach the same database (a script, a second Chat). */
     h.childDbEnv = async () => (globalThis.__ovChatTestChildEnv ? await globalThis.__ovChatTestChildEnv() : {});
-    h.freePort = () => new Promise((r) => { const s = http.createServer().listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => r(p)); }); });
+    h.freePort = require('./helpers/free-port').freePort;
     // port 0 (or none): the system picks a free one as the child listens (no window in which another test's server takes
     // it); child.port says which. Ready means this child said it listens on that port: test files run side by side, and a
     // /health answer alone may come from another file's Chat that holds the port (this child then dies of EADDRINUSE).

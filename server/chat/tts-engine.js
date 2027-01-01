@@ -8,7 +8,7 @@
  *   3. espeak-ng (local, free fallback)
  *
  * Returns base64-encoded audio (MP3 or WAV) for client playback.
- * Ported from RS-Companion's tts-engine.js + voice-system.js.
+ * Ported from an earlier companion app's tts-engine.js + voice-system.js.
  */
 const { execFile, execFileSync } = require('child_process');
 const https = require('https');
@@ -23,7 +23,7 @@ const ctx = require('../live-context');
 const owner = require('../settings');
 
 // ── Voice Catalog ─────────────────────────────────────────────
-// Every voice available on the platform — combines RS-Companion's
+// Every voice available on the platform — combines the companion app's
 // VOICE_CATALOG (72) with OpenVibe.Live cosmetic voices.
 // engine: 'espeak-ng' | 'google-cloud' | 'amazon-polly' | 'browser'
 const VOICE_CATALOG = {

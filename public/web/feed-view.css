@@ -9,6 +9,7 @@
 .fv-live .fv-dot { position: relative; background: var(--fv-ok); }
 .fv-live .fv-dot::after { content: ''; position: absolute; inset: 0; border-radius: 50%; background: color-mix(in srgb, var(--fv-ok) 60%, transparent); animation: fvPulse 2s infinite; }
 @keyframes fvPulse { 70%, 100% { transform: scale(2.75); opacity: 0; } }
+html[data-ov-motion=off] .fv-live .fv-dot::after { animation: none; }
 .fv-title { font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .fv-who { color: var(--fv-muted); font-size: .8rem; white-space: nowrap; }
 .fv-who:not(:empty)::before { content: '· '; }

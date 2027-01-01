@@ -40,22 +40,54 @@ const snapshot = (actor) => ({
 });
 
 /** One activity row. Skips a person acting on themselves. → the row id, or null. */
+/**
+ * The room clause of stillIn as a guard a write carries in its own statement: the person is a non-blocked member of a
+ * room that is not archived (and of its server, for a channel). The membership rows are share-locked, so a leave, a
+ * kick or a block in flight is waited for and then finds the row gone (or blocked) and the write does nothing; one
+ * that comes after the write removes it as usual. → { sql, params }.
+ */
+function roomMemberGuard(userId, roomId) {
+    const me = Number(userId) || 0;
+    return {
+        sql: `EXISTS (SELECT 1 FROM room_members rm JOIN rooms r ON r.id = rm.room_id
+            WHERE rm.room_id = ? AND rm.user_id = ? AND rm.role != 'blocked' AND r.archived_at IS NULL
+              AND (r.server_id IS NULL OR EXISTS (SELECT 1 FROM chat_server_members sm
+                   WHERE sm.server_id = r.server_id AND sm.user_id = ? AND sm.role != 'blocked' FOR SHARE OF sm))
+            FOR SHARE OF rm)`,
+        params: [Number(roomId) || 0, me, me],
+    };
+}
+
+/**
+ * One activity row. Skips a person acting on themselves. `memberOf` (a room id) writes it only while the recipient is
+ * still a member there, decided in the INSERT itself (roomMemberGuard). → the row id, or null.
+ */
 async function record({ userId, kind, actor, roomId = null, serverId = null, conversationId = null, messageId = null,
     parentId = null, scope = 'none', excerpt = null, reaction = null, role = null, inviteCode = null,
-    placeLabel = null, placeHref = null } = {}) {
+    placeLabel = null, placeHref = null, memberOf = null } = {}) {
     const recipient = Number(userId) || 0;
     if (!recipient || !KINDS.includes(kind)) return null;
     const who = snapshot(actor);
     if (who.id && samePerson(recipient, who.id)) return null;
     try {
-        const r = await db.run(`INSERT INTO chat_activity
-            (user_id, kind, actor_user_id, actor_username, actor_display_name, actor_avatar_url, room_id, server_id,
-             conversation_id, message_id, parent_id, scope, excerpt, reaction, role, invite_code, place_label, place_href)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        [recipient, kind, who.id, who.username, who.display_name, who.avatar_url, roomId ? Number(roomId) : null,
+        const values = [recipient, kind, who.id, who.username, who.display_name, who.avatar_url, roomId ? Number(roomId) : null,
             serverId ? Number(serverId) : null, conversationId ? Number(conversationId) : null,
             messageId ? Number(messageId) : null, parentId ? Number(parentId) : null, scope,
-            excerptOf(excerpt), reaction, role, inviteCode, placeLabel, placeHref]);
+            excerptOf(excerpt), reaction, role, inviteCode, placeLabel, placeHref];
+        const columns = `(user_id, kind, actor_user_id, actor_username, actor_display_name, actor_avatar_url, room_id, server_id,
+             conversation_id, message_id, parent_id, scope, excerpt, reaction, role, invite_code, place_label, place_href)`;
+        let r;
+        if (memberOf) {
+            const guard = roomMemberGuard(recipient, memberOf);
+            r = await db.run(`INSERT INTO chat_activity ${columns}
+                SELECT ?::bigint, ?::text, ?::bigint, ?::text, ?::text, ?::text, ?::bigint, ?::bigint,
+                       ?::bigint, ?::bigint, ?::bigint, ?::text, ?::text, ?::text, ?::text, ?::text, ?::text, ?::text
+                WHERE ${guard.sql}`, [...values, ...guard.params]);
+            if (!r || !(Number(r.changes) > 0)) return null;   // they are not in the room any more: nothing for them
+        } else {
+            r = await db.run(`INSERT INTO chat_activity ${columns}
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, values);
+        }
         const id = Number(r.lastInsertRowid) || null;
         // The Network hears about it too (server/chat/activity-notify.js): one OpenVibe notification per row, in
         // the background, so the menu shows the same list as /activity. Never in the way of the thing that caused it.
@@ -156,13 +188,17 @@ async function reaction({ room, message, actor, reaction: kind }) {
     if (!room || !message || !actor || !message.user_id || !REACTIONS.includes(kind)) return;
     const recipient = Number(message.user_id);
     if (!recipient || samePerson(recipient, actor.id)) return;
+    if (!await stillIn(recipient, { roomId: room.id })) return;  // no activity without current membership
     try {
         const existing = await db.get("SELECT id FROM chat_activity WHERE user_id = ? AND kind = 'reaction' AND message_id = ? AND actor_user_id = ?",
             [recipient, message.id, actor.id]);
+        // The author may leave between the check above and the write: each write asks again in its own statement.
         if (existing) {
-            await db.run('UPDATE chat_activity SET reaction = ?, excerpt = ?, created_at = ov_now(), read_at = NULL WHERE id = ?', [kind, excerptOf(message.message), existing.id]);
+            const guard = roomMemberGuard(recipient, room.id);
+            await db.run(`UPDATE chat_activity SET reaction = ?, excerpt = ?, created_at = ov_now(), read_at = NULL
+                WHERE id = ? AND ${guard.sql}`, [kind, excerptOf(message.message), existing.id, ...guard.params]);
         } else {
-            await record({ userId: recipient, kind: 'reaction', actor, roomId: room.id, messageId: message.id, scope: 'room', excerpt: message.message, reaction: kind });
+            await record({ userId: recipient, kind: 'reaction', actor, roomId: room.id, messageId: message.id, scope: 'room', excerpt: message.message, reaction: kind, memberOf: room.id });
         }
     } catch (err) {
         console.warn(`[Activity] reaction: ${err && err.message}`);
@@ -346,8 +382,10 @@ async function list(user, { before = null, limit = DEFAULT_LIMIT, kind = null } 
     const rows = await db.all(sql, params);
     const page = rows.slice(0, lim);
     const dmNames = await dmLabels(me, page.filter((r) => r.conversation_id).map((r) => r.conversation_id));
+    // While the person hides what messages say (server/chat/dm-cover.js) a direct message's excerpt is left out.
+    const covered = page.some((r) => r.conversation_id) && (await require('./dm-cover').stateOf(me)).on;
     return {
-        items: page.map((r) => shape(r, dmNames)),
+        items: page.map((r) => shape(covered && r.conversation_id ? { ...r, excerpt: null } : r, dmNames)),
         next_before: rows.length > lim ? Number(page[page.length - 1].id) : null,
     };
 }

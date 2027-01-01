@@ -48,15 +48,12 @@ const until = async (p, expr, ms = 8000, label = '') => {
     throw new Error((label ? label + ': ' : '') + 'Timed out: ' + expr);
 };
 const json = async (p, expr) => JSON.parse(await p.evaluate('JSON.stringify(' + expr + ')'));
-const freePort = () => new Promise((ok, fail) => {
-    const s = http.createServer();
-    s.once('error', fail);
-    s.listen(0, '127.0.0.1', () => { const port = s.address().port; s.close(() => ok(port)); });
-});
+const { freePort } = require('./helpers/free-port');
 
 const NAV_LINKS = [{ label: 'Global chat', href: '/' }];
 const navOpts = { mount: '#navbar-mount', service: 'chat', apiBase: 'https://openvibe.network', links: NAV_LINKS, dock: false, messages: false, recent: false, silentLogin: false, fedcm: false, notificationsRealtime: false, speculate: false };
-const hostNavOpts = { ...navOpts, service: 'live', links: [{ label: 'Chat', href: '/chat' }] };
+// Deliberately test the legacy sidebar protocol on a host without the Shared menu.
+const hostNavOpts = { ...navOpts, search: false, service: 'live', links: [{ label: 'Chat', href: '/chat' }] };
 
 let hostOrigin = '';
 let chatOrigin = '';
@@ -638,10 +635,12 @@ async function newTestPage(browser, ctx, errors, opts = {}) {
     return page;
 }
 
-async function testDirect(page) {
+// Direct pages lacking a Shared menu retain the former sidebar lead fallback.
+// The supported primary path is covered by global-uses-shared-menu-chrome.
+async function testDirectWithoutSharedMenu(page) {
     await signInDirect(page, memberToken);
     await setViewport(page, 390);
-    await page.send('Page.addScriptToEvaluateOnNewDocument', { source: "try { localStorage.setItem('ov_display', JSON.stringify({ seasonal: 'off' })); } catch (err) { /* storage */ }" });
+    await page.send('Page.addScriptToEvaluateOnNewDocument', { source: "try { localStorage.setItem('ov_display', JSON.stringify({ seasonal: 'off' })); } catch (err) { /* storage */ }; document.addEventListener('DOMContentLoaded', () => { if (window.__OV_PAGE?.navbar) window.__OV_PAGE.navbar.search = false; });" });
     // Warm Shared's slot script at the exact hashed URL in this origin's cache: on a loaded machine the async
     // nav-slots.js load can outlast Chat's bounded direct-lead confirmation retry even though production loads it in
     // milliseconds.
@@ -1119,7 +1118,7 @@ let tmpDir = null;
         await testHostTriggerHooks(browser, ctx, errors);
         const direct = await newTestPage(browser, ctx, errors);
         try {
-            await testDirect(direct);
+            await testDirectWithoutSharedMenu(direct);
         } finally {
             await direct.close();
         }

@@ -359,7 +359,7 @@ router.patch('/messages/:id', requireAuth, limits('chat.message.edit', { minute:
         const held = why || retract.length ? { why: why || 'word', user_id: req.user.id, anon_id: null } : null;
         if (held) await chatServer.takeOff([...retract, ...(why ? [id] : [])], held, room);
         if (why && room) await chatServer.broadcastToChannelRoom(message.channel_user_id, message.stream_id, frame, { held });
-        if (why) await chatServer.broadcastGlobal(frame, { held });
+        if (why) await chatServer.broadcastGlobal(frame, { held, room });   // a room's line stays its streamer's to decide
         else if (!shown) await chatServer.broadcastGlobal({ type: 'delete-messages', ids: [id] });
         else await chatServer.broadcastGlobal(frame);
         return res.json({ message });
@@ -717,6 +717,21 @@ router.post('/global/read', requireAuth, globalReadLimit, async (req, res) => {
 const historyBeforeOk = (b) => b == null || b === '' || /^\d{1,15}$/.test(String(b));
 const refuseBefore = (res) => res.status(400).json({ error: 'before is a message id (a number); use after_id to read forward', code: 'chat.history.before' });
 
+// "Show chat in my language" (reader-translate.js): the reader's page asks for the lines it drew, a batch at a time; signed
+// in or an anon. Off (404) until CHAT_READER_TRANSLATION=1.
+const translateLimit = limits('chat.translate', { minute: 30, hour: 600 });
+router.post('/translations', optionalAuth, translateLimit, async (req, res) => {
+    const readerTranslate = require('./reader-translate');
+    if (!readerTranslate.enabled()) return res.status(404).json({ error: 'Not found' });
+    const lang = readerTranslate.langOf(req.body && req.body.lang);
+    if (!lang) return res.status(422).json({ error: 'A language is a code like en or es' });
+    try {
+        res.set('Cache-Control', 'private, no-store').json({ lang, translations: await readerTranslate.lines(req.body.ids, lang) });
+    } catch (err) {
+        res.status(500).json({ error: 'Translation is not available right now' });
+    }
+});
+
 router.get('/global/history', optionalAuth, async (req, res) => {
     if (!historyBeforeOk(req.query.before)) return refuseBefore(res);
     try {
@@ -731,7 +746,7 @@ router.get('/global/history', optionalAuth, async (req, res) => {
             ? await historyStore.delta('global', { afterId, limit, channelUsername, withLiveCards: true })
             : await historyStore.page('global', { limit, before, channelUsername });
         // What OpenVibe's global room shows of other rooms' lines (global-standard.js), then not the reader's blocked people.
-        // Racist lines are held back: their writer still finds their own, admins find them all, marked (held-lines.js).
+        // Held lines: their writer still finds their own, an admin the ones said in Global itself, marked (held-lines.js).
         const heldLines = require('./held-lines');
         const mine = await heldLines.forReader(out, heldLines.readerOf(req.user, chatServerIp(req)), { before, afterId, channelUsername });
         if (!req.user && mine.own) res.set('Cache-Control', 'private, no-store');
