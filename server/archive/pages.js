@@ -75,7 +75,8 @@ const MINE_CSS = `.ov-mine-code{font:700 clamp(1.6rem,8vw,2.4rem)/1.2 ui-monospa
 .ov-mine-undo{list-style:none;margin:0;padding:0}
 .ov-mine-log{display:flex;flex-wrap:wrap;align-items:center;gap:.5rem 1rem;margin:0 0 1rem}.ov-mine-log p{flex:1 1 16rem;margin:0}
 .ov-mine-undo form{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:.5rem;min-height:2.75rem;padding:.3rem 0;border-bottom:1px solid var(--l)}
-@media (max-width:480px){.ov-mine-pick{grid-template-columns:2.75rem minmax(0,1fr)}.ov-mine-pick .ov-logs-at{grid-column:2;padding-top:.2rem}.ov-mine-pick .ov-logs-text{grid-column:2;padding-top:0}}`;
+@media (max-width:480px){.ov-mine-pick{grid-template-columns:2.75rem minmax(0,1fr)}.ov-mine-pick .ov-logs-at{grid-column:2;padding-top:.2rem}.ov-mine-pick .ov-logs-text{grid-column:2;padding-top:0}}
+.ov-logs-form:has([name=kind][value=room]:checked) label:has([name=platform]:is([value=youtube],[value=guest])){display:none}`;
 // The code page says by itself when the code came: it asks every 3 seconds for 30 minutes, and goes to the lines.
 const ELSEWHERE = 'That room belongs to somebody else. Type it in your own room.';
 const MINE_SCRIPT = `<script>(function(){var ELSEWHERE=${JSON.stringify(ELSEWHERE)},s=document.querySelector('[data-mine-wait]');if(!s||!window.fetch)return;var n=0;
@@ -727,7 +728,7 @@ function createLogRoutes({ config, terms = null }) {
         const kind = roomFor(req.mineActor) ? `<fieldset class="ov-logs-pick wide"><legend>What is yours</legend>${[['name', 'My name'], ['room', 'My channel']].map(([v, t]) => `<label><input type="radio" name="kind" value="${v}"${(req.query.kind === 'room') === (v === 'room') ? ' checked' : ''}>${t}</label>`).join('')}</fieldset>` : '';
         const said = { 'room-on': 'Your channel is back in the public log.', 'room-off': 'Your channel is out of the public log.' }[req.query.done];
         return mineSend(req, res, {
-            body: `<h1>Your lines in the log</h1>${said ? `<p class="ov-logs-note" role="status">${esc(said)}</p>` : ''}<p class="ov-logs-sub">Prove a name is yours, then take your own lines out of the public log. You do not need an OpenVibe account.</p>`
+            body: `<h1>Your lines in the log</h1>${said ? `<p class="ov-logs-note" role="status">${esc(said)}</p>` : ''}<p class="ov-logs-sub">${kind ? 'Prove a name or a channel is yours, then take your own lines, or the whole channel, out of the public log.' : 'Prove a name is yours, then take your own lines out of the public log.'} You do not need an OpenVibe account.</p>`
                 + (held.length ? `<h2>${icon('user')} Your names</h2><ul class="ov-logs-rooms">${held.map((c) => `<li><a href="${esc(minePath(c.platform, c.name))}">${platformMark(c.platform)} ${esc(c.name)} <span>${c.verified ? 'Proven' : String(c.expires_at) > new Date().toISOString() ? 'Waiting for the code' : 'The code ran out'}</span></a></li>`).join('')}</ul>` : '')
                 + (chans.length ? `<h2>${icon('hash')} Your channels</h2><ul class="ov-logs-rooms">${chans.map((c) => `<li><a href="${esc(roomPath(c.platform, c.channel))}">${placeMark(c.platform)} ${esc(c.channel_name || c.channel)} <span>${c.own ? 'Yours on OpenVibe.Live' : 'Proven'}</span></a></li>`).join('')}</ul>` : '')
                 + (held.length || chans.length ? `<h2>${icon('plus')} Prove another</h2>` : '')
@@ -742,6 +743,9 @@ function createLogRoutes({ config, terms = null }) {
         const b = req.body && typeof req.body === 'object' ? req.body : {};
         const name = nameOf(b.name), pf = PROVABLE.has(String(b.platform)) ? String(b.platform) : null, ref = canonicalRef(b.ref);
         const plain = (status, h1, words) => mineSend(req, res, { status, body: `<h1>${esc(h1)}</h1><p class="ov-logs-sub">${esc(words)}</p><div class="ov-logs-acts">${askPerson(ref && ref.ref)}${chip('/logs/mine', 'arrow-left', 'Back')}</div>` });
+        if (b.kind === 'room' && roomFor(req.mineActor) && !pf) {
+            return plain(200, 'A channel there cannot be proven here', 'A code works in your own RobotStreamer, Kick or Twitch chat. Your own OpenVibe.Live channel needs none: sign in, and it is on this page.');
+        }
         if (b.platform === 'guest' || b.platform === 'youtube') {
             return plain(200, 'This name cannot be proven here', b.platform === 'guest'
                 ? 'An anon name is not one person: anybody can type it. Open the line and use Request removal, and a person will read it.'
