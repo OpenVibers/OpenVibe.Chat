@@ -7,6 +7,9 @@ const fs = require('node:fs');
 const http = require('node:http');
 const path = require('node:path');
 const b = require('openvibe-shared/browser-harness');
+// "Show chat in my language" (server/chat/reader-translate.js) is off by default; turned on here, so its button in both
+// headers is measured and reached like the others (chat.js reveals it when the browser speaks one of its languages).
+process.env.CHAT_READER_TRANSLATION = '1';
 if (process.env.OV_SKIP_BROWSER === '1' || !b.findChrome()) {
     console.log('chat-polish-targets-chrome: skipped (no Chrome)');
     process.exit(0);
@@ -28,11 +31,13 @@ const pages = fs.readFileSync(path.join(__dirname, '..', 'server', 'web', 'pages
 const guestTemplate = pages.match(/<div class="oc-room-title[^"]*"><h2 id="oc-h">(?:Global chat|\$\{globalTitle\(\)\})[\s\S]*?<\/h2>[^\n]*?\$\{insightHtml\}(?:\$\{filters\})?<\/div>/);
 assert.ok(guestTemplate, 'public Global header source');
 const guest = guestTemplate[0].replace('$' + '{globalTitle()}', () => globalTitle())
+    .replace('$' + '{langButton()}', () => langButton())
     .replace('$' + '{insightHtml}', () => insightBlock(insight))
     .replace('$' + '{filters}', () => (globalRooms.mark ? globalRooms.filterHtml() : ''))
     .replace('$' + '{langButton()}', () => langButton())
 assert.ok(!/\$\{/.test(guest), 'every slot of the public Global header is filled');
-const keys = ['#oc-find', '#oc-here', '.oc-insight summary'];
+assert.ok(guest.includes('id="oc-lang"'), 'the public Global header has the my-language button when the switch is on');
+const keys = ['#oc-find', '#oc-lang', '#oc-here', '.oc-insight summary'];
 const keyEvent = async (page, key, code) => {
     await page.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', key, code: key, windowsVirtualKeyCode: code });
     await page.send('Input.dispatchKeyEvent', { type: 'keyUp', key, code: key, windowsVirtualKeyCode: code });
@@ -77,8 +82,9 @@ const keyEvent = async (page, key, code) => {
                 await page.send('Emulation.setTouchEmulationEnabled', { enabled: true });
                 await page.goto(base + route + '?theme=' + theme);
                 const measured = await page.evaluate('(' + function () {
-                    const keys = ['#oc-find', '#oc-here', '.oc-insight summary'];
+                    const keys = ['#oc-find', '#oc-lang', '#oc-here', '.oc-insight summary'];
                     document.querySelector('#oc-find').hidden = false;
+                    document.querySelector('#oc-lang').hidden = false;
                     const here = document.querySelector('#oc-here');
                     here.hidden = false;
                     // Same display-only state that hereList.update/paintPile produce for three anons.
@@ -123,6 +129,6 @@ const keyEvent = async (page, key, code) => {
             for (const m of f.targets) assert.ok(m.width >= 44 && m.height >= 44 && m.hitWidth >= 43 && m.hitHeight >= 43,
                 f.name + ' visible 44px target: ' + JSON.stringify(m));
         }
-        console.log('chat-polish-targets-chrome: all 8 layouts, 24 reachable controls');
+        console.log('chat-polish-targets-chrome: all 8 layouts, ' + facts.length * keys.length + ' reachable controls');
     } finally { if (chrome) await chrome.close(); server.close(); }
 })().catch(e => { console.error(e); process.exitCode = 1; });

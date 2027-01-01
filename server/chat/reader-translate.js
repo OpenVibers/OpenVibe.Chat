@@ -11,12 +11,18 @@
  *   thanks, good night) from the phrasebook; the translation Live already made into that language.
  * - A model only in the chat of a streamer who turned it on (reader_translation), within the stream's budget; the cheap
  *   model first, the standard one only when the cheap one did not answer properly. Global's own lines: globalPerDay.
+ * - A kept translation is answered only while that switch is on: turned off, nobody is answered from it any more.
+ * - Never a line Global holds back (global-standard heldFor: its row says it is held, or it says what nobody may say, a
+ *   rule that may be newer than the line), whoever asks for it by its id.
+ * The same answer for a reader's page and for a service (POST /internal/chat/translations, chat.translation.read: OpenRestream
+ * sends a line on to a platform in the language the streamer picked for it).
  */
 const crypto = require('crypto');
 const db = require('../db/database');
 const config = require('../config');
 const ctx = require('../live-context');
 const relayVisibility = require('./relay-visibility');
+const standard = require('./global-standard');
 const { NAMES, nameOf } = require('../inbox/translate');
 
 const MAX_IDS = 50;
@@ -100,9 +106,6 @@ const wordsOf = (row) => String(row.message || '').replace(/^\s*\.\s?/, '');   /
 const flying = new Map();
 async function one(row, lang, owners, deps) {
     const text = wordsOf(row);
-    const said = hash(row.message);
-    const kept = await db.get('SELECT text FROM chat_line_translations WHERE message_id = ? AND lang = ? AND said = ?', [row.id, lang, said]);
-    if (kept) return kept.text;
     let meta = row.metadata;
     if (typeof meta === 'string') { try { meta = JSON.parse(meta); } catch { meta = null; } }
     const quick = free(text, lang, meta, !!row.edited_at);
@@ -115,7 +118,10 @@ async function one(row, lang, owners, deps) {
             return Number(settings && settings.reader_translation) === 1;
         })());
     }
-    if (owner && !await owners.get(owner)) return null;
+    if (owner && !await owners.get(owner)) return null;   // also what is kept: the switch decides, not what was paid
+    const said = hash(row.message);
+    const kept = await db.get('SELECT text FROM chat_line_translations WHERE message_id = ? AND lang = ? AND said = ?', [row.id, lang, said]);
+    if (kept) return kept.text;
     const line = owner
         ? { id: row.id, key: row.stream_id ? `stream:${row.stream_id}` : `channel:${owner}:${today()}`, limit: config.readerTranslation.perStream }
         : { id: row.id, key: `global:${today()}`, limit: config.readerTranslation.globalPerDay };
@@ -137,10 +143,11 @@ async function one(row, lang, owners, deps) {
 async function lines(ids, lang, deps = {}) {
     const want = [...new Set((Array.isArray(ids) ? ids : []).map(Number).filter((n) => Number.isSafeInteger(n) && n > 0))].slice(0, MAX_IDS);
     if (!want.length) return [];
-    const rows = await relayVisibility.filter(await db.all(`SELECT cm.*, s.user_id AS stream_owner FROM chat_messages cm
+    const rows = (await relayVisibility.filter(await db.all(`SELECT cm.*, s.user_id AS stream_owner FROM chat_messages cm
         LEFT JOIN ctx_streams s ON cm.stream_id = s.id LEFT JOIN ctx_managed_streams ms ON s.managed_stream_id = ms.id
         WHERE cm.id = ANY(?) AND cm.is_deleted = 0 AND COALESCE(cm.is_filtered, 0) = 0 AND cm.message_type = 'chat'
-          AND (cm.auto_delete_at IS NULL OR datetime(cm.auto_delete_at) > ov_now()) AND ${ctx.listedSql('s', 'ms')}`, [want]));
+          AND (cm.auto_delete_at IS NULL OR datetime(cm.auto_delete_at) > ov_now()) AND ${ctx.listedSql('s', 'ms')}`, [want])))
+        .filter((r) => !standard.heldFor(r));
     const owners = new Map(), out = [];
     for (let i = 0; i < rows.length; i += 4) {
         const batch = rows.slice(i, i + 4);
@@ -150,4 +157,4 @@ async function lines(ids, lang, deps = {}) {
     return out;
 }
 
-module.exports = { enabled, langOf, lines, free, masked, unmasked, LANGS: Object.keys(NAMES) };
+module.exports = { enabled, langOf, lines, free, masked, unmasked, MAX_IDS, LANGS: Object.keys(NAMES) };

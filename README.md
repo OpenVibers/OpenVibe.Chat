@@ -898,6 +898,11 @@ asked again. Lines of every platform count: a relay line is a chat line.
   not usable. Each attempt counts against the stream's budget (`chat_translation_budgets`):
   `CHAT_READER_TRANSLATIONS_PER_STREAM` (2000) for each stream, a channel off stream for each UTC day. Global's own
   lines get `CHAT_READER_TRANSLATIONS_GLOBAL_PER_DAY` (0: the free paths only).
+- **Only what everybody sees:** a line that is not shown in the room is not translated for anybody who asks by its id.
+- **The switch decides:** a kept translation is answered only while the streamer's `reader_translation` is on.
+- **For a service:** `POST /internal/chat/translations { lang, ids }` (capability `chat.translation.read`, proposed in
+  `docs/capabilities-proposal/`) gives the same answer, so OpenRestream can send a line on to a platform in the language
+  the streamer picked for it. A line it has no translation of goes as it was said.
 
 ### Chat preferences
 
