@@ -210,7 +210,9 @@ function createLogRoutes({ config, terms = null }) {
     const gonePart = (req, res) => send(req, res, {
         status: 410, title: 'This part of the log is gone', path: '/logs', robots: 'noindex, follow', cache: 'no-store',
         description: 'This part of the public chat log is gone.',
-        body: `<h1>This part of the log is gone</h1><p class="ov-logs-sub">It is no longer in the public chat log.</p><div class="ov-logs-acts">${chip('/logs', 'list', 'All chat logs')}</div>`,
+        body: `<div class="ov-logs-oops"><div class="ov-logs-oops-lines" aria-hidden="true"><i></i><i></i><i></i></div>`
+            + `<h1>Oops, this part of the log is gone</h1><p class="ov-logs-sub">It is no longer in the public chat log. Everything else is where it was.</p>`
+            + `<div class="ov-logs-acts">${chip('/logs', 'list', 'All chat logs')}${chip('/logs/search', 'search', 'Search the logs')}${chip('/', 'chat', 'Global chat')}</div></div>`,
     });
     router.use((req, res, next) => (LOG_AREA.test(req.path) && (GONE_PLACE.test(req.path) || gone(one(req.query.platform))) ? gonePart(req, res) : next()));
 
@@ -256,10 +258,14 @@ function createLogRoutes({ config, terms = null }) {
             .set('Content-Security-Policy', contentSecurityPolicy(null, undefined, false, inlineScriptHashes(html), origins ? origins.join(' ') : "'self'"))
             .type('html').send(html);
     }
+    // An address the log has nothing for: an old link, a line that was taken out, a room that left, a typo. The same words for
+    // all of them, so the page never tells which it was.
     const notFound = (req, res, what) => send(req, res, {
-        status: 404, title: 'Not in the public archive', path: req.path, robots: 'noindex, follow',
-        description: 'That page is not in the public chat archive.',
-        body: `<h1>Not in the public archive</h1><p class="ov-logs-sub">${esc(what)} never became, or is no longer, a public archived message. Removed and private messages stay out.</p><div class="ov-logs-acts"><a class="ov-logs-chip" href="/logs">${icon('list')} All chat logs</a></div>`,
+        status: 404, title: 'Oops, not in the chat log', path: req.path, robots: 'noindex, follow',
+        description: 'That page is not in the public chat log, or not anymore.',
+        body: `<div class="ov-logs-oops"><div class="ov-logs-oops-lines" aria-hidden="true"><i></i><i></i><i></i></div>`
+            + `<h1>Oops, this one isn’t here anymore</h1><p class="ov-logs-sub">${esc(what)} isn’t in the public chat log. It may have been removed, or it was never in it. Private messages are never here.</p>`
+            + `<div class="ov-logs-acts">${chip('/logs', 'list', 'All chat logs')}${chip('/logs/search', 'search', 'Search the logs')}${chip('/', 'chat', 'Global chat')}</div></div>`,
     });
 
     const chip = (href, glyph, label, after = false) => `<a class="ov-logs-chip" href="${esc(href)}">${after ? '' : `${icon(glyph)} `}${esc(label)}${after ? ` ${icon(glyph)}` : ''}</a>`;

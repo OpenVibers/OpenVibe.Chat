@@ -13,7 +13,7 @@
 .oc-logs-field { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; min-height: 44px; padding: 0 12px; border: 1px solid var(--oc-line); border-radius: 999px; background: var(--oc-panel-2); color: var(--oc-muted); cursor: text; }
 .oc-logs-field:focus-within { border-color: var(--oc-accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--oc-accent) 22%, transparent); }
 .oc-logs-field .oc-i { flex: none; width: 18px; height: 18px; }
-.oc-logs-field input { flex: 1; min-width: 0; height: 42px; margin: 0; padding: 0; border: 0; background: none; color: var(--oc-text); font: inherit; font-size: 1rem; outline: 0; }
+.oc-logs-field input { flex: 1; min-width: 0; height: 42px; margin: 0; padding: 0; border: 0; background: none; -webkit-backdrop-filter: none; backdrop-filter: none; color: var(--oc-text); font: inherit; font-size: 1rem; outline: 0; }
 .oc-logs-field input::-webkit-search-cancel-button { cursor: pointer; }
 .oc-logs-field kbd { flex: none; min-width: 22px; padding: 1px 6px; border: 1px solid var(--oc-line); border-radius: 6px; font: 600 .78rem/1.4 inherit; text-align: center; color: var(--oc-muted); }
 .oc-logs-field:focus-within kbd { visibility: hidden; }

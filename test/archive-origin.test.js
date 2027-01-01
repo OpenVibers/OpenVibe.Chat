@@ -70,7 +70,7 @@ t('boot', async () => {
     await require('../server/archive/blackouts').createBlackouts({ database: db }).add({ words: 'Jane Roe' });
     // Lines the public log never let in, whatever their removal: an account with no Network subject, a relayed name an
     // admin hid, a relayed copy from a stream that is not known, and a room line by the account with no subject. Each
-    // has a twin that was never deleted, which reads "Not in the public archive" too; deleted, they are not "taken out".
+    // has a twin that was never deleted, which reads "Oops, this one isn’t here anymore" too; deleted, they are not "taken out".
     await db.run('INSERT INTO ctx_users (id, username, display_name, subject_id) VALUES (9802, ?, ?, NULL)', ['nosubject', 'No Subject']);
     await cm(98012, 9802, 'nosubject', 'orchid from an account with no subject', 16, { deleted: 1, subject: null });
     await cm(98013, 9802, 'nosubject', 'orchid kept from an account with no subject', 17, { subject: null });
@@ -101,7 +101,7 @@ t('off by default: strangers and the writer see the page as before, staff see wh
             assert.ok(!page.text.includes('Where this line came from'), 'off: no origin section');
             const removed = await go('/logs/m/c98002', who, base);
             assert.strictEqual(removed.status, 404);
-            assert.ok(removed.text.includes('Not in the public archive') && !removed.text.includes('taken out'), 'off: a removed line reads as before');
+            assert.ok(removed.text.includes('Oops, this one isn’t here anymore') && !removed.text.includes('taken out'), 'off: a removed line reads as before');
         }
         assert.ok((await go('/logs/m/c98001', staff, base)).text.includes('Where this line came from'), 'off: staff see it');
         assert.ok((await go('/logs/m/c98002', staff, base)).text.includes('This line was taken out of the log'), 'off: staff see the removed page');
@@ -181,7 +181,7 @@ t('a line taken out says so, without its words, name or time; a line that was ne
         for (const ref of ['c98005', 'c98009', 'r98103', 'c98010', logOff, 'c98012', 'c98013', 'c98014', 'c98015', 'c98016', 'c98017', 'r98105', 'r98106', 'c1', 'nope']) {
             const page = await go(`/logs/m/${ref}`, who);
             assert.strictEqual(page.status, 404, ref);
-            assert.ok(page.text.includes('Not in the public archive') && !page.text.includes('taken out'), `${ref} was never public: no "taken out"`);
+            assert.ok(page.text.includes('Oops, this one isn’t here anymore') && !page.text.includes('taken out'), `${ref} was never public: no "taken out"`);
         }
     }
 });
@@ -192,7 +192,7 @@ t('a lookup that fails is an error, never "not in the archive"', async () => {
     try {
         const page = await go('/logs/m/c98002');
         assert.strictEqual(page.status, 500);
-        assert.ok(!page.text.includes('Not in the public archive'));
+        assert.ok(!page.text.includes('Oops, this one isn’t here anymore'));
     } finally { db.get = real; }
 });
 
