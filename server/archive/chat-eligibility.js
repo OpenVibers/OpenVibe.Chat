@@ -70,4 +70,4 @@ function publicArchiveChat(alias, contextSubject = ctxSubjectOf(alias)) {
     return `${archiveChatKept(alias, contextSubject)} AND ${archiveChatPlace(alias, contextSubject)}`;
 }
 
-module.exports = { publicArchiveChat, archiveChatKept, archiveChatPlace, relaySourcePlatform, offDuring, roomOn, LOG_OFF_SETTLE_MIN };
+module.exports = { publicArchiveChat, archiveChatKept, archiveChatPlace, relaySourcePlatform, offDuring, roomOn, copyOfRoomOut, LOG_OFF_SETTLE_MIN };

@@ -786,7 +786,7 @@ function createLogRoutes({ config, terms = null }) {
             body: `<p class="ov-logs-eyebrow">${platformMark(room.pf)} ${esc(PLATFORM_NAMES[room.pf])}</p><h1>Your channel ${esc(shown)}</h1>`
                 + (said ? `<p class="ov-logs-note" role="status">${esc(said)}</p>` : '')
                 + `<p class="ov-logs-sub">${offSince ? `Out of the public log since ${esc(whenWords(offSince))} UTC.` : 'Every line in this channel is in the public log: yours and everybody else’s.'}</p>`
-                + `<h2>${icon('eye-off')} Out of the public log</h2><ul class="ov-logs-sub"><li>What goes: every line in this channel, everybody’s, old and new. They leave the log pages, the search and the API at once, and the AI reads them no more.</li>`
+                + `<h2>${icon('eye-off')} Out of the public log</h2><ul class="ov-logs-sub"><li>What goes: every line in this channel, everybody’s, old and new. They leave the log pages, the search and the API at once. The AI reads them no more, and the AI forgets what it read there.</li>`
                 + `<li>What stays: the live chat does not change. The lines are kept, just not shown in public. Copies on other sites, or that people saved, cannot be called back.</li>`
                 + `<li>You can put it back any time. What was said while it was out stays out.</li></ul>`
                 + `<form class="ov-logs-form" method="post" action="${esc(here)}/log"><fieldset class="ov-logs-pick wide"><legend>This channel</legend>`
