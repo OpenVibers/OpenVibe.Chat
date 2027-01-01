@@ -910,11 +910,15 @@
     row.appendChild(stay); row.appendChild(go);
     dlg.appendChild(line); dlg.appendChild(row);
     var back = document.activeElement;
-    dlg.addEventListener('close', function () {
+    // Once, from the close event or from a click that comes before it (the event runs a task after close()).
+    ask.done = function () {
+      if (ask.finished) return;
+      ask.finished = true;
       dlg.remove();
       if (leaveAsk === ask) leaveAsk = null;
       if (!ask.leaving && back && back.isConnected && back.focus) back.focus({ preventScroll: true });
-    }, { once: true });
+    };
+    dlg.addEventListener('close', ask.done, { once: true });
     stay.addEventListener('click', function () { dlg.close(); });
     go.addEventListener('click', function () {
       if (ask.leaving || !dlg.open) return;   // a double click leaves once
@@ -932,6 +936,8 @@
     if (!inCallNow()) return;
     var a = e.target && e.target.closest ? e.target.closest('a[href]') : null;
     if (!leavesPage(a, e)) return;
+    // A question already closed whose close event has not run yet is over: this click asks again, not nothing.
+    if (leaveAsk && !leaveAsk.dlg.open) leaveAsk.done();
     if (leaveAsk || askLeave(a)) e.preventDefault();
   });
 
