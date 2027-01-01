@@ -48,6 +48,7 @@ const TABLES = [
     'channel_send_receipts',                 // 0133: private send acknowledgement keys
     'archive_self_removals',                 // 0115: lines a proven name took out by itself (undo for a day)
     'archive_name_offs',                     // 0121: times a proven name switched the log off for its new lines
+    'archive_room_offs', 'relay_room_claims', // 0172: times a proven channel was out of the log, and the room codes that prove one
     'relay_name_claims',                     // 0114: relayed-name claims (one-time code hashes only)
     'archive_blackouts',                     // 0113: words the public log covers
     'room_memory',                           // 0071: what a room keeps between summaries
@@ -84,6 +85,7 @@ const INDEXES = [
     'idx_dm_message_reads_message', 'idx_dm_messages_conv_id',   // 0109: DM read rows
     'views_ownership_outbox_ref',   // 0164: the ownership outbox by ref
     'idx_chat_messages_deleted_unforgotten', 'idx_room_messages_deleted_unforgotten',   // 0169/0170: deleted lines the AI summaries still owe a forget
+    'idx_relay_log_channel_id',   // 0174: a channel taken out of the log, forgotten by the AI a batch of its lines at a time
 ];
 const MIRRORED = ['chat_messages', 'dm_conversations', 'dm_participants', 'dm_messages', 'dm_blocks', 'tts_voice_overrides',
     'channel_sounds', 'relay_users', 'hidden_relay_users', 'pending_ip_messages', 'stream_first_chats', 'moderation_actions'];

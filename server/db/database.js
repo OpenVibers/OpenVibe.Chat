@@ -743,15 +743,18 @@ async function getRelayUser(platform, username) {
 const _RELAY_PLATFORM_ALIASES = { rs: ['rs', 'robotstreamer'], robotstreamer: ['rs', 'robotstreamer'], youtube: ['youtube', 'yt'], yt: ['youtube', 'yt'] };
 const _relayAliases = (platform) => { const p = String(platform || '').trim().toLowerCase(); return _RELAY_PLATFORM_ALIASES[p] || [p]; };
 const _inList = (xs) => xs.map(() => '?').join(', ');
-async function forgetRelayNotes(platform, nameKey) {
+// rebuild: the notes go, but the job may make them again from the name's lines that are still readable (a channel taken out
+// of the log, server/ai/forget-room.js: its lines elsewhere stay theirs). ai_notes_from stays; the count still moves, so a
+// write the job began before this is not kept.
+async function forgetRelayNotes(platform, nameKey, { rebuild = false } = {}) {
     const p = String(platform || '').trim().toLowerCase();
     const name = String(nameKey || '').trim().toLowerCase();
     if (!p || !name) return 0;
     const platforms = _relayAliases(p);
-    const ids = await all(`UPDATE relay_users SET ai_notes_from = ov_now(), ai_notes_forgets = ai_notes_forgets + 1 WHERE platform IN (${_inList(platforms)}) AND username = ? RETURNING id`,
+    const ids = await all(`UPDATE relay_users SET ${rebuild ? '' : 'ai_notes_from = ov_now(), '}ai_notes_forgets = ai_notes_forgets + 1 WHERE platform IN (${_inList(platforms)}) AND username = ? RETURNING id`,
         [...platforms, name]);
     const canonical = platforms[0];
-    if (!ids.length && RELAY_LOG_PLATFORMS.has(canonical)) {
+    if (!ids.length && !rebuild && RELAY_LOG_PLATFORMS.has(canonical)) {
         // No row yet (the name's relay-record never landed, or it only spoke while hidden): one is made now, carrying the
         // removal, so the row its next line updates (recordRelayUser) still starts its notes after this moment. Its join
         // date is its first logged line; no messages are counted, so it is not a notes candidate until it speaks again.

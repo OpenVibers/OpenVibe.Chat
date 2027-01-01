@@ -209,8 +209,12 @@ async function relayCopies(database, relayIds) {
     return { ids: out, extra };
 }
 
-/** Forget these lines: chat_messages ids, relay_log ids, room_messages ids. Runs in the caller's transaction. */
-async function lines(database, { chat = [], relay = [], room = [] } = {}) {
+/**
+ * Forget these lines: chat_messages ids, relay_log ids, room_messages ids. Runs in the caller's transaction. stamp: false
+ * takes their words out without stamping the lines, so they may be read again once they are back (a channel put back in,
+ * server/ai/forget-room.js). Answers the summaries it went through, as 'scope:subject' keys.
+ */
+async function lines(database, { chat = [], relay = [], room = [] } = {}, { stamp = true } = {}) {
     const targets = new Map();
     const add = (scope, sid, line) => {
         const k = `${scope}:${sid}`;
@@ -221,7 +225,7 @@ async function lines(database, { chat = [], relay = [], room = [] } = {}) {
     const chatIds = [...new Set([...chat, ...copies.ids].map(Number).filter(Number.isSafeInteger))];
     if (chatIds.length) {
         const rows = await database.all('SELECT id, message, edit_history, timestamp, channel_user_id, is_global FROM chat_messages WHERE id = ANY(?)', [chatIds]);
-        await database.run('UPDATE chat_messages SET ai_forgotten_at = ov_now() WHERE id = ANY(?) AND ai_forgotten_at IS NULL', [chatIds]);
+        if (stamp) await database.run('UPDATE chat_messages SET ai_forgotten_at = ov_now() WHERE id = ANY(?) AND ai_forgotten_at IS NULL', [chatIds]);
         for (const r of rows) {
             for (const text of versions(r)) {
                 const line = { id: Number(r.id), text, ts: r.timestamp };
@@ -231,14 +235,14 @@ async function lines(database, { chat = [], relay = [], room = [] } = {}) {
         }
     }
     // The log line itself is stamped too: its later chat copies stay unread, also after a /logs/mine put-back.
-    if (relay.length) await database.run('UPDATE relay_log SET ai_forgotten_at = ov_now() WHERE id = ANY(?) AND ai_forgotten_at IS NULL', [relay.map(Number)]);
+    if (relay.length && stamp) await database.run('UPDATE relay_log SET ai_forgotten_at = ov_now() WHERE id = ANY(?) AND ai_forgotten_at IS NULL', [relay.map(Number)]);
     for (const x of copies.extra) {
         add('global', 0, x);
         if (x.channel != null) add('channel', x.channel, x);
     }
     if (room.length) {
         const rows = await database.all('SELECT id, room_id, message, edit_history, created_at FROM room_messages WHERE id = ANY(?)', [room.map(Number)]);
-        await database.run('UPDATE room_messages SET ai_forgotten_at = ov_now() WHERE id = ANY(?) AND ai_forgotten_at IS NULL', [room.map(Number)]);
+        if (stamp) await database.run('UPDATE room_messages SET ai_forgotten_at = ov_now() WHERE id = ANY(?) AND ai_forgotten_at IS NULL', [room.map(Number)]);
         for (const r of rows) for (const text of versions(r)) add('room', Number(r.room_id), { id: Number(r.id), text, ts: r.created_at });
     }
     // One order for every caller, so two removals at once never wait on each other's locks. A purge of a big range or of a
@@ -247,6 +251,7 @@ async function lines(database, { chat = [], relay = [], room = [] } = {}) {
         const { scope, sid, lines: all } = targets.get(k);
         for (let i = 0; i < all.length; i += SCRUB_LINES) await scrub(database, scope, sid, all.slice(i, i + SCRUB_LINES));
     }
+    return [...targets.keys()];
 }
 
 /**

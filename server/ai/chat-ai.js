@@ -208,8 +208,8 @@ async function getVerifiedGlobalSummary() {
 // words of a line taken out of the log while the AI was answering are dropped here, and the timeline is merged onto the
 // summary as it is now, so a removal that came in meanwhile is not undone. Answers the memory as kept.
 //
-// It writes only if every line it read may still be read: a person may have turned AI off meanwhile, or a proven relayed name
-// its notes. The rows are read again first, in this transaction, the relayed names' claims FOR SHARE (a choice saved now waits
+// It writes only if every line it read may still be read: a person may have turned AI off meanwhile, a proven relayed name
+// its notes, or a channel's owner taken the channel out of the log. The rows are read again first, in this transaction, the relayed names' claims FOR SHARE (a choice saved now waits
 // for it to end; a removal takes the claim before the summary too, so the order is the same). A row gone, or a read that
 // failed, writes nothing and answers null: the next pass reads without it.
 // events: a pass may narrow the new moments first (Global keeps only those that cite one of the lines it read).
@@ -218,6 +218,8 @@ async function _saveSummary(scope, subjectId, window, { rows, startedAt, parsed,
     return await db.transaction(async () => {
         if ((await consent.roomRows(rows, { lock: true })).length !== rows.length) return null;
         const g = await forgetWords.guard(db, scope, subjectId, { readIds: rows.map((r) => r.id), startedAt });
+        // A channel taken out of the log while the AI answered (server/ai/forget-room.js): what it read there is not kept.
+        if (scope !== 'room' && await require('./forget-room').readOut(db, rows)) return null;
         const fresh = await db.getChatAiSummary(scope, subjectId, window);
         const added = g.timeline(events(_stampAdditions(parsed.timeline, nowIso, now)));
         const learned = g.text(parsed.memory || '');
