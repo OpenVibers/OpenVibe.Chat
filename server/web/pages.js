@@ -726,6 +726,9 @@ ${foldBlock({ id: 'more', head: '<h2 id="oc-h-more">More on OpenVibe</h2>', html
         return `<li class="oc-row${unread ? ' oc-unread' : ''}"><a href="${esc(href)}">${ui.initials(title, personPresence, { avatarUrl })}<span class="oc-row-main"><span class="oc-row-top"><strong${who ? nameAttr(who, who.username) : ''}>${esc(title)}</strong>${badge}${t.text ? `<time datetime="${t.iso}">${esc(t.text)}</time>` : ''}</span>`
             + `<span class="oc-row-sub">${esc(preview)}${unread ? `<span class="oc-dot" aria-label="${unread} new">${unread > 9 ? '9+' : unread}</span>` : ''}</span></span></a></li>`;
     };
+    // ── Logs (the rail's place): the public log as a tool in the app (./logs-tool.js) ──
+    require('./logs-tool').mountLogsTool(router, { config, page, viewerOf });
+
     // ── Activity (the bottom bar's fourth place): what is waiting for you, in one page. People who asked to be your
     // friend, conversations with something new, and the channels and rooms with unread messages, each a row that opens
     // the place. Nothing waiting is said as that, with the two places most people go next. ──
