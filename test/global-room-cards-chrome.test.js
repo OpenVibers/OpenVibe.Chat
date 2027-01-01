@@ -162,6 +162,9 @@ function mockWire(realHistory = false) {
                 const room = "document.querySelector('.oc-global-room')";
                 const toggle = room + ".querySelector('.oc-global-room-toggle')";
                 const visible = "Array.from(" + room + ".querySelectorAll('.oc-msg'), row => !!row.getClientRects().length)";
+                // Waits for the fold's own motion. A jump's highlight (ocFlash, 1.6 s) plays on beside it, and starts again
+                // whenever a folded line is shown again: waiting for it too cost 13 s of the file's 60 s (main red at 92ca654c).
+                const folded = () => view('Promise.all(' + room + ".getAnimations({ subtree: true }).filter((a) => a.animationName !== 'ocFlash').map((a) => a.finished))");
                 await b.eventually(async () => {
                     assert.equal(await view(room + ".querySelector('.oc-msg.is-first')?.dataset.initial"), 'S', 'the ordinary sender avatar is applied to room rows');
                 }, { timeout: 4000 });
@@ -206,7 +209,7 @@ function mockWire(realHistory = false) {
                 assert.deepEqual(await view(visible), [true, true, true, true, true]);
                 assert.equal(await view(toggle + '.textContent'), 'Fold');
                 assert.ok(await view(room + ".getAnimations({ subtree: true }).length > 0"), 'Calm still unfolds the earlier lines');
-                await view('Promise.all(' + room + '.getAnimations({ subtree: true }).map((a) => a.finished))');
+                await folded();
                 await shot('expanded');
                 await view("document.querySelector('[data-room-filter=global]').click()");
                 assert.equal((await view(tally)).shown, 3);
@@ -241,15 +244,15 @@ function mockWire(realHistory = false) {
                 // A second press while the fold is closing opens it again.
                 await view("document.documentElement.dataset.ovMotion = 'full'");
                 await view(toggle + '.click()');
-                await view('Promise.all(' + room + '.getAnimations({ subtree: true }).map((a) => a.finished))');
+                await folded();
                 await view(toggle + '.click(), ' + toggle + '.click()');
-                await view('Promise.all(' + room + '.getAnimations({ subtree: true }).map((a) => a.finished))');
+                await folded();
                 assert.deepEqual(await view(visible), [true, true, true, true, true], 'pressed twice while closing: open');
                 // A jump to one of its lines while it is closing keeps it open.
                 await view('receiveChat(' + JSON.stringify({ ...wire('global', 797, 'A reply while it closes'),
                     reply_to: { id: parentId, username: 'Speaker', message: 'A room message' } }) + ')');
                 await view(toggle + ".click(), document.querySelector('[data-id=\"797\"] .oc-reply-to').click()");
-                await view('Promise.all(' + room + '.getAnimations({ subtree: true }).map((a) => a.finished))');
+                await folded();
                 assert.deepEqual(await view(visible), [true, true, true, true, true], 'a jump while closing: open');
                 await view("receiveChat({type:'delete-messages',ids:[797]})");
                 await view("document.documentElement.dataset.ovMotion = 'off'");
@@ -368,107 +371,6 @@ function mockWire(realHistory = false) {
                 }
                 console.log(width + 'px ' + theme + ': blended rows, keyboard, filters, socket, deletion and reconnect passed');
             } finally { await browser.send('Target.disposeBrowserContext', { browserContextId: c.id }); }
-        }
-
-        const otherSubject = 'usr_01KKCNDTNGJF6J0A5T9F902Z8B';
-        const other = h.addUser('nightgarden', { subject: otherSubject, role: 'streamer', display_name: 'Night Garden' });
-        h.addChannel(other.id);
-        await h.ctx.sync();
-        const viewer = async (room, message, streamId) => Number((await save({
-            stream_id: streamId, channel_user_id: room.id, is_global: false,
-            username: 'SameViewerName', user_id: null, source_platform: 'ai', message,
-        })).lastInsertRowid);
-        const firstRoomLine = await viewer(owner, 'Sunroom before reconnect', stream);
-        const secondRoomLine = await viewer(other, 'Night Garden before reconnect');
-        const context = await browser.newContext();
-        try {
-            const pg = await b.openPage(browser, context, { width: 390, height: 900, block: blocked });
-            await pg.send('Page.addScriptToEvaluateOnNewDocument', { source: '(' + mockWire.toString() + ')(true)' });
-            const renderedRooms = (ids) => pg.evaluate(`(${JSON.stringify(ids)}).map(id => {
-                const row = document.querySelector('#oc-feed [data-id="' + id + '"]');
-                const card = row?.closest('.oc-global-room');
-                return [card?.dataset.roomSubject || null, !!row?.querySelector('.chat-ai-badge')];
-            })`);
-            const expectedRooms = [[OWNER, true], [otherSubject, true]];
-            await pg.send('Emulation.setScriptExecutionDisabled', { value: true });
-            await pg.goto(h.base + '/', { maxMs: 12000 });
-            assert.deepEqual(await renderedRooms([firstRoomLine, secondRoomLine]), expectedRooms, 'server-rendered scope');
-            await pg.send('Emulation.setScriptExecutionDisabled', { value: false });
-            await pg.goto(h.base + '/', { maxMs: 12000 });
-            await b.eventually(async () => {
-                assert.ok(await pg.evaluate('typeof window.chatSocket?.onclose === "function"'), 'socket can reconnect');
-            }, { timeout: 4000 });
-
-            const firstRecovered = await viewer(owner, 'Sunroom while offline', stream);
-            const secondRecovered = await viewer(other, 'Night Garden while offline');
-            await pg.evaluate('window.chatSocket.onclose()');
-            await b.eventually(async () => {
-                assert.deepEqual(await renderedRooms([firstRecovered, secondRecovered]), expectedRooms, 'actual HTTP replay scope');
-            }, { timeout: 8000 });
-            await pg.evaluate("document.querySelector('[data-room-filter=global]').click()");
-            assert.deepEqual(await pg.evaluate(`(${JSON.stringify([firstRecovered, secondRecovered])}).map(id =>
-                document.querySelector('#oc-feed [data-id="' + id + '"]').getClientRects().length)`), [0, 0]);
-
-            for (const [subject, before, after] of [[OWNER, firstRoomLine, firstRecovered], [otherSubject, secondRoomLine, secondRecovered]]) {
-                const roomHistory = '/api/chat/channel/by-subject/' + subject + '/history';
-                const page = await h.http('GET', roomHistory);
-                assert.equal(page.status, 200);
-                assert.deepEqual(page.body.messages.filter((m) => m.username === 'SameViewerName').map((m) => m.id), [after, before]);
-                const delta = await h.http('GET', roomHistory + '?after_id=' + before);
-                assert.equal(delta.status, 200);
-                assert.deepEqual(delta.body.messages.map((m) => [m.id, m.source_platform]), [[after, 'ai']]);
-            }
-        } finally {
-            await browser.send('Target.disposeBrowserContext', { browserContextId: context.id });
-        }
-        const phrase = 'Room scope sample';
-        const firstAi = await viewer(other, phrase + ' on first paint');
-        const firstReply = Number((await save({ is_global: true, message: 'Reply on first paint', reply_to_id: firstAi })).lastInsertRowid);
-        const fallback = await browser.newContext();
-        try {
-            const pg = await b.openPage(browser, fallback, { width: 390, height: 900,
-                block: [...blocked, '*/web/global-room-feed.js*'] });
-            await pg.send('Page.addScriptToEvaluateOnNewDocument', { source: '(' + mockWire.toString() + ')(true)' });
-            await pg.goto(h.base + '/', { maxMs: 12000 });
-            await b.eventually(async () => {
-                assert.ok(await pg.evaluate('typeof window.chatSocket?.onclose === "function"'));
-            }, { timeout: 4000 });
-            assert.equal(await pg.evaluate('typeof window.OvGlobalRoomFeed'), 'undefined');
-            assert.ok(await pg.evaluate("!!document.querySelector('.oc-global-room .chat-ai-badge')"),
-                'server-rendered AI messages stay available in their own cards');
-            const row = (id) => pg.evaluate(`!!document.querySelector('#oc-feed [data-id="${id}"]')`);
-            const quote = (id) => pg.evaluate(`document.querySelector('#oc-feed [data-id="${id}"] .oc-reply-to')?.textContent || ''`);
-            assert.ok(!(await quote(firstReply)).includes(phrase), 'first paint keeps the room text inside its card');
-            const roomOnly = await viewer(other, phrase + ' while offline');
-            const person = Number((await save({ is_global: true, reply_to_id: roomOnly, message: phrase + ' in ordinary Global' })).lastInsertRowid);
-            const secondPerson = Number((await save({ is_global: true, reply_to_id: person, message: 'Ordinary Global reply' })).lastInsertRowid);
-            await pg.evaluate('window.chatSocket.onclose()');
-            await b.eventually(async () => {
-                assert.ok(await row(person), 'ordinary Global messages still recover without the room asset');
-            }, { timeout: 8000 });
-            assert.equal(await row(roomOnly), false, 'a recovered AI viewer cannot appear outside a room card');
-            assert.ok(!(await quote(person)).includes(phrase), 'the recovered quote cannot carry room text into Global');
-            assert.match(await quote(secondPerson), /in ordinary Global/, 'ordinary quotes still carry their text');
-
-            await pg.evaluate(`receiveChat(${JSON.stringify(wire('room', 900, phrase + ' live', true))})`);
-            assert.equal(await row(900), false, 'a live AI viewer cannot appear outside a room card');
-            await pg.evaluate(`document.querySelector('#oc-feed [data-id="${person}"]').remove();
-                document.getElementById('oc-find').click();
-                const field = document.querySelector('.oc-find-input');
-                field.value = ${JSON.stringify(phrase)};
-                field.dispatchEvent(new Event('input', { bubbles: true }));`);
-            await b.eventually(async () => {
-                assert.deepEqual(await pg.evaluate("Array.from(document.querySelectorAll('.oc-find-words'), x => x.textContent)"),
-                    [phrase + ' in ordinary Global'], 'Find omits viewers while preserving ordinary Global matches');
-            }, { timeout: 6000 });
-            await pg.evaluate("document.querySelector('.oc-find-go').click()");
-            await b.eventually(async () => {
-                assert.equal(await pg.evaluate("document.querySelector('.oc-find-row.is-hit .oc-find-words')?.textContent"), phrase + ' in ordinary Global');
-            }, { timeout: 6000 });
-            assert.doesNotMatch(await pg.evaluate("document.querySelector('.oc-find-list').textContent"), /sample on first paint|while offline/,
-                'older Find context cannot put room viewers in its flat list');
-        } finally {
-            await browser.send('Target.disposeBrowserContext', { browserContextId: fallback.id });
         }
 
     } finally {

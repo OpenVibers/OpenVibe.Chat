@@ -168,6 +168,8 @@ const DELETED_EVENT_IDS = 500;
  */
 async function _announceDeleted(ids) {
     const list = [...new Set((ids || []).map(Number).filter((n) => Number.isInteger(n) && n > 0))];
+    // A line One chat everywhere handed out is taken back there too (server/chat/one-chat-out.js flush).
+    if (list.length) await run('UPDATE one_chat_out SET deleted_at = ? WHERE message_id = ANY(?) AND deleted_at IS NULL', [Date.now(), list]);
     for (let i = 0; i < list.length; i += DELETED_EVENT_IDS) {
         const part = list.slice(i, i + DELETED_EVENT_IDS);
         await _outbox().emit({
