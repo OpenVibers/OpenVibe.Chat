@@ -6,6 +6,15 @@ const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
 const b = require('openvibe-shared/browser-harness');
+// A 44px target. Chrome reads a box under a transform in float32, so a 44px Reply can measure 43.99994 (CI 52973023549,
+// 360px dark): the rect may miss 44 by rounding noise only, and where the CSS size was read it must be 44 itself.
+const NOISE = 1 / 1024;
+const hit = (r) => !!r && r.width >= 44 - NOISE && r.height >= 44 - NOISE && (!r.css || (r.css.width >= 44 && r.css.height >= 44));
+assert.equal(hit({ width: 44, height: 43.99993896484375, css: { width: 44, height: 44 } }), true, 'float32 noise on a 44px box is 44');
+assert.equal(hit({ width: 44, height: 43.99993896484375 }), true, 'the same noise without a CSS reading');
+assert.equal(hit({ width: 44, height: 43 }), false, 'a 43px box is not a target');
+assert.equal(hit({ width: 44, height: 43.99, css: { width: 44, height: 43.99 } }), false, 'more than rounding noise is short');
+assert.equal(hit({ width: 44, height: 44, css: { width: 44, height: 43 } }), false, 'a 43px CSS size fails even if the rect rounds up');
 if (process.env.OV_SKIP_BROWSER === '1' || !b.findChrome()) {
     console.log('global-toolbar-chrome: skipped (no Chrome)');
     process.exit(0);
@@ -123,6 +132,7 @@ const measure = '(' + function (roomMessage, layoutBox) {
         const button = a.querySelector('.oc-card-reply'), label = button?.querySelector('.oc-card-reply-label'), icon = button?.querySelector('svg');
         const geometry = () => ({ card: box(a), pic: box(a.querySelector('img')), title: box(a.querySelector('.ovlc-title')) });
         const before = geometry(), reply = box(button);
+        if (reply) { const css = getComputedStyle(button); reply.css = { width: parseFloat(css.width), height: parseFloat(css.height) }; }
         const replyLabel = !!button && (label ? !!label.getClientRects().length : !!button.textContent.trim());
         const replyIcon = !!icon?.getClientRects().length;
         let noShift = true;
@@ -429,7 +439,6 @@ const pileOrder = (f) => f.pile.map(face => face.state || (face.guest ? 'guest' 
         assert.equal(f.palette, palettes[theme]['--bg-secondary'], key + ' uses the host’s palette');
         assert.ok(f.toolbar && f.head.height <= (approx < 900 ? 104 : 60), key + ' compact Global toolbar');
         const fits = (r) => r.width > 0 && r.left >= -1 && r.right <= f.width + 1 && r.bottom <= f.height + 1;
-        const hit = (r) => r.width >= 44 && r.height >= 44;
         assert.equal(f.titleLabel.trim(), approx < 600 ? 'Global' : 'Global chat', key + ' responsive title');
         assert.equal(f.sparkle, approx >= 900, key + ' desktop-only sparkle');
         assertTitle(f, key);
