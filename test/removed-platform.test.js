@@ -82,7 +82,7 @@ t('its old addresses, its filter and a moved line answer 410 with a plain page t
     ]) {
         const r = await get(path);
         assert.strictEqual(r.status, 410, path);
-        assert.ok(r.text.includes('This part of the log is gone'), path);
+        assert.ok(r.text.includes('Oops, this part of the log is gone'), path);
         assert.doesNotMatch(r.text, NAMED, path);
         assert.doesNotMatch(r.text, /walker|goneorchid/i, `${path} says nothing of the line`);
     }

@@ -205,7 +205,9 @@ function createLogRoutes({ config, terms = null }) {
     const gonePart = (req, res) => send(req, res, {
         status: 410, title: 'This part of the log is gone', path: '/logs', robots: 'noindex, follow', cache: 'no-store',
         description: 'This part of the public chat log is gone.',
-        body: `<h1>This part of the log is gone</h1><p class="ov-logs-sub">It is no longer in the public chat log.</p><div class="ov-logs-acts">${chip('/logs', 'list', 'All chat logs')}</div>`,
+        body: `<div class="ov-logs-oops"><div class="ov-logs-oops-lines" aria-hidden="true"><i></i><i></i><i></i></div>`
+            + `<h1>Oops, this part of the log is gone</h1><p class="ov-logs-sub">It is no longer in the public chat log. Everything else is where it was.</p>`
+            + `<div class="ov-logs-acts">${chip('/logs', 'list', 'All chat logs')}${chip('/logs/search', 'search', 'Search the logs')}${chip('/', 'chat', 'Global chat')}</div></div>`,
     });
     router.use((req, res, next) => (LOG_AREA.test(req.path) && (GONE_PLACE.test(req.path) || gone(one(req.query.platform))) ? gonePart(req, res) : next()));
 
