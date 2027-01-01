@@ -4188,6 +4188,13 @@ class ChatServer {
             }
             return;
         }
+        // A reader who hides what messages say (server/chat/dm-cover.js) gets who and when, never the words: an edit or
+        // a link preview is not sent to them at all, a new message comes without its text, files or replies.
+        if (convId && ['dm', 'dm_edited', 'dm_embeds'].includes(data.type) && await require('./dm-cover').coveredFor(userId, convId)) {
+            if (data.type !== 'dm') return;
+            const m = data.message || {};
+            data = { ...data, covered: true, message: { id: m.id, conversation_id: m.conversation_id, sender_id: m.sender_id, username: m.username, display_name: m.display_name, avatar_url: m.avatar_url, created_at: m.created_at, message: null, covered: true } };
+        }
         const payload = JSON.stringify(data);
         for (const [ws, client] of this.clients) {
             if (client.user?.id === userId && ws.readyState === WebSocket.OPEN) {

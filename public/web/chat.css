@@ -869,6 +869,26 @@ html[data-ov-motion="off"] .oc-tile, html[data-ov-motion="off"] .oc-call-sheet {
 .oc-row-top .oc-badge { flex: none; margin-left: 0; }
 .oc-row-sub { display: block; min-width: 0; color: var(--oc-muted); font-size: .9rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .oc-row-sub .oc-dot { float: right; margin-left: 8px; }
+/* Covered direct messages (server/chat/dm-cover.js): a soft bar where the line was, the same height. The eye's press
+   unfolds the line over it for 15 seconds while its ring runs down, then the bar folds back. */
+.oc-cover-bar { display: inline-block; width: min(9em, 55%); height: .55em; margin-right: 8px; border-radius: 999px; background: var(--oc-line); vertical-align: middle; transform-origin: left center; animation: oc-bar-in .32s cubic-bezier(.2, 1, .3, 1); }
+.oc-peek .oc-cover-bar, .oc-peek .oc-cover-says { display: none; }
+.oc-peek-line { animation: oc-line-in .36s cubic-bezier(.2, 1, .3, 1); }
+@keyframes oc-bar-in { from { opacity: 0; transform: scaleX(.2); } }
+@keyframes oc-line-in { from { opacity: .3; clip-path: inset(0 100% 0 0); } }
+.oc-side-dms-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.oc-side-dms-head .oc-side-group { flex: 1 1 auto; min-width: 0; }
+.oc-eye { flex: none; }
+.oc-eye > * { grid-area: 1 / 1; }
+.oc-eye[aria-pressed="true"] { color: var(--oc-accent); }
+.oc-eye-ring { width: 36px; height: 36px; transform: rotate(-90deg); fill: none; stroke: var(--oc-accent); stroke-width: 2; stroke-linecap: round; stroke-dasharray: 100; stroke-dashoffset: 0; visibility: hidden; }
+.oc-eye[aria-pressed="true"] .oc-eye-ring { visibility: visible; animation: oc-ring-down 15s linear forwards; }
+@keyframes oc-ring-down { to { stroke-dashoffset: 100; } }
+.oc-cover-note { margin: 0 14px 10px; color: var(--oc-muted); font-size: .9rem; animation: oc-tr-in .3s cubic-bezier(.2, 1, .3, 1); }
+.oc-covered { display: grid; grid-template-columns: minmax(0, 1fr); justify-items: center; gap: 14px; padding: 48px 16px; text-align: center; list-style: none; }
+.oc-covered strong { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.oc-covered .oc-button { display: inline-flex; align-items: center; gap: 8px; }
+html[data-ov-motion="off"] .oc-cover-bar, html[data-ov-motion="off"] .oc-peek-line, html[data-ov-motion="off"] .oc-cover-note, html[data-ov-motion="off"] .oc-eye[aria-pressed] .oc-eye-ring { animation: none; }
 .oc-unread .oc-row-top strong { font-weight: 800; }
 .oc-unread .oc-row-sub { color: var(--oc-text); }
 .oc-dot { display: inline-grid; place-items: center; min-width: 20px; height: 20px; padding: 0 6px; border-radius: 999px; background: var(--accent-strong, var(--oc-accent)); color: var(--on-accent-strong, var(--oc-on-accent)); font-size: .72rem; font-weight: 800; }
