@@ -375,6 +375,9 @@ async function writeEvent(b, req) {
         return twins.second({ kind: 'line', streamId: f.streamId, platform: sender.platform, username: f.relay.username, text, from: req.principal.sub, id: b.key }) ? { suppressed: true } : {};
     }
     if (b.frame && b.frame.type === 'element-state') { await checkElementChannel(b); return {}; }
+    // The welcome of a relayed name, once: the copy of its line that came second does not welcome it again (relay-twins.js).
+    if (b.frame && b.frame.type === 'system' && b.target.kind === 'stream' && /^Welcome .+ from (?:Twitch|Kick|YT)! 👋$/u.test(b.frame.message)
+        && twins.welcomed(b.target.id, b.frame.message, req.principal.sub)) return { suppressed: true };
     if (!b.frame || b.frame.type !== 'stream-event') return {};
     const streamId = b.target.id;
     const stream = await ctx.ensureStream(streamId);
@@ -526,8 +529,16 @@ async function writeModeration(b, req) {
     else if (b.action === 'relay-unhide') result = b.id ? await db.unhideRelayUser(b.id) : await db.unhideRelayUserByIdentity(b.channel_id, b.platform, b.external_username);
     else if (b.action === 'relay-record') result = await db.recordRelayUser(b.platform, b.username);
     // 12-19: every public relay message is logged where it was sent, hidden or banned senders included (relay_log)
-    else if (b.action === 'relay-log' && twins.second({ kind: 'log', streamId: b.stream_id, platform: b.platform, username: b.username, text: b.message, from: req.principal.sub, id: b.key })) result = { changes: 0 };
-    else if (b.action === 'relay-log') result = await isClaimProof(b.platform, b.username, b.message, { via: 'log', channel: b.channel, channelName: b.channel_name, stream: b.stream_id, owns: b.owns_channel }) ? { changes: 0 } : await db.logRelayMessage({ platform: b.platform, channel: b.channel, channelName: b.channel_name, username: b.username, message: b.message, avatarUrl: b.avatar_url, sentAt: b.sent_at, viaStreamId: b.stream_id, hidden: b.hidden === true });
+    else if (b.action === 'relay-log') {
+        // The other way's log copy came first: this one is left out, and OpenRestream's half is told which row stands, so
+        // the platform's deletion takes it out of the log (openre-lines.js).
+        const first = twins.second({ kind: 'log', streamId: b.stream_id, platform: b.platform, username: b.username, text: b.message, from: req.principal.sub, id: b.key });
+        if (first) result = { changes: 0, lastInsertRowid: req.principal.sub === 'openre' ? await twins.messageOf(first) : null };
+        else {
+            result = await isClaimProof(b.platform, b.username, b.message, { via: 'log', channel: b.channel, channelName: b.channel_name, stream: b.stream_id, owns: b.owns_channel }) ? { changes: 0 } : await db.logRelayMessage({ platform: b.platform, channel: b.channel, channelName: b.channel_name, username: b.username, message: b.message, avatarUrl: b.avatar_url, sentAt: b.sent_at, viaStreamId: b.stream_id, hidden: b.hidden === true });
+            twins.saved(b.key, result.changes ? result.lastInsertRowid : null);
+        }
+    }
     else if (b.action === 'tts-voice-override') result = b.params ? await db.setTtsVoiceOverride(b.identity_key, require('./tts-engine').clampVoiceParams(b.params), b.set_by) : await db.deleteTtsVoiceOverride(b.identity_key);
     else if (b.action === 'log') {
         // The Live delete precheck gets only the scope. Chat can still attribute

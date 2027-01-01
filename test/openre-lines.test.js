@@ -8,7 +8,8 @@
  *   - a line whose session is not known yet is asked again (500); an echo, a hidden name and the switch off are left out
  *   - while Live's relay and OpenRestream both send the same line, it is one line and one log row, whichever comes first;
  *     the same words said again are a new line
- *   - the platform's deletions take the lines away; each chat's state is kept for /ready
+ *   - the platform's deletions take the lines away, from the public log too; a name is welcomed once, also when Live's
+ *     relay sends its welcome for the copy that came second; each chat's state is kept for /ready
  */
 const assert = require('assert');
 const { ids } = require('openvibe-contracts');
@@ -186,6 +187,46 @@ t('a line Live\'s relay brought first is deleted with the platform\'s, and the s
     // One writer's: the other goes too, in the room and in Global.
     assert.strictEqual((await del({ writer: { id: 'tw-5', login: 'eve' } })).body.outcome, 'deleted');
     assert.strictEqual((await rows('live was first')).length, 0);
+});
+
+t('a line the platform deleted leaves the public log too, whichever copy wrote it, a hidden name\'s as well', async () => {
+    const del = (what) => deliver(envelope('openre.chat.deleted', { ...where, ids: [], writer: null, all: false, ...what }, { type: 'destination', id: DST }));
+    const kept = async (text) => (await logged(text)).filter((r) => r.archive_removed_at == null).length;
+    const fay = { name: 'Fay', login: 'fay', id: 'tw-6' };
+    const ours = line('out of the log', fay);
+    assert.strictEqual((await deliver(ours)).body.outcome, 'shown');
+    const stays = line('still in the log', fay);
+    assert.strictEqual((await deliver(stays)).body.outcome, 'shown');
+    // Live's log copy first: OpenRestream's is left out, and its deletion finds Live's row.
+    assert.strictEqual((await live('moderation', { key: 'live:log:gus', action: 'relay-log', platform: 'twitch', channel: 'alicechan', channel_name: 'alicechan', username: 'Gus', message: 'live logged it', stream_id: streamId, hidden: false })).status, 200);
+    const gus = line('live logged it', { name: 'Gus', login: 'gus', id: 'tw-7' });
+    await deliver(gus);
+    assert.strictEqual((await logged('live logged it')).length, 1);
+    const hidden = line('hidden and deleted', { name: 'Mallory', login: 'mallory', id: 'tw-8' });
+    assert.strictEqual((await deliver(hidden)).body.outcome, 'hidden');
+    assert.strictEqual((await del({ ids: [ours.payload.id, gus.payload.id] })).body.outcome, 'deleted');
+    assert.strictEqual(await kept('out of the log'), 0);
+    assert.strictEqual(await kept('live logged it'), 0, 'Live\'s row, which stood for both');
+    assert.strictEqual(await kept('still in the log'), 1, 'a line not named stays');
+    assert.strictEqual((await del({ writer: { id: 'tw-8', login: 'mallory' } })).body.outcome, 'deleted', 'a hidden name\'s line is only in the log');
+    assert.strictEqual(await kept('hidden and deleted'), 0);
+    assert.strictEqual((await del({ ids: [ours.payload.id] })).body.outcome, 'unchanged', 'a second time changes nothing');
+});
+
+t('a name is welcomed once: Live\'s welcome is left out when its copy came second, and stands alone', async () => {
+    const welcome = (name, k) => h.http('POST', '/internal/chat/events', { token: h.serviceToken(['chat.event.publish']),
+        body: { key: `live:welcome:${k}`, target: { kind: 'stream', id: streamId }, frame: { type: 'system', message: `Welcome ${name} from Twitch! 👋`, timestamp: new Date().toISOString() } } });
+    assert.strictEqual((await deliver(line('first words', { name: 'Hal', login: 'hal', id: 'tw-9' }))).body.outcome, 'shown');
+    await room.next((m) => m.type === 'system' && m.message === 'Welcome Hal from Twitch! 👋');
+    const late = await welcome('Hal', 1);
+    assert.strictEqual(late.status, 200, late.text);
+    assert.strictEqual(late.body.suppressed, true, 'OpenRestream\'s copy welcomed Hal already');
+    // A name only Live's relay brought: its welcome is shown as before.
+    const alone = await welcome('Ivy', 2);
+    assert.notStrictEqual(alone.body.suppressed, true);
+    await room.next((m) => m.type === 'system' && m.message === 'Welcome Ivy from Twitch! 👋');
+    await h.sleep(200);
+    assert.strictEqual(room.all.filter((m) => m.type === 'system' && m.message === 'Welcome Hal from Twitch! 👋').length, 1);
 });
 
 t('each chat\'s state is kept for /ready, and a stopped chat leaves it', async () => {

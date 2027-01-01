@@ -199,6 +199,13 @@ module.exports = {
         openreLines: bool(process.env.CHAT_OPENRE_LINES, false),
     },
 
+    // OpenRestream (openre.stream): One chat everywhere (server/chat/one-chat-out.js). Off by default; it works only with
+    // CHAT_OPENRE_LINES on too (the session events name each stream's slot), and only for a streamer who switched it on.
+    openre: {
+        url: strip(process.env.OV_OPENRE_INTERNAL_URL || 'http://127.0.0.1:4500'),
+        chatOut: bool(process.env.CHAT_OPENRE_OUT, false),
+    },
+
     // Voice/video calls (server/calls/): Live's call server, moved. Off until the calls cutover
     // (docs/calls-cutover.md): Chat's chat sockets and openvibe.chat's /api/ are already public,
     // so while calls are Live's this keeps /api/streams/voice-channels…, /api/streams/:id/call and

@@ -6,7 +6,8 @@
  * are known by stream, platform, name and words within WINDOW_MS, one for one: somebody who types the same words again
  * is a new line. The copy that comes first goes its whole way; the second is left out (second() answers the first), and
  * knows the message the first became, so a deletion on the platform finds it whichever copy came first (openre-lines.js).
- * A copy is known by its own idempotency key, so a retry of the same request is never taken for a new copy.
+ * A copy is known by its own idempotency key, so a retry of the same request is never taken for a new copy. The first
+ * line of a name is welcomed once too: the welcome the other way sends as well is left out (welcomed).
  * Only while CHAT_OPENRE_LINES is on; Chat runs as one process, so the memory is this process's.
  */
 const config = require('../config');
@@ -42,6 +43,21 @@ function second({ kind, streamId, platform, username, text, from, id }, now = Da
     return null;
 }
 
+/**
+ * The first-chat welcome of a relayed name ("Welcome Alice from Twitch! 👋"): Live's relay and OpenRestream's lines
+ * each send one for their copy. true when the other way already welcomed this name in this stream: this one is left out.
+ */
+function welcomed(streamId, message, from, now = Date.now()) {
+    if (!config.events.openreLines || !streamId || !message) return false;
+    const key = `welcome|${Number(streamId)}|${message}`;
+    const list = (waiting.get(key) || []).filter((c) => now - c.at < WINDOW_MS);
+    waiting.delete(key);
+    if (list.some((c) => c.from !== from)) { waiting.set(key, list); return true; }
+    waiting.set(key, [...list, { from, at: now }]);
+    while (waiting.size > MAX) waiting.delete(waiting.keys().next().value);
+    return false;
+}
+
 /** The first copy was saved as this message (null: it was not kept). */
 function saved(id, messageId) {
     const e = firsts.get(id);
@@ -58,4 +74,4 @@ async function messageOf(entry) {
     return entry.message;
 }
 
-module.exports = { second, saved, messageOf, WINDOW_MS, _reset: () => { waiting.clear(); firsts.clear(); } };
+module.exports = { second, saved, messageOf, welcomed, WINDOW_MS, _reset: () => { waiting.clear(); firsts.clear(); } };

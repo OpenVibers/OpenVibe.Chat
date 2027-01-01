@@ -110,6 +110,9 @@ const EXPORTS = [
     ['dm_view_preferences.json', `SELECT conversation_id, view, updated_at FROM dm_view_preferences WHERE user_id = ANY(@ids) ORDER BY updated_at DESC LIMIT ${LIMIT}`],
     ['dm_link_preview_settings.json', `SELECT enabled, updated_at FROM dm_link_preview_settings WHERE user_id = ANY(@ids) LIMIT ${LIMIT}`],
     ['dm_cover_settings.json', `SELECT mode, updated_at FROM dm_cover_settings WHERE user_id = ANY(@ids) LIMIT ${LIMIT}`],
+    // One chat everywhere (migration 0181): their streams' switch, and "Keep mine on OpenVibe".
+    ['one_chat_settings.json', `SELECT enabled, anons, updated_at FROM one_chat_settings WHERE channel_user_id = ANY(@ids) LIMIT ${LIMIT}`],
+    ['one_chat_keep_mine.json', `SELECT since FROM one_chat_keep_home WHERE user_id = ANY(@ids) LIMIT ${LIMIT}`],
     ['inboxes_owned.json', `SELECT * FROM inboxes WHERE owner_subject = ANY(@s) OR owner_id = ANY(@ids) ORDER BY created_at DESC LIMIT ${LIMIT}`],
     ['inbox_memberships.json', `SELECT * FROM inbox_members WHERE user_id = ANY(@ids) LIMIT ${LIMIT}`],
     ['inbox_replies.json', `SELECT * FROM inbox_messages WHERE author = 'agent' AND author_user_id = ANY(@ids) ORDER BY id DESC LIMIT ${LIMIT}`],
@@ -257,6 +260,7 @@ const ERASE_AFTER_ROOMS = [
     ['dm_view_preferences', 'DELETE FROM dm_view_preferences WHERE user_id = ANY(@ids)'],
     ['dm_link_preview_settings', 'DELETE FROM dm_link_preview_settings WHERE user_id = ANY(@ids)'],
     ['dm_cover_settings', 'DELETE FROM dm_cover_settings WHERE user_id = ANY(@ids)'],
+    ['one_chat_keep_mine', 'DELETE FROM one_chat_keep_home WHERE user_id = ANY(@ids)'],
     // Support inboxes (server/inbox/inbox.js): the inboxes they own go with every conversation in them; in others,
     // their replies stay for the visitor without their name, and their place on the team goes.
     [null, 'DELETE FROM inbox_translations WHERE message_id IN (SELECT m.id FROM inbox_messages m JOIN inbox_conversations c ON c.id = m.conversation_id JOIN inboxes i ON i.id = c.inbox_id WHERE i.owner_subject = ANY(@s) OR i.owner_id = ANY(@ids))'],
@@ -305,6 +309,7 @@ const ERASE_CHANNEL = [
     ['sounds', 'DELETE FROM channel_sounds WHERE created_by_subject_id = ANY(@s) OR created_by = ANY(@ids)'],
     ['channel_stats', 'DELETE FROM stream_first_chats WHERE channel_user_id = ANY(@ids)'],
     ['help_notices', 'DELETE FROM chat_help_notices WHERE channel_user_id = ANY(@ids)'],
+    ['one_chat_settings', 'DELETE FROM one_chat_settings WHERE channel_user_id = ANY(@ids)'],
     ['audio_requests', 'DELETE FROM audio_requests WHERE channel_user_id = ANY(@ids)'],
     ['live_mirror', 'DELETE FROM ctx_channels WHERE user_id = ANY(@ids)'],
     ['live_mirror', 'DELETE FROM ctx_streams WHERE user_id = ANY(@ids)'],
@@ -358,6 +363,9 @@ const COVERAGE = Object.freeze({
         ...by(['subject_id'], 'chat_ai_summaries', 'chat_timeline_events'),
         // Where the profile job last found nothing of theirs it may use (migration 0155): exported and erased.
         ...by(['user_id'], 'chat_ai_user_checks'),
+        // One chat everywhere (migration 0181): a streamer's switch, and a person's "Keep mine on OpenVibe".
+        ...by(['channel_user_id'], 'one_chat_settings'),
+        ...by(['user_id'], 'one_chat_keep_home'),
         // The servers, room memory, feeds and support inboxes they own or wrote: exported and erased.
         ...by(['owner_subject', 'owner_id'], 'chat_servers', 'feeds', 'inboxes'),
         ...by(['learned_by', 'source_subjects'], 'room_memory'),

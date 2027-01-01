@@ -1641,6 +1641,13 @@ class ChatServer {
             if (vipBadgePending) this._followVipBadge(vipBadgePending, chatMsg, client.channelUserId, client.streamId);
         }
         if (client.streamId) {
+            // One chat everywhere (one-chat-out.js): a line the room shows and Global would show goes to the stream's other
+            // chats too, when its streamer wants it. Never awaited: the chat does not wait on OpenRestream.
+            if (shown.ok && chatMsg.id) {
+                require('./one-chat-out').offer({ id: chatMsg.id, streamId: client.streamId, roomOwner, text, user: client.user || null, name: username,
+                    autoDelete: !!autoDeleteAt, replyToName: chatMsg.reply_to ? chatMsg.reply_to.username : null })
+                    .catch((err) => console.warn('[OneChat] a line did not go out:', err && err.message));
+            }
 
             // Trigger server-side TTS synthesis (async, non-blocking).
             // identityKey uses the immutable login handle (a guest: its room's name, guest-labels speakerKeyOf) so the
