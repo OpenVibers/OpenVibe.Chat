@@ -34,6 +34,24 @@ function fromCatalogue(v) {
     const word = c ? c.id : v;
     return canon(word, { unknown: true }) || canon(list.fold(word).replace(/[^a-z0-9]/g, ''), { unknown: true });
 }
+/**
+ * The catalogue's places this list does not hold yet, by the id Chat keeps for their lines (fromCatalogue): { id: { name,
+ * colour? } }. The browser's list (public/web/relay-platforms.js) cannot read the catalogue, so each chat page hands it
+ * these (server/web/layout.js), and a line of Vaughn Live wears "From Vaughn Live" there as it does here. Read again only
+ * when the catalogue is a newer one.
+ */
+let handed = null;
+function unlistedNames() {
+    const all = catalogue().all();
+    if (handed && handed.all === all) return handed.out;
+    const out = {};
+    for (const c of all) {
+        const id = fromCatalogue(c.id), e = id ? list.get(id) : null;
+        if (e && e.unlisted && !out[id]) out[id] = { name: c.name, ...(c.colour ? { colour: c.colour } : {}) };
+    }
+    handed = { all, out };
+    return out;
+}
 const nameOf = (v) => { const e = get(v); return e ? e.name : String(v || ''); };
 const lit = (s) => `'${String(s).replace(/'/g, "''")}'`;
 
@@ -80,4 +98,4 @@ async function seen(db, now = Date.now()) {
 }
 seen.reset = () => { seenAt = 0; seenIds = null; };
 
-module.exports = { LIST: list.LIST, canon, get, fromCatalogue, nameOf, spellings: list.spellings, nameKey: list.nameKey, tagOf: list.tagOf, fold: list.fold, sqlCanon, sqlSpelled, sqlSpellings, seen };
+module.exports = { LIST: list.LIST, canon, get, fromCatalogue, unlistedNames, nameOf, spellings: list.spellings, nameKey: list.nameKey, tagOf: list.tagOf, fold: list.fold, sqlCanon, sqlSpelled, sqlSpellings, seen };

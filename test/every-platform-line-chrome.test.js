@@ -3,7 +3,8 @@
  * One line of every platform OpenRestream reads, in a real Chrome on Global, at 390 and 1280 px, dark and light: each
  * came the real way (openre.chat.message from Events, server/chat/openre-lines.js) and is drawn by the real page. Each row
  * wears its platform's mark (its logo, or its letters) titled with its name, and shows the person's own name without the
- * "[Label] " in front; a platform Chat does not list yet wears the general mark. No sideways scroll.
+ * "[Label] " in front; a platform Chat does not list yet wears the general mark, titled with the catalogue's name, also on a
+ * line that comes while the page is open (drawn by public/web/chat.js, not the server). No sideways scroll.
  * SHOT_DIR=<dir> writes a picture of each.
  */
 const assert = require('node:assert/strict');
@@ -13,6 +14,7 @@ const b = require('openvibe-shared/browser-harness');
 const { needChrome, warm } = require('./helpers/chrome-input');
 needChrome('every platform line Chrome');
 const { boot, suite } = require('./helpers');
+const { freePort } = require('./helpers/free-port');
 
 const t = suite('every-platform-line-chrome');
 const paper = require('openvibe-shared/builtin-themes').BUILTIN_THEMES.find((x) => x.id === 'paper');
@@ -21,7 +23,9 @@ const SECRET = 'p'.repeat(64);
 const STD = `std_${ids.ulid()}`, SES = `ses_${ids.ulid()}`;
 // [the catalogue's id, the platform's name on the mark, the id Chat keeps]
 const EACH = [['twitch', 'Twitch'], ['telegram', 'Telegram'], ['rumble', 'Rumble'], ['goodgame', 'GoodGame'], ['owncast', 'Owncast'],
-    ['peertube', 'PeerTube'], ['zap-stream', 'Nostr', 'nostr'], ['twitcasting', 'TwitCasting'], ['discord', 'Discord'], ['newplace', 'newplace']];
+    ['peertube', 'PeerTube'], ['zap-stream', 'Nostr', 'nostr'], ['twitcasting', 'TwitCasting'], ['discord', 'Discord'],
+    // Not listed: the catalogue's name (the page hands it over), else its own id.
+    ['vaughn-live', 'Vaughn Live', 'vaughnlive'], ['newplace', 'newplace']];
 let h, browser, seq = 0;
 
 function deliver(type, payload, subject) {
@@ -31,8 +35,17 @@ function deliver(type, payload, subject) {
     return h.http('POST', '/internal/events', { raw, headers: { 'Content-Type': 'application/json', 'X-OpenVibe-Event-Id': event.event_id, ...signDeliveryHeaders(raw, SECRET) } });
 }
 
+function say(platform, id, text) {
+    const dest = ['telegram', 'discord'].includes(platform) ? `chp_${ids.ulid()}` : `dst_${ids.ulid()}`;
+    return deliver('openre.chat.message', { session_id: SES, stream_id: STD, destination_id: dest, platform, room: 'pfroom', id,
+        text, emotes: [], reply_to: null, born_at: new Date().toISOString(), echo: false,
+        writer: { id: `${platform}-w`, login: 'sam', name: 'Sam', color: null, picture: null, owner: false, badges: [] } }, { type: 'chat_line', id: `${platform}:${id}` });
+}
+
 t('boot: a live stream, and one line of every platform from OpenRestream', async () => {
-    h = await boot({ env: { CHAT_EVENTS_SECRET: SECRET, CHAT_OPENRE_LINES: 'on' } });
+    // The page's own origin may open the socket: a line that comes while it is open reaches it.
+    const port = await freePort();
+    h = await boot({ env: { PORT: String(port), ALLOWED_ORIGINS: `http://127.0.0.1:${port}`, CHAT_EVENTS_SECRET: SECRET, CHAT_OPENRE_LINES: 'on' } });
     const streamer = h.addUser('pfstreamer', { role: 'streamer' });
     const channel = h.addChannel(streamer.id);
     h.addStream(streamer.id, channel, { managed: { id: 91, slug: 'main', title: 'Main' } });
@@ -41,10 +54,7 @@ t('boot: a live stream, and one line of every platform from OpenRestream', async
         external_refs: [{ service: 'live', type: 'managed_stream', id: '91', label: null }] }, { type: 'ingest_session', id: SES, revision: 1 });
     assert.equal(s.body.outcome, 'noted', s.text);
     for (const [platform] of EACH) {
-        const dest = ['telegram', 'discord'].includes(platform) ? `chp_${ids.ulid()}` : `dst_${ids.ulid()}`;
-        const r = await deliver('openre.chat.message', { session_id: SES, stream_id: STD, destination_id: dest, platform, room: 'pfroom', id: `${platform}-1`,
-            text: `a line on ${platform}`, emotes: [], reply_to: null, born_at: new Date().toISOString(), echo: false,
-            writer: { id: `${platform}-w`, login: 'sam', name: 'Sam', color: null, picture: null, owner: false, badges: [] } }, { type: 'chat_line', id: `${platform}:${platform}-1` });
+        const r = await say(platform, `${platform}-1`, `a line on ${platform}`);
         assert.equal(r.body.outcome, 'shown', `${platform}: ${r.text}`);
     }
     browser = await b.launch({ args: ['--no-proxy-server', '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1'] });
@@ -82,6 +92,13 @@ t('Global draws each line with its platform\'s mark and the person\'s name, at 3
             }
             assert.equal(rows.goodgame.mark, 'GG');
             assert.equal(rows.newplace.mark, 'NE', 'a platform not listed wears the general mark');
+            // A line that comes while the page is open is drawn by the browser (public/web/chat.js), with the same name.
+            for (const [platform, name] of [['vaughn-live', 'Vaughn Live'], ['goodgame', 'GoodGame'], ['newplace', 'newplace']]) {
+                const text = `now on ${platform} ${width} ${scheme}`;
+                assert.equal((await say(platform, `${platform}-${width}-${scheme}`, text)).body.outcome, 'shown', `${platform} live: ${L}`);
+                await b.eventually(async () => assert.equal(await pg.evaluate(`(() => { const li = [...document.querySelectorAll('.oc-msg')].find((x) => x.textContent.includes(${JSON.stringify(text)}));
+                    const p = li && li.querySelector('.oc-plat'); return p ? p.title : null; })()`), `From ${name}`, `${platform} live: ${L}`), { timeout: 10000 });
+            }
             const m = await pg.evaluate(`(() => ({
                 wide: document.documentElement.scrollWidth <= innerWidth,
                 ground: (() => { const d = document.createElement('i'); d.style.color = 'var(--bg-primary)'; document.body.append(d); const [r, g, b] = getComputedStyle(d).color.match(/[0-9.]+/g).map(Number); d.remove(); return (r + g + b) / 3; })(),

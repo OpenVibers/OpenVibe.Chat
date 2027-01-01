@@ -317,6 +317,53 @@ t('a line of every platform OpenRestream reads is shown, logged and hidden as a 
     assert.strictEqual((await deliver(line('from nowhere', {}, { platform: 'openvibe' }))).body.outcome, 'ignored:payload');
 });
 
+t('a writer named "[Twitch] Victim" on a platform not listed is not Twitch\'s Victim: a Twitch code proves nothing there', async () => {
+    const { createRelayClaims, relaySender, senderSql } = require('../server/archive/claims');
+    const claims = createRelayClaims(h.db, {});
+    const claimOf = () => h.db.get('SELECT verified_at FROM relay_name_claims WHERE platform = ? AND name_key = ?', ['twitch', 'victim']);
+    // Someone got a code for the Twitch name Victim, and cannot type as Victim on Twitch: they type it elsewhere, named so.
+    const { code } = await claims.issue({ subjectId: `usr_${'S'.repeat(26)}`, platform: 'twitch', name: 'Victim' });
+    for (const platform of ['vaughn-live', 'newplace']) {
+        const text = `proof ${code} on ${platform}`;
+        const r = await deliver(line(text, { name: '[Twitch] Victim', login: 'victim', id: `${platform}-spoof` }, { platform, destination_id: DST }));
+        assert.strictEqual(r.body.outcome, 'shown', `${platform}: an ordinary line, not a proof: ${r.text}`);
+        assert.strictEqual((await claimOf()).verified_at, null, `${platform}: the Twitch name is not proven`);
+    }
+    // In JavaScript and in SQL alike: the label names the platform only for a line that carries no platform word.
+    assert.deepStrictEqual(relaySender('vaughnlive', '[Twitch] Victim'), { platform: null, name: '[Twitch] Victim' });
+    assert.deepStrictEqual(relaySender('', '[Twitch] Victim'), { platform: 'twitch', name: 'Victim' });
+    assert.deepStrictEqual(relaySender('twitch', '[Twitch] Victim'), { platform: 'twitch', name: 'Victim' });
+    const s = senderSql('cm');
+    const read = async (sp, username) => { const r = await h.db.get(`SELECT ${s.platform} AS platform, ${s.key} AS key FROM (SELECT ?::text AS source_platform, ?::text AS username) cm`, [sp, username]); return [r.platform, r.key]; };
+    assert.deepStrictEqual(await read('vaughnlive', '[Twitch] Victim'), [null, '[twitch] victim']);
+    assert.deepStrictEqual(await read('newplace', '[Twitch] Victim'), [null, '[twitch] victim']);
+    assert.deepStrictEqual(await read(null, '[Twitch] Victim'), ['twitch', 'victim']);
+    assert.deepStrictEqual(await read('twitch', '[Twitch] Victim'), ['twitch', 'victim']);
+    const stored = await h.db.all(`SELECT ${s.platform} AS platform, ${s.key} AS key FROM chat_messages cm WHERE cm.message LIKE ?`, [`proof ${code} on %`]);
+    assert.deepStrictEqual(stored.map((r) => [r.platform, r.key]), [[null, '[twitch] victim'], [null, '[twitch] victim']], 'the stored lines read the same');
+    // The real Victim, on Twitch: the code proves the name.
+    assert.strictEqual((await deliver(line(`mine ${code}`, { name: 'Victim', login: 'victim', id: 'tw-victim' }))).body.outcome, 'left_out');
+    assert.ok((await claimOf()).verified_at, 'proven on Twitch');
+});
+
+t('a chat page hands the browser the catalogue\'s names of the platforms not listed: "From Vaughn Live", as the server says', async () => {
+    const page = await h.http('GET', '/');
+    assert.strictEqual(page.status, 200);
+    const block = /<script type="application\/json" id="ov-relay-names">([\s\S]*?)<\/script>/.exec(page.text);
+    assert.ok(block, 'the page carries the names');
+    assert.ok(block.index < page.text.indexOf('/web/relay-platforms.js'), 'before the list reads them');
+    const names = JSON.parse(block[1]);
+    assert.strictEqual(names.vaughnlive && names.vaughnlive.name, 'Vaughn Live');
+    assert.strictEqual(names.twitch, undefined, 'a listed platform keeps its own name');
+    // The browser's list, as the page runs it.
+    const vm = require('vm');
+    const sandbox = { document: { getElementById: (id) => (id === 'ov-relay-names' ? { textContent: block[1] } : null) } };
+    vm.runInNewContext(require('fs').readFileSync(require('path').join(__dirname, '../public/web/relay-platforms.js'), 'utf8'), sandbox);
+    const list = sandbox.OVRelayPlatforms;
+    assert.deepStrictEqual(['vaughnlive', 'newplace', 'goodgame'].map((x) => [list.get(x).name, list.get(x).mark]), [['Vaughn Live', 'VA'], ['newplace', 'NE'], ['GoodGame', 'GG']]);
+    assert.strictEqual(list.get('vaughnlive').name, require('../server/chat/platforms').get('vaughnlive').name, 'the browser and the server say the same');
+});
+
 t('each chat\'s state is kept for /ready, and a stopped chat leaves it', async () => {
     const st = (state, error = null) => deliver(envelope('openre.chat.status', { ...where, state, error }, { type: 'destination', id: DST }));
     assert.strictEqual((await st('reconnecting', 'Twitch closed the connection.')).body.outcome, 'noted');
