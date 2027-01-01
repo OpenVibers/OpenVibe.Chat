@@ -18,7 +18,7 @@ const ALL_MAX = 5000;                    // one press of "take out all"; a large
 const ALL_PAGE = 200;                    // the internal page "take out all" reads; the archive's own default stops at 100
 const TABLE = { c: 'chat_messages', l: 'relay_log' };
 // Every "[Label] " a chat copy of the name can carry (Live's labels and the other words platformOf reads), as saidBy takes them off.
-const LABELS = ['twitch', 'kick', 'youtube', 'yt', 'rs', 'robotstreamer'];
+const LABELS = ['twitch', 'kick', 'youtube', 'yt'];
 const labelsOf = (platform, key) => LABELS.filter((l) => platformOf(l) === platform).map((l) => `[${l}] ${key}`);
 
 const ownerOfKey = (key) => `key:${crypto.createHash('sha256').update(String(key), 'utf8').digest('hex')}`;

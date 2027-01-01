@@ -84,18 +84,18 @@ t('a relayed line a moderator removes leaves the global and channel summaries an
 });
 
 t('a proven name takes its own global line out at /logs/mine; putting it back does not bring the words back', async () => {
-    const line = await chat({ username: '[RS] LoudFan', message: 'orchid secret pass is hunter2 now ok', is_global: 1, source_platform: 'rs', timestamp: sqliteNow(-30e3) });
+    const line = await chat({ username: '[Twitch] LoudFan', message: 'orchid secret pass is hunter2 now ok', is_global: 1, source_platform: 'twitch', timestamp: sqliteNow(-30e3) });
     // Rows an older release wrote: no message ids on the prose, one event with an id.
     await db.run(`UPDATE chat_ai_summaries SET overview = ?, memory_json = ?, timeline_json = ? WHERE scope = 'global' AND subject_id = 0`, [
         'The talk is mostly about kites. 3 people have been chatting; the latest line was “orchid secret pass is hunter2 now ok”.',
         'Latest: orchid secret pass is hunter2 now ok',
-        JSON.stringify([{ ts: sqliteNow(-30e3), label: 'orchid secret pass is hunter2 now ok', detail: '[RS] LoudFan' }, { ts: sqliteNow(-20e3), label: 'kites over the bay', detail: 'alice' }])]);
+        JSON.stringify([{ ts: sqliteNow(-30e3), label: 'orchid secret pass is hunter2 now ok', detail: '[Twitch] LoudFan' }, { ts: sqliteNow(-20e3), label: 'kites over the bay', detail: 'alice' }])]);
     await db.addChatTimelineEvents('global', 0, [{ ts: sqliteNow(-30e3), label: 'a line', detail: 'x', message_id: line }]);
     const owner = `usr_${'L'.repeat(26)}`;
-    await db.run("INSERT INTO relay_name_claims (platform, name_key, subject_id, code_hash, expires_at, verified_at) VALUES ('rs', 'loudfan', ?, 'x', ?, ov_now())", [owner, new Date(Date.now() + 60e3).toISOString()]);
+    await db.run("INSERT INTO relay_name_claims (platform, name_key, subject_id, code_hash, expires_at, verified_at) VALUES ('twitch', 'loudfan', ?, 'x', ?, ov_now())", [owner, new Date(Date.now() + 60e3).toISOString()]);
     const mine = require('../server/archive/mine').createMine({ archive: require('../server/archive/archive').createChatArchive(db) });
 
-    const out = await mine.remove(owner, 'rs', 'LoudFan', { refs: [`c${line}`] });
+    const out = await mine.remove(owner, 'twitch', 'LoudFan', { refs: [`c${line}`] });
     assert.deepStrictEqual([out.ok, out.count], [true, 1]);
     const row = await summary('global', 0, 'global');
     assert.ok(!said(row, 'hunter2'), JSON.stringify(row));
@@ -103,7 +103,7 @@ t('a proven name takes its own global line out at /logs/mine; putting it back do
     assert.deepStrictEqual(JSON.parse(row.timeline_json).map((e) => e.label), ['kites over the bay']);
     assert.ok(!(await events('global', 0)).some((e) => Number(e.message_id) === line));
 
-    assert.strictEqual((await mine.undo(owner, 'rs', 'LoudFan', out.batch)).count, 1, 'the line is back in the log');
+    assert.strictEqual((await mine.undo(owner, 'twitch', 'LoudFan', out.batch)).count, 1, 'the line is back in the log');
     assert.ok(!said(await summary('global', 0, 'global'), 'hunter2'));
     assert.ok(!(await db.getChatMessagesForAi({ limit: 400 })).some((m) => Number(m.id) === line), 'the job still leaves it out');
 });
@@ -147,7 +147,7 @@ t('a removal that lands while the AI is answering wins over the answer', async (
 });
 
 t('a forget that fails fails the removal: the line stays in the log and the request stays open', async () => {
-    await db.logRelayMessage({ platform: 'rs', channel: '9747', username: 'StuckFan', message: 'stuck line about the moon base', sentAt: new Date().toISOString() });
+    await db.logRelayMessage({ platform: 'twitch', channel: '9747', username: 'StuckFan', message: 'stuck line about the moon base', sentAt: new Date().toISOString() });
     const logId = Number((await db.get("SELECT id FROM relay_log WHERE username_key = 'stuckfan'")).id);
     const asked = await removals.request({ ref: `l${logId}`, reason: 'private' });
     const real = forgetWords.lines;
@@ -185,14 +185,14 @@ t('a chat copy of a removed relay line that lands after the removal is never rea
 
 t('a relay line a proven name takes out and puts back stays forgotten, also for a chat copy that lands after', async () => {
     const TEXT = 'the spare key sits under the 3rd blue pot';
-    await db.logRelayMessage({ platform: 'rs', channel: '9747', username: 'LoudFan', message: TEXT, sentAt: new Date(Date.now() - 15e3).toISOString() });
+    await db.logRelayMessage({ platform: 'twitch', channel: '9747', username: 'LoudFan', message: TEXT, sentAt: new Date(Date.now() - 15e3).toISOString() });
     const logId = Number((await db.get('SELECT id FROM relay_log WHERE message = ?', [TEXT])).id);
     const owner = `usr_${'L'.repeat(26)}`;
     const mine = require('../server/archive/mine').createMine({ archive: require('../server/archive/archive').createChatArchive(db) });
-    const out = await mine.remove(owner, 'rs', 'LoudFan', { refs: [`l${logId}`] });
+    const out = await mine.remove(owner, 'twitch', 'LoudFan', { refs: [`l${logId}`] });
     assert.deepStrictEqual([out.ok, out.count], [true, 1]);
-    assert.strictEqual((await mine.undo(owner, 'rs', 'LoudFan', out.batch)).count, 1, 'the line is back in the log');
-    const copy = await chat({ username: '[RS] LoudFan', message: TEXT, is_global: 1, source_platform: 'rs', timestamp: sqliteNow() });
+    assert.strictEqual((await mine.undo(owner, 'twitch', 'LoudFan', out.batch)).count, 1, 'the line is back in the log');
+    const copy = await chat({ username: '[Twitch] LoudFan', message: TEXT, is_global: 1, source_platform: 'twitch', timestamp: sqliteNow() });
     assert.ok(!(await db.getChatMessagesForAi({ limit: 2000 })).some((m) => Number(m.id) === copy), 'the job does not read the copy');
     await chat({ username: 'alice', user_id: alice.id, subject_id: alice.subject_id, message: 'kites at dusk are best', is_global: 1, timestamp: sqliteNow() });
     await aged('global');
@@ -306,7 +306,7 @@ t('lines taken out of the log before this release leave the summaries too, once'
     await db.run("UPDATE chat_ai_summaries SET memory_json = 'The alarm code is 2291 tonight, said alice. Plants need water.' WHERE scope = 'room' AND subject_id = 9301");
 
     // A line a proven name took out and put back before this release is in the log again: it is not forgotten.
-    const back = await chat({ username: '[RS] LoudFan', message: 'back in the log on purpose today', is_global: 1, source_platform: 'rs', timestamp: sqliteNow(-45e3) });
+    const back = await chat({ username: '[Twitch] LoudFan', message: 'back in the log on purpose today', is_global: 1, source_platform: 'twitch', timestamp: sqliteNow(-45e3) });
     await db.run("INSERT INTO archive_self_removals (claim_id, batch, ref, removed_at, undone_at) VALUES (1, 'old', ?, ?, ?)", [`c${back}`, new Date().toISOString(), new Date().toISOString()]);
 
     assert.strictEqual(await forgetWords.catchUp(db), 3, 'the three lines taken out are forgotten');

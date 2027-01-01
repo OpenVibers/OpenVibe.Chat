@@ -126,4 +126,23 @@ t('at 390 and 1280, dark and light: fits, 44 px targets, the search in under 300
     }
 });
 
+t('the log cannot be read: older lines are asked for again after a pause, never at once without end; then it goes on; the field is one piece', async () => {
+    const ctx = await browser.newContext();
+    const pg = await b.openPage(browser, ctx, { width: 390, height: 844 });
+    try {
+        await pg.goto(`${h.base}/logs/look`, { quietMs: 200, minMs: 0 });
+        await until(pg, `document.readyState === 'complete' && document.querySelectorAll('.oc-logs .ov-logs-line[tabindex]').length >= 50`);
+        assert.equal(await pg.evaluate(`getComputedStyle(document.querySelector('[data-oc-logs-q]')).backdropFilter`), 'none', 'no glass of its own inside the field');
+        await pg.evaluate(`(() => { const real = window.fetch; window.__asked = 0; window.__down = true;
+            window.fetch = (u, o) => { if (!String(u).includes('part=1')) return real(u, o); window.__asked++; return window.__down ? Promise.reject(new Error('down')) : real(u, o); };
+            document.querySelector('.oc-logs-foot').scrollIntoView(); })()`);
+        await until(pg, 'window.__asked >= 1');
+        await pg.evaluate('new Promise((r) => setTimeout(r, 2000))');
+        assert.equal(await pg.evaluate('window.__asked'), 1, 'asked once, then it waits');
+        const had = await pg.evaluate(`document.querySelectorAll('.oc-logs .ov-logs-line').length`);
+        await pg.evaluate('window.__down = false; true');
+        await until(pg, `document.querySelectorAll('.oc-logs .ov-logs-line').length > ${had}`);
+    } finally { await pg.close(); await ctx.dispose(); }
+});
+
 t.run(async () => { if (browser) await browser.close(); if (h && h.close) await h.close(); });

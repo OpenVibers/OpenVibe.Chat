@@ -55,18 +55,18 @@ t('boot', async () => {
     await db.run('UPDATE room_messages SET message = ?, edited_at = ? WHERE id = 98102', ['orchid room line, edited', `${DAY}T11:05:00.000Z`]);
     await rm(98103, 9852, 'orchid private room line', 3, 1);
     await rm(98104, 9851, 'orchid room line removed', 4, 1);
-    await db.logRelayMessage({ platform: 'rs', channel: '9747', channelName: 'Desktop', username: 'LogFan', message: 'orchid relay log line', sentAt: `${DAY}T12:00:42Z` });
+    await db.logRelayMessage({ platform: 'twitch', channel: '9747', channelName: 'Desktop', username: 'LogFan', message: 'orchid relay log line', sentAt: `${DAY}T12:00:42Z` });
     await db.run("INSERT INTO relay_log (platform, username, username_key, message, sent_at, source_ref) VALUES ('twitch', 'TwFan', 'twfan', 'orchid copied from chat', ?, 'c98006')", [`${DAY}T12:01:00.000Z`]);
-    await db.logRelayMessage({ platform: 'rs', channel: '9747', channelName: 'Desktop', username: 'GoneFan', message: 'orchid relay removed', sentAt: `${DAY}T12:02:00Z` });
+    await db.logRelayMessage({ platform: 'twitch', channel: '9747', channelName: 'Desktop', username: 'GoneFan', message: 'orchid relay removed', sentAt: `${DAY}T12:02:00Z` });
     await db.run("UPDATE relay_log SET archive_removed_at = ov_now() WHERE username_key = 'gonefan'");
     // OffFan switched the log off for its name from 10:00 to 13:00 (/logs/mine): its lines said then were never public, so
     // a moderator's delete or a removal of one later is not "taken out". Its deleted line from before the switch is.
-    await cm(98010, null, 'OffFan', 'orchid said while the log was off', 14, { deleted: 1, platform: 'rs', subject: null });
-    await cm(98011, null, 'OffFan', 'orchid said before the log was off', 15, { deleted: 1, platform: 'rs', subject: null });
+    await cm(98010, null, 'OffFan', 'orchid said while the log was off', 14, { deleted: 1, platform: 'twitch', subject: null });
+    await cm(98011, null, 'OffFan', 'orchid said before the log was off', 15, { deleted: 1, platform: 'twitch', subject: null });
     await db.run('UPDATE chat_messages SET timestamp = ? WHERE id = 98011', [`${DAY}T09:00:00.000Z`]);
-    await db.logRelayMessage({ platform: 'rs', channel: '9747', channelName: 'Desktop', username: 'OffFan', message: 'orchid off relay removed', sentAt: `${DAY}T12:03:00Z` });
+    await db.logRelayMessage({ platform: 'twitch', channel: '9747', channelName: 'Desktop', username: 'OffFan', message: 'orchid off relay removed', sentAt: `${DAY}T12:03:00Z` });
     await db.run("UPDATE relay_log SET archive_removed_at = ov_now() WHERE sender_key = 'offfan'");
-    await db.run("INSERT INTO archive_name_offs (claim_id, platform, name_key, off_at, on_at) VALUES (1, 'rs', 'offfan', ?, ?)", [`${DAY}T10:00:00.000Z`, `${DAY}T13:00:00.000Z`]);
+    await db.run("INSERT INTO archive_name_offs (claim_id, platform, name_key, off_at, on_at) VALUES (1, 'twitch', 'offfan', ?, ?)", [`${DAY}T10:00:00.000Z`, `${DAY}T13:00:00.000Z`]);
     await require('../server/archive/blackouts').createBlackouts({ database: db }).add({ words: 'Jane Roe' });
     // Lines the public log never let in, whatever their removal: an account with no Network subject, a relayed name an
     // admin hid, a relayed copy from a stream that is not known, and a room line by the account with no subject. Each
@@ -133,10 +133,10 @@ t('a relayed line, a relay log line, its copy and a room line say where they cam
     assert.ok(rowOf(kick, 'Copied from').includes("<code>c98006</code> on OpenVibe.Chat. We did not keep Kick's own id for it."));
     const logRef = `l${(await h.db.get("SELECT id FROM relay_log WHERE username_key = 'logfan'")).id}`;
     const log = section((await go(`/logs/m/${logRef}`)).text);
-    assert.strictEqual(rowOf(log, 'Site'), 'RobotStreamer');
+    assert.strictEqual(rowOf(log, 'Site'), 'Twitch');
     assert.strictEqual(rowOf(log, 'Room'), 'Desktop');
     assert.ok(rowOf(log, 'Sent').includes('at 12:00:42 UTC'));
-    assert.strictEqual(rowOf(log, 'Copied from'), `We did not keep RobotStreamer's own id for it. In this log it is <code>${logRef}</code>.`);
+    assert.strictEqual(rowOf(log, 'Copied from'), `We did not keep Twitch's own id for it. In this log it is <code>${logRef}</code>.`);
     const copyRef = `l${(await h.db.get("SELECT id FROM relay_log WHERE username_key = 'twfan'")).id}`;
     const copy = section((await go(`/logs/m/${copyRef}`)).text);
     assert.ok(rowOf(copy, 'Copied from').startsWith('The message <code>c98006</code> on OpenVibe.Chat.'), 'a copy names the message it was copied from');

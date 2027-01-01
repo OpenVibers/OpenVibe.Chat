@@ -22,19 +22,19 @@ const go = async (method, p, { form = null, jar = null } = {}) => {
 };
 const log = async (username, message, { channel = '9747', owns, at } = {}) => {
     const r = await h.http('POST', '/internal/chat/moderation', { token: h.serviceToken(['chat.moderation.write']),
-        body: { key: `log:${++n}`, action: 'relay-log', platform: 'rs', channel, channel_name: `Room ${channel}`, username, message, ...(at ? { sent_at: at } : {}), ...(owns ? { owns_channel: true } : {}) } });
+        body: { key: `log:${++n}`, action: 'relay-log', platform: 'kick', channel, channel_name: `Room ${channel}`, username, message, ...(at ? { sent_at: at } : {}), ...(owns ? { owns_channel: true } : {}) } });
     assert.strictEqual(r.status, 200, r.text);
     const row = await h.db.get('SELECT id FROM relay_log WHERE message = ? ORDER BY id DESC LIMIT 1', [message]);
     return row ? `l${row.id}` : null;
 };
 const copy = async (username, message) => {
-    const r = await h.http('POST', '/internal/chat/messages', { token: h.serviceToken(['chat.message.send']), body: { key: `copy:${++n}`, source_platform: 'rs', username: `[RS] ${username}`, message } });
+    const r = await h.http('POST', '/internal/chat/messages', { token: h.serviceToken(['chat.message.send']), body: { key: `copy:${++n}`, source_platform: 'kick', username: `[Kick] ${username}`, message } });
     assert.strictEqual(r.status, 200, r.text);
     return `c${r.body.id}`;
 };
 // A line said in a room: its relay log row and the bridge's copy in Global chat.
 const say = async (room, who, text) => [await log(who, text, { channel: room }), await copy(who, text)];
-const sw = (log, jar = owner.jar) => go('POST', '/logs/mine/room/rs/9747/log', { jar, form: { log } });
+const sw = (log, jar = owner.jar) => go('POST', '/logs/mine/room/kick/9747/log', { jar, form: { log } });
 // Lines are stamped to the second, and the second of a press counts as out: move everything so far s seconds back.
 const back = (col, s) => `${col} = to_char(ov_ts(${col}) - interval '${s} seconds', 'YYYY-MM-DD HH24:MI:SS')`;
 const isoBack = (col, s) => `${col} = CASE WHEN ${col} IS NULL THEN NULL ELSE to_char(ov_ts(${col}) - interval '${s} seconds', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') END`;
@@ -46,21 +46,21 @@ const clock = async (s = 10) => {
 
 // Every public reader of the log, each answering the text a stranger gets. A new reader goes in this table.
 const READERS = [
-    ['the room day page', () => `/logs/relay/rs/9747/${DAY}`],
-    ['the platform day page', () => `/logs/relay/rs/${DAY}`],
+    ['the room day page', () => `/logs/relay/kick/9747/${DAY}`],
+    ['the platform day page', () => `/logs/relay/kick/${DAY}`],
     ["Global's day", () => `/logs/global/${DAY}`],
     ['search', () => '/logs/search?q=maple'],
-    ['the platform day for agents (Markdown)', () => `/logs/relay/rs/${DAY}.md`],
-    ["a person's page for agents (Markdown)", () => '/logs/u/Viewer?platform=rs&format=markdown'],
-    ["a person's page", () => '/logs/u/Viewer?platform=rs'],
+    ['the platform day for agents (Markdown)', () => `/logs/relay/kick/${DAY}.md`],
+    ["a person's page for agents (Markdown)", () => '/logs/u/Viewer?platform=kick&format=markdown'],
+    ["a person's page", () => '/logs/u/Viewer?platform=kick'],
     ['the start page and its places', () => '/logs'],
-    ['the API list', () => '/api/v1/archive/messages?scope=relay&platform=rs'],
+    ['the API list', () => '/api/v1/archive/messages?scope=relay&platform=kick'],
     ['the API search', () => '/api/v1/archive/search?q=maple'],
-    ["the API's person", () => '/api/v1/archive/people/Viewer?platform=rs'],
+    ["the API's person", () => '/api/v1/archive/people/Viewer?platform=kick'],
     // The days the room's picker offers: its first day only while it has a public line.
-    ['the days of the room', () => '/logs/days/relay/rs/9747', (text) => (JSON.parse(text).first ? 'maple before one' : '')],
+    ['the days of the room', () => '/logs/days/relay/kick/9747', (text) => (JSON.parse(text).first ? 'maple before one' : '')],
     ['the AI reads of the copies', async () => JSON.stringify([
-        await h.db.getRelayChatMessagesForAi({ platform: 'rs', rawUsername: 'Viewer' }),
+        await h.db.getRelayChatMessagesForAi({ platform: 'kick', rawUsername: 'Viewer' }),
         await h.db.getChatMessagesForAi({ publicGlobal: true }), await h.db.getChatMessagesForAi({})])],
 ];
 const read = async () => {
@@ -74,19 +74,19 @@ const read = async () => {
 const line = async (ref) => ({ page: (await go('GET', `/logs/m/${ref}`)).status, api: (await go('GET', `/api/v1/archive/messages/${ref}`)).status });
 const lines = async (list) => Promise.all(list.map(line));
 
-t('boot: the owner proves RobotStreamer room 9747; people talk in it and in room 8800', async () => {
+t('boot: the owner proves Kick room 9747; people talk in it and in room 8800', async () => {
     h = await boot({ env: { CHAT_WEB_URL: SITE, CHAT_ARCHIVE_PAGES: '1', CHAT_LOGS_MINE_ROOMS: '1' } });
     const mine = require('../server/archive/mine'), key = mine.newKey();
-    const { code } = await require('../server/archive/room-claims').createRoomClaims(h.db).issue({ subjectId: mine.ownerOfKey(key), platform: 'rs', name: 'DeskOwner' });
+    const { code } = await require('../server/archive/room-claims').createRoomClaims(h.db).issue({ subjectId: mine.ownerOfKey(key), platform: 'kick', name: 'DeskOwner' });
     await log('DeskOwner', code, { owns: true });
     owner = { jar: `ov_logs_key=${key}` };
     refs.before = [...await say('9747', 'Viewer', 'maple before one'), ...await say('9747', 'DeskOwner', 'maple before owner')];
     refs.other = await say('8800', 'Viewer', 'maple other room');
     await clock();
-    const page = await go('GET', '/logs/mine/room/rs/9747', { jar: owner.jar });
+    const page = await go('GET', '/logs/mine/room/kick/9747', { jar: owner.jar });
     for (const w of ['every line in this channel, everybody’s, old and new', 'the live chat does not change', 'put it back any time']) assert.ok(page.text.includes(w), w);
     assert.ok(!/guest/i.test(page.text.slice(page.text.indexOf('<h1'), page.text.indexOf('Yours</a>'))), 'anon, never guest');
-    assert.ok((await go('GET', `/logs/relay/rs/9747/${DAY}`)).text.includes('Is this your channel?'), 'a quiet way in on the room page');
+    assert.ok((await go('GET', `/logs/relay/kick/9747/${DAY}`)).text.includes('Is this your channel?'), 'a quiet way in on the room page');
     const seen = await read();
     for (const [name] of READERS) assert.ok(/maple before (one|owner)/.test(seen[name]), `${name} shows the room before`);
 });
@@ -94,13 +94,13 @@ t('boot: the owner proves RobotStreamer room 9747; people talk in it and in room
 t('out, pressed twice at once: one row, the sitemap revision moves, nobody else can press', async () => {
     const removal = require('../server/archive/removal').createRemovalRequests({});
     const revision = await removal.sitemapRevision();
-    assert.strictEqual((await sw('off', null)).loc, '/logs/mine/room/rs/9747', 'a stranger changes nothing');
+    assert.strictEqual((await sw('off', null)).loc, '/logs/mine/room/kick/9747', 'a stranger changes nothing');
     assert.strictEqual(Number((await h.db.get('SELECT COUNT(*) AS n FROM archive_room_offs')).n), 0);
     const [a, b] = await Promise.all([sw('off'), sw('off')]);
     assert.match(a.loc, /done=off/); assert.match(b.loc, /done=off/);
     assert.strictEqual(Number((await h.db.get('SELECT COUNT(*) AS n FROM archive_room_offs WHERE on_at IS NULL')).n), 1);
     assert.notStrictEqual(await removal.sitemapRevision(), revision);
-    assert.ok((await go('GET', '/logs/mine/room/rs/9747?done=off', { jar: owner.jar })).text.includes('Your channel is out of the public log.'));
+    assert.ok((await go('GET', '/logs/mine/room/kick/9747?done=off', { jar: owner.jar })).text.includes('Your channel is out of the public log.'));
 });
 
 t('while out: every reader is empty of the room, old and new, everybody; room 8800 stays; a stranger sees nothing', async () => {
@@ -113,7 +113,7 @@ t('while out: every reader is empty of the room, old and new, everybody; room 88
     for (const r of await lines([...refs.before, ...refs.during])) assert.deepStrictEqual(r, { page: 404, api: 404 });
     for (const r of await lines(refs.other)) assert.deepStrictEqual(r, { page: 200, api: 200 });
     // As a room nobody ever spoke in: the same answer, not indexed, with no word about leaving.
-    const out = await go('GET', `/logs/relay/rs/9747/${DAY}`), never = await go('GET', `/logs/relay/rs/4040404/${DAY}`);
+    const out = await go('GET', `/logs/relay/kick/9747/${DAY}`), never = await go('GET', `/logs/relay/kick/4040404/${DAY}`);
     assert.strictEqual(out.status, 404); assert.strictEqual(never.status, 404);
     assert.ok(out.text.includes('noindex'));
     // The same page apart from per-request values: its title, its words and its links.
@@ -146,11 +146,11 @@ t('off by default: no "My channel" choice, and a press by somebody who is not st
     try {
         const page = await (await fetch(`${base}/logs/mine`)).text();
         assert.ok(!page.includes('My channel'));
-        const r = await fetch(`${base}/logs/mine/room/rs/9747/log`, { method: 'POST', redirect: 'manual', body: 'log=off',
+        const r = await fetch(`${base}/logs/mine/room/kick/9747/log`, { method: 'POST', redirect: 'manual', body: 'log=off',
             headers: { origin: SITE, cookie: owner.jar, 'content-type': 'application/x-www-form-urlencoded' } });
         assert.strictEqual(r.status, 303);
         assert.strictEqual(Number((await h.db.get('SELECT COUNT(*) AS n FROM archive_room_offs WHERE on_at IS NULL')).n), 0);
-        assert.ok(!(await (await fetch(`${base}/logs/relay/rs/9747/${DAY}`)).text()).includes('Is this your channel?'));
+        assert.ok(!(await (await fetch(`${base}/logs/relay/kick/9747/${DAY}`)).text()).includes('Is this your channel?'));
     } finally { server.close(); }
 });
 

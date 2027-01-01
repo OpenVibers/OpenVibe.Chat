@@ -704,18 +704,18 @@ async function recordRelayUser(platform, username) {
     } catch { /* non-critical */ }
 }
 // Log one public message sent on an outside platform (relay_log, migration 0099), whoever sent it: hidden or banned on
-// OpenVibe still logs (the owner, 12-19). Two listeners can see the same message (the always-on RobotStreamer
-// listener and a stream's own bridge): the same platform, channel, sender and text within 5 seconds is one message.
-const RELAY_LOG_PLATFORMS = new Set(['rs', 'twitch', 'kick', 'youtube']);
+// OpenVibe still logs (the owner, 12-19). Two listeners can see the same message (an always-on listener and a
+// stream's own bridge): the same platform, channel, sender and text within 5 seconds is one message.
+const RELAY_LOG_PLATFORMS = new Set(['twitch', 'kick', 'youtube']);
 async function logRelayMessage({ platform, channel = null, channelName = null, username, message, avatarUrl = null, sentAt = null, viaStreamId = null, hidden = false } = {}) {
-    const p = String(platform || '').trim().toLowerCase().replace(/^robotstreamer$/, 'rs').replace(/^yt$/, 'youtube');
+    const p = String(platform || '').trim().toLowerCase().replace(/^yt$/, 'youtube');
     const name = String(username || '').replace(/^\s*\[[A-Za-z]+\]\s*/, '').trim().slice(0, 80);
     const text = String(message == null ? '' : message).slice(0, 4000);
     if (!RELAY_LOG_PLATFORMS.has(p) || !name || !text.trim()) return { changes: 0 };
     const ch = channel == null || channel === '' ? null : String(channel).slice(0, 120);
     const at = sentAt && !Number.isNaN(Date.parse(sentAt)) ? new Date(sentAt).toISOString().replace('T', ' ').replace(/\.\d+Z$/, '').replace('Z', '') : null;
     // The sender as a claim folds it: "[VIP] LoudFan" is its own person, though the shown name and username_key lose the
-    // bracket; a listener that passes Live's "[RS] LoudFan" means LoudFan. The "log off" switch compares this.
+    // bracket; a listener that passes Live's "[Kick] LoudFan" means LoudFan. The "log off" switch compares this.
     const sender = require('../archive/claims').senderKeyOf(p, username);
     return await run(`INSERT INTO relay_log (platform, external_channel, external_channel_name, username, username_key, sender_key, message, avatar_url, sent_at, via_stream_id, hidden_on_openvibe)
         SELECT ?, ?, ?, ?, ?, ?, ?, ?, COALESCE(?, ov_now()), ?, ?
@@ -740,7 +740,7 @@ async function getRelayUser(platform, username) {
 // stripped of a "[Label] " again (a name can itself start with one); a chat copy's caller strips its label first.
 // One name on one platform can have a row under each of the platform's spellings ('youtube' and 'yt'): the notes job
 // reads the cutoff of all of them (getRelayNotesCutoff), so a row made later under another spelling still starts after it.
-const _RELAY_PLATFORM_ALIASES = { rs: ['rs', 'robotstreamer'], robotstreamer: ['rs', 'robotstreamer'], youtube: ['youtube', 'yt'], yt: ['youtube', 'yt'] };
+const _RELAY_PLATFORM_ALIASES = { youtube: ['youtube', 'yt'], yt: ['youtube', 'yt'] };
 const _relayAliases = (platform) => { const p = String(platform || '').trim().toLowerCase(); return _RELAY_PLATFORM_ALIASES[p] || [p]; };
 const _inList = (xs) => xs.map(() => '?').join(', ');
 // rebuild: the notes go, but the job may make them again from the name's lines that are still readable (a channel taken out
@@ -1989,6 +1989,8 @@ module.exports = {
     deleteChatMessage,
     // For the boot catch-up of lines an older release deleted (server/ai/forget-words.js catchUpDeleted), in its transaction.
     forgetDeletedLines: _forgetDeleted,
+    // For the move of a retired platform's lines (server/db/frozen-rs.js), in its transaction.
+    announceDeletedLines: _announceDeleted,
     holdLines,
     releaseHeldLine,
     heldSql,

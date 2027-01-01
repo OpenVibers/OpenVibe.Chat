@@ -132,6 +132,26 @@ t('the same line from Live\'s relay and from OpenRestream is one line, whichever
     assert.strictEqual((await rows('other way round')).length, 2);
 });
 
+t('with the switch on, a removed platform\'s line from an older Live is still taken and kept nowhere', async () => {
+    // main's rule (server/db/frozen-rs.js gone()) is asked before the twin check, so it never waits for a copy either.
+    const sound = { target: { kind: 'stream', id: streamId }, frame: { type: 'channel-sound', streamId, command: 'honk', args: [], relay: { sourcePlatform: 'rs', username: '[RS] Walker' } } };
+    for (const [family, body] of [
+        ['messages', { key: 'live:rs:1', stream_id: streamId, username: '[RS] Walker', message: 'gone both ways', source_platform: 'rs', mirror: true }],
+        ['messages', { key: 'live:rs:2', stream_id: streamId, username: '[RS] Walker', message: 'gone both ways', source_platform: 'rs', mirror: true }],
+        ['moderation', { key: 'live:rs:3', action: 'relay-log', platform: 'robotstreamer', channel: '9747', channel_name: 'Desktop', username: 'Walker', message: 'gone both ways', stream_id: streamId }],
+    ]) {
+        const r = await live(family, body);
+        assert.strictEqual(r.status, 200, r.text);
+        if (family === 'messages') assert.strictEqual(r.body.suppressed, true);
+        else assert.strictEqual(r.body.changes, 0);
+    }
+    const s = await h.http('POST', '/internal/chat/events', { body: { key: 'live:rs:4', ...sound }, token: h.serviceToken(['chat.event.publish']) });
+    assert.strictEqual(s.status, 200, s.text);
+    assert.strictEqual(s.body.suppressed, true);
+    assert.strictEqual((await rows('gone both ways')).length, 0);
+    assert.strictEqual((await logged('gone both ways')).length, 0);
+});
+
 t('the platform\'s deletions take the lines away: one line, and one writer\'s', async () => {
     const one = line('delete me', { name: 'Carol', login: 'carol', id: 'tw-3' });
     const two = line('and me too', { name: 'Carol', login: 'carol', id: 'tw-3' });

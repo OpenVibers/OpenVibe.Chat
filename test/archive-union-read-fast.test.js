@@ -47,7 +47,7 @@ test('deterministic random listing/search filters and cursors match the unbounde
             person: choose([undefined, undefined, 'fixture1', 'fixture3', 'fixture-relay-1']), after: choose(range), before: choose(range) };
         if (scope === 'channel') opts.channel = `fixture${1 + random(5)}`; // each channel has two streams
         if (scope === 'room' && random(2)) opts.roomId = 10001 + random(5);
-        if (scope === 'relay' && random(2)) opts.platform = choose(['rs', 'youtube']);
+        if (scope === 'relay' && random(2)) opts.platform = choose(['kick', 'youtube']);
         if (scope === 'relay' && opts.platform && random(2)) opts.relayChannel = `fixture-channel-${random(5)}`;
         const q = choose([null, null, 'alpha', 'red violet', 'beta']);
         const read = (a, o) => q ? a.search({ ...o, q }) : a.messages(o);

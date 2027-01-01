@@ -53,10 +53,10 @@ t('boot', async () => {
     aiClient = require('../server/ai/client');
     plain = h.addUser('plainperson', { subject: `usr_${'A'.repeat(26)}` });
     other = h.addUser('otherperson', { subject: `usr_${'B'.repeat(26)}` });
-    await seed('rs', 'LoudFan', 'loud');
+    await seed('twitch', 'LoudFan', 'loud');
     await seed('kick', 'AcctFan', 'acct');
     await seed('twitch', 'OldFan', 'old');
-    keyJar = await prove('rs', 'LoudFan');
+    keyJar = await prove('twitch', 'LoudFan');
     await prove('kick', 'AcctFan', plain);
 });
 
@@ -64,7 +64,7 @@ t('a claim from before the choice, a name nobody proved and a code still waiting
     await h.db.run("INSERT INTO relay_name_claims (platform, name_key, subject_id, code_hash, expires_at, verified_at) VALUES ('twitch', 'oldfan', 'key:old', 'x', ?, ?)",
         [new Date(Date.now() + 60e3).toISOString(), new Date().toISOString()]);
     assert.strictEqual((await notes('twitch', 'OldFan')).body.insight.overview_alltime, 'old all time');
-    const loud = await notes('rs', 'LoudFan');
+    const loud = await notes('twitch', 'LoudFan');
     assert.strictEqual(loud.body.insight.overview_alltime, 'loud all time');
     assert.strictEqual(loud.cache, 'private, no-store', 'the answer depends on who asks');
     await seed('twitch', 'WaitFan', 'wait');
@@ -74,15 +74,15 @@ t('a claim from before the choice, a name nobody proved and a code still waiting
 });
 
 t('the proven page offers the choice, public picked; only the owner, from the page itself, can change it', async () => {
-    const page = (await go('GET', '/logs/mine/rs/loudfan', { jar: keyJar })).text;
+    const page = (await go('GET', '/logs/mine/twitch/loudfan', { jar: keyJar })).text;
     assert.ok(page.includes('Your AI notes') && page.includes('loud all time'), 'the owner reads what the AI wrote');
     assert.ok(/value="public" checked/.test(page) && page.includes('value="private"') && page.includes('value="off"'));
-    assert.ok(!(await go('GET', '/logs/mine/rs/loudfan')).text.includes('loud all time'), 'nobody else reads it there');
-    assert.strictEqual((await save('rs', 'loudfan', 'private', { jar: keyJar, origin: 'https://evil.example' })).status, 403);
-    assert.strictEqual((await save('rs', 'loudfan', 'private')).loc, '/logs/mine/rs/loudfan', 'without the key nothing changes');
-    assert.strictEqual((await save('rs', 'loudfan', 'private', { who: other })).loc, '/logs/mine/rs/loudfan');
-    assert.strictEqual((await save('rs', 'loudfan', 'everyone', { jar: keyJar })).loc, '/logs/mine/rs/loudfan', 'not one of the three');
-    assert.strictEqual((await notes('rs', 'LoudFan')).body.insight.overview_alltime, 'loud all time');
+    assert.ok(!(await go('GET', '/logs/mine/twitch/loudfan')).text.includes('loud all time'), 'nobody else reads it there');
+    assert.strictEqual((await save('twitch', 'loudfan', 'private', { jar: keyJar, origin: 'https://evil.example' })).status, 403);
+    assert.strictEqual((await save('twitch', 'loudfan', 'private')).loc, '/logs/mine/twitch/loudfan', 'without the key nothing changes');
+    assert.strictEqual((await save('twitch', 'loudfan', 'private', { who: other })).loc, '/logs/mine/twitch/loudfan');
+    assert.strictEqual((await save('twitch', 'loudfan', 'everyone', { jar: keyJar })).loc, '/logs/mine/twitch/loudfan', 'not one of the three');
+    assert.strictEqual((await notes('twitch', 'LoudFan')).body.insight.overview_alltime, 'loud all time');
 });
 
 t('private: still kept, read only by the owner signed in; strangers get none, Live included', async () => {
@@ -101,19 +101,19 @@ t('private: still kept, read only by the owner signed in; strangers get none, Li
 });
 
 t('off deletes the notes and the AI makes no more of them', async () => {
-    await h.db.run("INSERT INTO chat_messages (stream_id, username, message, message_type, is_global, source_platform, timestamp) VALUES (NULL, '[RS] LoudFan', 'a loud line', 'chat', 0, 'rs', ?)", [sqliteNow()]);
+    await h.db.run("INSERT INTO chat_messages (stream_id, username, message, message_type, is_global, source_platform, timestamp) VALUES (NULL, '[Twitch] LoudFan', 'a loud line', 'chat', 0, 'twitch', ?)", [sqliteNow()]);
     await h.db.run("UPDATE relay_users SET message_count = 20, last_seen = ? WHERE username = 'loudfan'", [sqliteNow(60e3)]);
     const due = async () => (await db.getRelayUsersNeedingChatAi({ lookbackIso: sqliteNow(-86400e3), threshold: 1, limit: 50 })).map((r) => r.username);
     assert.ok((await due()).includes('loudfan'));
-    assert.match((await save('rs', 'loudfan', 'off', { jar: keyJar })).loc, /done=notes/);
-    assert.strictEqual(await summary('rs', 'loudfan'), null, 'deleted');
-    assert.strictEqual((await notes('rs', 'LoudFan', plain)).body.insight, null);
+    assert.match((await save('twitch', 'loudfan', 'off', { jar: keyJar })).loc, /done=notes/);
+    assert.strictEqual(await summary('twitch', 'loudfan'), null, 'deleted');
+    assert.strictEqual((await notes('twitch', 'LoudFan', plain)).body.insight, null);
     assert.ok(!(await due()).includes('loudfan'), 'never picked again, so it does not hold up the others');
     let asked = 0;
     aiClient._setClient({ runs: { create: async () => { asked++; return { run: { status: 'succeeded', output: { overview_24h: 'x', overview_alltime: 'x', memory: '', timeline: [] } } }; } } });
-    assert.strictEqual(await chatAi._refreshRelayUser(await db.getRelayUser('rs', 'loudfan')), false);
+    assert.strictEqual(await chatAi._refreshRelayUser(await db.getRelayUser('twitch', 'loudfan')), false);
     assert.strictEqual(asked, 0, 'the AI is not even asked');
-    assert.strictEqual(await summary('rs', 'loudfan'), null);
+    assert.strictEqual(await summary('twitch', 'loudfan'), null);
 });
 
 t('turned off while the AI was writing: nothing is left behind', async () => {
@@ -171,23 +171,23 @@ t('off and back again while the AI was writing: the notes off deleted do not com
 });
 
 t('two saves at once end on one choice, and the answer follows it', async () => {
-    const [a, b] = await Promise.all([save('rs', 'loudfan', 'private', { jar: keyJar }), save('rs', 'loudfan', 'public', { jar: keyJar })]);
+    const [a, b] = await Promise.all([save('twitch', 'loudfan', 'private', { jar: keyJar }), save('twitch', 'loudfan', 'public', { jar: keyJar })]);
     assert.ok(/done=notes/.test(a.loc) && /done=notes/.test(b.loc));
-    const now = (await h.db.get("SELECT notes FROM relay_name_claims WHERE platform = 'rs' AND name_key = 'loudfan'")).notes;
+    const now = (await h.db.get("SELECT notes FROM relay_name_claims WHERE platform = 'twitch' AND name_key = 'loudfan'")).notes;
     assert.ok(['private', 'public'].includes(now), now);
-    await seed('rs', 'LoudFan', 'again');
-    assert.strictEqual((await notes('rs', 'LoudFan')).body.insight === null, now === 'private');
+    await seed('twitch', 'LoudFan', 'again');
+    assert.strictEqual((await notes('twitch', 'LoudFan')).body.insight === null, now === 'private');
 });
 
 t('a lookup that fails is never read as public', async () => {
-    assert.match((await save('rs', 'loudfan', 'private', { jar: keyJar })).loc, /done=notes/);
+    assert.match((await save('twitch', 'loudfan', 'private', { jar: keyJar })).loc, /done=notes/);
     const get = db.get;
     db.get = async (sql, params) => (/relay_name_claims/.test(sql) ? Promise.reject(new Error('down')) : get(sql, params));
     try {
-        const r = await notes('rs', 'LoudFan');
+        const r = await notes('twitch', 'LoudFan');
         assert.strictEqual(r.status, 500);
         assert.ok(!JSON.stringify(r.body).includes('again'));
-        assert.strictEqual(await chatAi._refreshRelayUser(await db.getRelayUser('rs', 'loudfan')).catch(() => 'threw'), 'threw', 'nothing made');
+        assert.strictEqual(await chatAi._refreshRelayUser(await db.getRelayUser('twitch', 'loudfan')).catch(() => 'threw'), 'threw', 'nothing made');
     } finally { db.get = get; }
 });
 
