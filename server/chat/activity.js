@@ -382,8 +382,10 @@ async function list(user, { before = null, limit = DEFAULT_LIMIT, kind = null } 
     const rows = await db.all(sql, params);
     const page = rows.slice(0, lim);
     const dmNames = await dmLabels(me, page.filter((r) => r.conversation_id).map((r) => r.conversation_id));
+    // While the person hides what messages say (server/chat/dm-cover.js) a direct message's excerpt is left out.
+    const covered = page.some((r) => r.conversation_id) && (await require('./dm-cover').stateOf(me)).on;
     return {
-        items: page.map((r) => shape(r, dmNames)),
+        items: page.map((r) => shape(covered && r.conversation_id ? { ...r, excerpt: null } : r, dmNames)),
         next_before: rows.length > lim ? Number(page[page.length - 1].id) : null,
     };
 }

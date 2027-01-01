@@ -1,6 +1,6 @@
 'use strict';
 /**
- * RobotStreamer support is removed: its rows leave the tables Chat serves from for the frozen copies migration 0175 made
+ * RobotStreamer support is removed: its rows leave the tables Chat serves from for the frozen copies migration 0177 made
  * (schema frozen_rs, which nothing reads). Nothing is deleted: each batch is one statement per table that takes the rows
  * out and inserts them there, in one transaction, so a batch moves whole or not at all and a second run finds nothing
  * left to move. It runs in the background after the start, a batch per transaction, never at the start itself.
