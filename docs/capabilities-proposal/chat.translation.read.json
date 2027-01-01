@@ -4,7 +4,7 @@
   "owner": "chat",
   "status": "planned",
   "visibility": "first-party",
-  "description": "Read public chat lines of OpenVibe.Chat in one language by Chat's line ids (at most 50), for a service that sends them on, such as OpenRestream sending a stream's chat to a platform in the language the streamer picked for it. It answers only the lines whose words change: a translation kept once for each line and language, a short common line, or a new translation where the streamer turned model translation on, within the stream's budget. Never a deleted, held, filtered or expired line, a line in an unlisted stream or a hidden relay name; a kept translation only while the streamer's switch is on. First-party only; never grantable to an app or an agent.",
+  "description": "Read public chat lines of OpenVibe.Chat in one language by Chat's line ids (at most 50), for a service that sends them on, such as OpenRestream sending a stream's chat to a platform in the language the streamer picked for it. It answers only the lines whose words change: a translation kept once for each line and language, a short common line, or a new translation where the streamer turned model translation on, within the stream's budget. Only lines everybody sees; a kept translation only while the streamer's switch is on. First-party only; never grantable to an app or an agent.",
   "permissions": [
     "chat:translation:read"
   ],
