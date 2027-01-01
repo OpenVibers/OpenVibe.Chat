@@ -110,4 +110,23 @@ t('back in: the AI reads the channel again from then on', async () => {
     assert.ok(/maple/.test((await insight(null)).body.overview.text), 'a new summary, public again');
 });
 
+t('out while the AI writes the notes of all channels: the late answer is not kept, in any period', async () => {
+    const back = await sw('on'); assert.match(back.headers.get('location') || '', /done=/);
+    const late = h.addUser('ailate', { subject: `usr_${'F'.repeat(26)}` }); h.consent.allowed.add(late.subject_id); await h.ctx.sync();
+    const line = (stream, channelUser, text, at) => db.get(`INSERT INTO chat_messages (stream_id, user_id, username, message, message_type, is_global, is_deleted, is_filtered, subject_id, timestamp, channel_user_id)
+        VALUES (?, ?, ?, ?, 'chat', 0, 0, 0, ?, ?, ?) RETURNING id`, [stream, late.id, late.username, text, late.subject_id, at, channelUser]);
+    await line(streamA, owner.id, 'maple candy', yesterday(3)); await line(streamB, other.id, 'birch beer', yesterday(4));
+    await db.run('DELETE FROM person_chat_memory_spend');
+    let pressed = 0;
+    aiClient._setClient({ runs: { create: async (workflow, input) => {
+        if (!pressed && /maple/.test(input.sources_text || '') && /birch/.test(input.sources_text || '')) { pressed++; await sw('off'); while (await memory.forgetOut()) { /* until nothing is owed */ } }
+        return { run: { status: 'succeeded', output: { summary: `Talked of ${words(input.sources_text)}`, topics: [], highlights: [], tone: '', catchphrases: [] } } };
+    } } });
+    for (let i = 0; i < 4; i++) await memory.tick();
+    assert.strictEqual(pressed, 1, 'the channel went out while the AI had both in hand');
+    const kept = await db.all('SELECT * FROM person_chat_memory WHERE user_id = ?', [late.id]);
+    assert.ok(kept.some((r) => Number(r.channel_user_id) === -1 && /birch beer/.test(r.summary)), 'the notes of all channels hold what is left');
+    assert.ok(!/maple/.test(JSON.stringify(kept)), `nothing of the channel comes back: ${JSON.stringify(kept.map((r) => [r.channel_user_id, r.level, r.summary]))}`);
+});
+
 t.run(() => h && h.close());

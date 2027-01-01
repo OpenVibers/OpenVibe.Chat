@@ -159,9 +159,12 @@ function build(source, model, prior, count, lastId) {
         message_count: count, last_message_id: lastId };
 }
 
-async function save(userId, channelId, level, period, row, began) {
-    return writeIfUnchanged(userId, began, () => put(userId, channelId, level, period, row));
+// `same` (notes made from other notes): asks, under the notes' lock, whether what the AI was given is still there. A channel taken
+// out while the AI wrote has had its notes forgotten and the combined ones made again (forgetOut): the late answer is not kept.
+async function save(userId, channelId, level, period, row, began, same = null) {
+    return writeIfUnchanged(userId, began, async () => (same && !(await same()) ? false : put(userId, channelId, level, period, row)));
 }
+const mark = (rows, prior) => JSON.stringify([...rows, prior || null].map(r => r && [r.channel_user_id, r.level, date(r.period_start), r.summary, r.people, String(r.message_count), String(r.last_message_id)]));
 function put(userId, channelId, level, period, row) {
     return db.run(`INSERT INTO person_chat_memory
         (user_id, channel_user_id, level, period_start, summary, topics, highlights, tone, catchphrases, people, message_count, last_message_id, updated_at)
@@ -188,14 +191,17 @@ const joined = (source) => ({ summary: source.map(r => r.summary).filter(Boolean
 
 async function rollup(userId, channelId, level, period, childLevel, began) {
     const [start, end] = span(level, period);
-    const rows = await db.all(`SELECT * FROM person_chat_memory WHERE user_id = ? AND channel_user_id = ? AND level = ?
+    const below = () => db.all(`SELECT * FROM person_chat_memory WHERE user_id = ? AND channel_user_id = ? AND level = ?
         AND period_start >= ? AND period_start < ? ORDER BY period_start`, [userId, channelId, childLevel, start, end]);
+    const before = () => db.get('SELECT * FROM person_chat_memory WHERE user_id = ? AND channel_user_id = ? AND level = ? AND period_start = ?', [userId, channelId, level, start]);
+    const rows = await below();
     if (!rows.length) return true;
-    const prior = await db.get('SELECT * FROM person_chat_memory WHERE user_id = ? AND channel_user_id = ? AND level = ? AND period_start = ?', [userId, channelId, level, start]);
+    const prior = await before();
     const source = rows.map(r => ({ summary: r.summary, period_start: r.period_start, people: json(r.people) }));
     const model = await summarize(source, prior, level, start);
     const count = rows.reduce((n, r) => n + Number(r.message_count || 0), 0);
-    return save(userId, channelId, level, start, build(source, model, prior, count, Math.max(...rows.map(r => Number(r.last_message_id || 0)))), began);
+    return save(userId, channelId, level, start, build(source, model, prior, count, Math.max(...rows.map(r => Number(r.last_message_id || 0)))), began,
+        async () => mark(await below(), await before()) === mark(rows, prior));
 }
 
 async function processDay(c) {
@@ -237,14 +243,18 @@ async function processDay(c) {
     if (settled && !(await rollup(c.user_id, c.channel_user_id, 'week', c.period_start, 'day', began)
         && await rollup(c.user_id, c.channel_user_id, 'month', c.period_start, 'week', began))) return;
     if (c.channel_user_id !== -1) {
-        const daily = await db.all(`SELECT * FROM person_chat_memory WHERE user_id = ? AND channel_user_id >= 0 AND level = 'day' AND period_start = ? AND message_count > 0
-            AND channel_user_id NOT IN ${OUT_CHANNEL_USERS}`, [c.user_id, c.period_start]);
+        const below = () => db.all(`SELECT * FROM person_chat_memory WHERE user_id = ? AND channel_user_id >= 0 AND level = 'day' AND period_start = ? AND message_count > 0
+            AND channel_user_id NOT IN ${OUT_CHANNEL_USERS} ORDER BY channel_user_id`, [c.user_id, c.period_start]);
+        const before = () => db.get("SELECT * FROM person_chat_memory WHERE user_id = ? AND channel_user_id = -1 AND level = 'day' AND period_start = ?", [c.user_id, c.period_start]);
+        const daily = await below();
+        if (!daily.length) return;   // its channel went out meanwhile, and the person spoke nowhere else that day
         const source = daily.map(r => ({ summary: r.summary, period_start: r.period_start, people: json(r.people) }));
-        const priorAll = await db.get("SELECT * FROM person_chat_memory WHERE user_id = ? AND channel_user_id = -1 AND level = 'day' AND period_start = ?", [c.user_id, c.period_start]);
+        const priorAll = await before();
         const allModel = settled ? await summarize(source, priorAll, 'day', c.period_start)
             : joined(source);
         if (!await save(c.user_id, -1, 'day', c.period_start, build(source, allModel, priorAll,
-            daily.reduce((n, r) => n + Number(r.message_count), 0), Math.max(...daily.map(r => Number(r.last_message_id)))), began)) return;
+            daily.reduce((n, r) => n + Number(r.message_count), 0), Math.max(...daily.map(r => Number(r.last_message_id)))), began,
+            async () => mark(await below(), await before()) === mark(daily, priorAll))) return;
         if (settled && await rollup(c.user_id, -1, 'week', c.period_start, 'day', began)) await rollup(c.user_id, -1, 'month', c.period_start, 'week', began);
     }
 }
