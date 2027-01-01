@@ -10,7 +10,8 @@
  * The log copy of a line and the bridge's chat copy come in any order, each retried by Live for minutes. A copy the AI read
  * before the press whose log line lands after the worker went through the room kept its words in the summary for good: the
  * row was done and never taken again. It is taken again now for a log line that landed since, and forgets it when it was
- * said before the press; a line said while out only moves the position on.
+ * said before the press or in its second (both are stamped to the second), or when a summary read its chat copy before the
+ * log line came; any other line said while out only moves the position on.
  */
 const assert = require('assert');
 const { boot, suite, sqliteNow } = require('./helpers');
@@ -93,43 +94,77 @@ t('a run begun between two batches, saved after the second: no moment of the roo
     assert.ok(/bus|tomatoes/.test(again) && !/8812|keypad|4471|locker/.test(again), `channel A made again: ${again}`);
 });
 
-t('a log line that lands after the worker is done (a retry) takes its words out, though the AI read its copy before the press', async () => {
+const cursors = async (B) => JSON.stringify(await db.all("SELECT scope, subject_id, \"window\", last_message_id FROM chat_ai_summaries WHERE (scope = 'global' AND subject_id = 0) OR (scope = 'channel' AND subject_id = ?) ORDER BY scope, \"window\"", [B.id]));
+const relayLog = (username, message, stream, sentAt = null) => h.http('POST', '/internal/chat/moderation', { token: h.serviceToken(['chat.moderation.write']),
+    body: { key: `log:${++n}`, action: 'relay-log', platform: 'rs', channel: '9747', channel_name: 'Room 9747', username, message, stream_id: stream, ...(sentAt ? { sent_at: sentAt } : {}) } });
+const sqlOf = (ms) => new Date(ms).toISOString().replace('T', ' ').slice(0, 19);
+let B, copy, quotedIn;
+
+t('a log line that lands after the worker is done (a retry) takes its words out, though the AI read its copy in the press\'s second', async () => {
     let x;
     while ((x = await forgetRoom.step(db, { batch: 1 }))) { /* the room is gone through */ }
-    const B = { id: h.addUser('retrystreamer', { role: 'streamer' }).id };
+    B = { id: h.addUser('retrystreamer', { role: 'streamer' }).id };
     B.stream = h.addStream(B.id, h.addChannel(B.id));
     await h.ctx.sync();
-    const copy = (who, text, ago, pf = 'rs') => db.run(`INSERT INTO chat_messages (stream_id, user_id, username, message, message_type, is_global, channel_user_id, timestamp, source_platform)
-        VALUES (?, NULL, ?, ?, 'chat', 0, ?, ?, ?)`, [B.stream, `[${pf === 'rs' ? 'RS' : 'Kick'}] ${who}`, text, B.id, sqliteNow(-ago * 60e3), pf]);
-    // Before the press (now some minutes ago in the room's row), the bridge's copy of Slowpoke's line reached channel B,
-    // and the AI summarised it; its log copy is still being retried.
-    const off = await db.get("SELECT off_at FROM archive_room_offs WHERE on_at IS NULL");
-    const said = new Date(Date.parse(off.off_at) - 60e3);
-    await copy('Slowpoke', 'my alarm code is 90210 at the back door', (Date.now() - said.getTime()) / 60e3);
-    for (let i = 0; i < 3; i++) await copy(`lakefan${i}`, `the weather is nice by the lake ${i}`, 1, 'kick');
-    assert.ok(await chatAi._refreshChannel({ channel_id: B.id }), 'channel B summarised');
-    const quoted = async () => /90210|alarm code/.test(JSON.stringify([
+    copy = (who, text, at, pf = 'rs') => db.run(`INSERT INTO chat_messages (stream_id, user_id, username, message, message_type, is_global, channel_user_id, timestamp, source_platform)
+        VALUES (?, NULL, ?, ?, 'chat', 0, ?, ?, ?)`, [B.stream, `[${pf === 'rs' ? 'RS' : 'Kick'}] ${who}`, text, B.id, at, pf]);
+    quotedIn = async (re) => re.test(JSON.stringify([
         await db.get("SELECT overview, memory_json, timeline_json FROM chat_ai_summaries WHERE scope = 'channel' AND subject_id = ?", [B.id]),
         await db.all("SELECT label, detail FROM chat_timeline_events WHERE scope = 'channel' AND subject_id = ?", [B.id])]).toLowerCase());
+    // The press was three minutes ago, at its whole second (mine.js setRoom floors it): "in its second" and "after" are exact.
+    const pressed = Math.floor(Date.now() / 1000) * 1000 - 3 * 60e3;
+    await db.run('UPDATE archive_room_offs SET off_at = ? WHERE on_at IS NULL', [new Date(pressed).toISOString()]);
+    // In the press's second, before it, the bridge's copy of Slowpoke's line reached channel B, and the AI summarised it; its
+    // log copy is still being retried. Both are stamped to the second, so the log line's sent_at is the press's own.
+    await copy('Slowpoke', 'my alarm code is 90210 at the back door', sqlOf(pressed));
+    for (let i = 0; i < 3; i++) await copy(`lakefan${i}`, `the weather is nice by the lake ${i}`, sqliteNow(-60e3), 'kick');
+    assert.ok(await chatAi._refreshChannel({ channel_id: B.id }), 'channel B summarised');
+    const quoted = () => quotedIn(/90210|alarm code/);
     assert.ok(await quoted(), 'channel B quotes the line');
-    // A line said while out lands too: it only moves the worker on, and channel B's summary of the lake stays.
-    const r1 = await h.http('POST', '/internal/chat/moderation', { token: h.serviceToken(['chat.moderation.write']),
-        body: { key: `log:${++n}`, action: 'relay-log', platform: 'rs', channel: '9747', channel_name: 'Room 9747', username: 'Chatty', message: 'still chatting while out', stream_id: B.stream } });
+    // A line said while out, with no chat copy, lands too: it only moves the worker on. Channel B's summary of the lake
+    // stays, and no summary is asked again.
+    const before = await cursors(B);
+    const r1 = await relayLog('Chatty', 'still chatting while out', B.stream);
     assert.strictEqual(r1.status, 200, r1.text);
     const kept = await forgetRoom.step(db);
     assert.ok(kept && kept.lines === 0 && kept.done, JSON.stringify(kept));
     assert.ok(await quoted(), 'nothing forgotten for a line said while out');
+    assert.strictEqual(await cursors(B), before, 'no summary was reset');
     assert.strictEqual(await forgetRoom.step(db), null, 'nothing owed');
-    // Live's retry of the log copy lands now.
-    const r = await h.http('POST', '/internal/chat/moderation', { token: h.serviceToken(['chat.moderation.write']),
-        body: { key: `log:${++n}`, action: 'relay-log', platform: 'rs', channel: '9747', channel_name: 'Room 9747', username: 'Slowpoke',
-            message: 'my alarm code is 90210 at the back door', sent_at: said.toISOString(), stream_id: B.stream } });
+    // Live's retry of the log copy lands now, sent in the press's second.
+    const r = await relayLog('Slowpoke', 'my alarm code is 90210 at the back door', B.stream, new Date(pressed).toISOString());
     assert.strictEqual(r.status, 200, r.text);
+    assert.strictEqual((await db.get("SELECT sent_at FROM relay_log WHERE username_key = 'slowpoke'")).sent_at, sqlOf(pressed), 'the same second as the press');
     const late = await forgetRoom.step(db);
     assert.ok(late && late.lines === 1, JSON.stringify(late));
     assert.ok(!(await quoted()), 'channel B no longer quotes it');
     assert.strictEqual(await forgetRoom.step(db), null, 'nothing owed');
     assert.ok(!(await db.getChannelMessagesForAi({ channelUserId: B.id, limit: 50 })).some((m) => /90210/.test(m.message)), 'nor is it read again');
+});
+
+t('a line said after the press whose chat copy the AI read before its log line came is forgotten; one whose log line came first is not', async () => {
+    // The copy comes first: nothing marks it out yet (the save's check, readOut, finds no log line), so channel B learns it.
+    await copy('Latecomer', 'the safe combination is 3319 behind the poster', sqliteNow(-2e3));
+    assert.ok(await chatAi._refreshChannel({ channel_id: B.id }), 'channel B summarised again');
+    assert.ok(await quotedIn(/3319|safe combination/), 'channel B quotes the copy');
+    const r = await relayLog('Latecomer', 'the safe combination is 3319 behind the poster', B.stream, new Date(Date.now() - 2e3).toISOString());
+    assert.strictEqual(r.status, 200, r.text);
+    const late = await forgetRoom.step(db);
+    assert.ok(late && late.lines === 1, JSON.stringify(late));
+    assert.ok(!(await quotedIn(/3319|safe combination/)), 'channel B no longer quotes it');
+    assert.ok(!(await db.getChannelMessagesForAi({ channelUserId: B.id, limit: 50 })).some((m) => /3319/.test(m.message)), 'nor is it read again');
+    // The log line comes first, its copy after: no read ever sees the copy, and the worker only moves on.
+    for (let i = 3; i < 6; i++) await copy(`lakefan${i}`, `the weather is nice by the lake ${i}`, sqliteNow(-60e3), 'kick');
+    assert.ok(await chatAi._refreshChannel({ channel_id: B.id }), 'channel B made again');
+    const r2 = await relayLog('Punctual', 'the gate opens with 5521 at night', B.stream);
+    assert.strictEqual(r2.status, 200, r2.text);
+    await copy('Punctual', 'the gate opens with 5521 at night', sqliteNow(2e3));
+    const before = await cursors(B);
+    const kept = await forgetRoom.step(db);
+    assert.ok(kept && kept.lines === 0, JSON.stringify(kept));
+    assert.strictEqual(await cursors(B), before, 'no summary was reset');
+    assert.strictEqual(await forgetRoom.step(db), null, 'nothing owed');
+    assert.ok(!(await db.getChannelMessagesForAi({ channelUserId: B.id, limit: 50 })).some((m) => /5521/.test(m.message)), 'the copy is not read');
 });
 
 t.run(() => h && h.close());

@@ -222,7 +222,8 @@ async function _saveSummary(scope, subjectId, window, { rows, startedAt, parsed,
     return await db.transaction(async () => {
         if ((await consent.roomRows(rows, { lock: true })).length !== rows.length) return null;
         const g = await forgetWords.guard(db, scope, subjectId, { readIds: rows.map((r) => r.id), startedAt });
-        // A channel taken out of the log while the AI answered (server/ai/forget-room.js): what it read there is not kept.
+        // A channel taken out of the log while the AI answered (server/ai/forget-room.js): what it read there is not kept. A
+        // chat copy whose log line has not come yet matches nothing here; the worker forgets it once the log line comes.
         if (scope !== 'room' && await require('./forget-room').readOut(db, rows)) return null;
         const fresh = await db.getChatAiSummary(scope, subjectId, window);
         if (prior && (!fresh || Number(fresh.last_message_id || 0) < Number(prior.last_message_id || 0)

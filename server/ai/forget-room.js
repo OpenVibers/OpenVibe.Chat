@@ -14,12 +14,24 @@
  * Where it got to is kept on the row (archive_room_offs.ai_after, migration 0173), so it goes on after a restart. The row
  * is taken FOR UPDATE SKIP LOCKED: two processes never do the same channel at once, and a transaction holds one batch.
  * Put back in (on_at), the row is not picked again; a second press finds the same open row. Done (ai_done_at), it is
- * picked again only for a log line that landed since, and forgets it if it was said before the press. A
+ * picked again only for a log line that landed since, and forgets it if it was said before the press or in its second,
+ * or if a summary read its chat copy before the log line came. A
  * summary write the job began before the press and saves after it writes nothing (readOut, chat-ai.js _saveSummary).
  */
 const forgetWords = require('./forget-words');
 
 const BATCH = 100;
+
+// A chat copy of log line `l` that a summary may have read: it reached Chat no later than the log line (in its second
+// too), so it was readable until then, and the Global or its channel's summary has read up to it. Bounded to the day
+// around the line, as COPY_OF_LOG_LINE is, so the chat_messages timestamp index takes it.
+const SUMMARISED_COPY = `EXISTS (SELECT 1 FROM chat_messages cm
+    WHERE cm.timestamp >= to_char(ov_ts(l.sent_at) - interval '1 day', 'YYYY-MM-DD HH24:MI:SS')
+      AND cm.timestamp <= to_char(ov_ts(l.sent_at) + interval '1 day', 'YYYY-MM-DD HH24:MI:SS')
+      AND ${forgetWords.COPY_OF_LOG_LINE}
+      AND ov_ts(cm.timestamp) <= ov_ts(l.logged_at)
+      AND cm.id <= (SELECT COALESCE(MAX(s.last_message_id), 0) FROM chat_ai_summaries s
+          WHERE (s.scope = 'global' AND s.subject_id = 0) OR (s.scope = 'channel' AND s.subject_id = cm.channel_user_id)))`;
 
 /** One batch of the oldest channel still owed. → { id, lines, done }, or null when none is owed. */
 async function step(database, { batch = BATCH } = {}) {
@@ -32,11 +44,18 @@ async function step(database, { batch = BATCH } = {}) {
                 WHERE l.platform = ro.platform AND l.external_channel = ro.channel AND l.id > ro.ai_after))
             ORDER BY ro.id LIMIT 1 FOR UPDATE SKIP LOCKED`);
         if (!off) return null;
-        const seen = await database.all(`SELECT id, platform, username_key, ov_ts(sent_at) < ov_ts(?) AS before FROM relay_log
-            WHERE platform = ? AND external_channel = ? AND id > ? ORDER BY id LIMIT ?`, [off.off_at, off.platform, off.channel, Number(off.ai_after), batch]);
-        // Once done, only a line said before the press is forgotten: one said while out was never read with its log line in
-        // place, and forgetting each would empty the channel summaries and the names' notes while the room chats on.
-        const rows = off.ai_done_at == null ? seen : seen.filter((r) => r.before === true);
+        // Lines and the press are stamped to the second (ov_now, mine.js setRoom floors off_at): a line said in the press's
+        // second may have been read before it, so "before" takes that second in.
+        const done = off.ai_done_at != null;
+        const seen = await database.all(`SELECT l.id, l.platform, l.username_key, ov_ts(l.sent_at) <= ov_ts(?) AS before,
+                CASE WHEN CAST(? AS boolean) THEN ${SUMMARISED_COPY} ELSE false END AS was_read
+            FROM relay_log l WHERE l.platform = ? AND l.external_channel = ? AND l.id > ? ORDER BY l.id LIMIT ?`,
+        [off.off_at, done, off.platform, off.channel, Number(off.ai_after), batch]);
+        // Once done, a line said while out was never read with its log line in place, and forgetting each would empty the
+        // channel summaries and the names' notes while the room chats on. So only a line said by the press's second is
+        // forgotten, or one whose chat copy a summary may already have read: the copy came first, and the AI read it (the
+        // save's check, readOut, finds no log line yet) before the log line made it out.
+        const rows = !done ? seen : seen.filter((r) => r.before === true || r.was_read === true);
         // The names' notes first, in one order, then the summaries: the order a removal takes them in (database.js _forgetDeleted).
         const names = [...new Set(rows.map((r) => `${r.platform}\n${r.username_key}`))].sort();
         for (const k of names) { const [pf, key] = k.split('\n'); await database.forgetRelayNotes(pf, key, { rebuild: true }); }
@@ -49,10 +68,10 @@ async function step(database, { batch = BATCH } = {}) {
             if (scope === 'channel') await database.run("UPDATE chat_ai_summaries SET overview = '', memory_json = '', timeline_json = '[]', last_message_id = 0 WHERE scope = 'channel' AND subject_id = ?", [Number(sid)]);
             else if (scope === 'global') await database.run("UPDATE chat_ai_summaries SET last_message_id = 0 WHERE scope = 'global' AND subject_id = 0");
         }
-        const done = off.ai_done_at != null || seen.length < batch;
+        const finished = done || seen.length < batch;
         await database.run('UPDATE archive_room_offs SET ai_after = ?, ai_done_at = ? WHERE id = ?',
-            [seen.length ? Number(seen[seen.length - 1].id) : Number(off.ai_after), done ? (off.ai_done_at || new Date().toISOString()) : null, Number(off.id)]);
-        return { id: Number(off.id), lines: rows.length, done };
+            [seen.length ? Number(seen[seen.length - 1].id) : Number(off.ai_after), finished ? (off.ai_done_at || new Date().toISOString()) : null, Number(off.id)]);
+        return { id: Number(off.id), lines: rows.length, done: finished };
     });
 }
 
