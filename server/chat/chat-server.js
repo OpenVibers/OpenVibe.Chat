@@ -1322,7 +1322,7 @@ class ChatServer {
         if (text.startsWith('/')) {
             if (channelSend) channelSend.command = true;
             let performed;
-            try { performed = await this.handleCommand(ws, client, text, privateReply, commandReply); }
+            try { performed = await this.handleCommand(ws, client, text, privateReply, commandReply, refuse); }
             catch (err) { if (commandReply) commandReply('uncertain', 'The command was not confirmed.'); else throw err; }
             // /me and /shrug are transient room events, not persisted messages. Acknowledge
             // successful dispatch privately, without inventing a history ID or saving the action.
@@ -2462,9 +2462,11 @@ class ChatServer {
     }
 
     /**
-     * Handle chat commands
+     * Handle chat commands. `refuse` says no to text the command would put in the room (/me, /tts, /shrug): it is
+     * privateReply plus the send's ref (refusalOf), so Global's box gets those words back. A command's own answer
+     * (its usage, /help) goes through privateReply and names no ref.
      */
-    async handleCommand(ws, client, text, privateReply = (frame) => this.sendTo(ws, frame), commandReply = null) {
+    async handleCommand(ws, client, text, privateReply = (frame) => this.sendTo(ws, frame), commandReply = null, refuse = privateReply) {
         const reply = (status, message, href) => commandReply
             ? commandReply(status, message, href) : (message && this.sendTo(ws, { type: 'system', message }));
         const parts = text.slice(1).split(' ');
@@ -2516,7 +2518,7 @@ class ChatServer {
                     reply('refused', 'Usage: /tts <message>');
                     return;
                 }
-                if (await this._commandTextBlocked(ws, client, args, privateReply)) return;
+                if (await this._commandTextBlocked(ws, client, args, refuse)) return;
                 {
                     const ttsMsg = {
                         type: 'tts',
@@ -2631,7 +2633,7 @@ class ChatServer {
                     privateReply({ type: 'system', message: 'Usage: /me <action>' });
                     break;
                 }
-                if (await this._commandTextBlocked(ws, client, args, privateReply)) break;
+                if (await this._commandTextBlocked(ws, client, args, refuse)) break;
                 const username = client.user?.display_name || guestLabels.nameOf(client);
                 await this._broadcastToRoom(client, {
                     type: 'chat',
@@ -2649,7 +2651,7 @@ class ChatServer {
 
             case 'shrug': {
                 const content = `${args ? `${args} ` : ''}¯\\_(ツ)_/¯`;
-                if (await this._commandTextBlocked(ws, client, content, privateReply)) break;
+                if (await this._commandTextBlocked(ws, client, content, refuse)) break;
                 const username = client.user?.display_name || guestLabels.nameOf(client);
                 await this._broadcastToRoom(client, { type:'chat', username, core_username:client.user?.username || null,
                     user_id:client.user?.id || null, subject: client.user?.subject_id || null, role:client.user?.role || 'anon', message:content,
