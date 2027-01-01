@@ -1514,8 +1514,8 @@ async function upsertChatAiSummary(sfx) {
 // make a removal committing meanwhile wait or win. readOut, when given, is asked under those locks: true (a line it read is of
 // a channel taken out of the log since, server/ai/forget-room.js readOut) writes nothing either. The channel's worker takes
 // the same row locks before it reads the notes' cursor (forget-room.js summarised), so it sees this write or this check
-// sees its log line.
-async function upsertRelayChatAiSummary(readForgets, summary, { readOut = null } = {}) {
+// sees its log line. mayWrite, when given, is asked there too: false writes nothing (server/ai/out-channel-notes.js).
+async function upsertRelayChatAiSummary(readForgets, summary, { readOut = null, mayWrite = null } = {}) {
     return await transaction(async () => {
         const own = await get('SELECT platform, username FROM relay_users WHERE id = ?', [Number(summary && summary.subject_id)]);
         if (!own) return null;
@@ -1525,6 +1525,7 @@ async function upsertRelayChatAiSummary(readForgets, summary, { readOut = null }
         const forgets = rows.reduce((n, r) => n + Number(r.ai_notes_forgets || 0), 0);
         if (forgets !== Number(readForgets)) return null;
         if (readOut && await readOut()) return null;
+        if (mayWrite && !(await mayWrite())) return null;
         return await upsertChatAiSummary({ ...summary, scope: 'relay' });
     });
 }
@@ -1602,7 +1603,8 @@ async function getStreamEvents(streamId, options = {}) {
 const _CHAT_AI_NOT_FORGOTTEN = `cm.ai_forgotten_at IS NULL
     AND (cm.user_id IS NOT NULL OR cm.source_platform IS NULL OR NOT EXISTS (SELECT 1 FROM relay_log l
         WHERE (l.ai_forgotten_at IS NOT NULL OR l.archive_removed_at IS NOT NULL OR NOT ${require('../archive/chat-eligibility').roomOn('l')})
-            AND ${require('../ai/forget-words').COPY_OF_LOG_LINE}))`;
+            AND ${require('../ai/forget-words').COPY_OF_LOG_LINE}))
+    AND ${require('../archive/chat-eligibility').liveChannelOn('cm')}`;   // nor a line of an OpenVibe.Live channel taken out
 const _CHAT_AI_WHERE = `cm.is_deleted = 0 AND cm.message_type != 'system'
     AND cm.archive_removed_at IS NULL AND ${_CHAT_AI_NOT_FORGOTTEN}
     AND COALESCE(cm.source_platform,'') != 'ai'

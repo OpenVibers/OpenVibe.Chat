@@ -28,6 +28,9 @@ const globalTimeline = require('../chat/global-timeline');
 const consent = require('../net/consent');
 const memory = require('../rooms/memory');
 const forgetWords = require('./forget-words');
+const { liveChannelOn } = require('../archive/chat-eligibility');
+// A person's note made before a Live channel they wrote in went out is none, to readers and to the job (out-channel-notes.js).
+const outNotes = require('./out-channel-notes');
 // Somebody's hard moment is not content: every note reads its lines through hard.leaveOut, and an answer that speaks of it
 // all the same (hard.checked) is not saved (server/ai/hard-moments.js).
 const hard = require('./hard-moments');
@@ -222,6 +225,10 @@ async function _saveSummary(scope, subjectId, window, { rows, startedAt, parsed,
     return await db.transaction(async () => {
         if ((await consent.roomRows(rows, { lock: true })).length !== rows.length) return null;
         const g = await forgetWords.guard(db, scope, subjectId, { readIds: rows.map((r) => r.id), startedAt });
+        // Under the summary's lock: a line of an OpenVibe.Live channel its owner took out while the AI was answering writes
+        // nothing (the press empties the channel's summary under this lock, server/archive/mine.js forgetChannelAi).
+        if (scope !== 'room' && await db.get(`SELECT 1 AS out FROM chat_messages cm WHERE cm.id = ANY(?) AND NOT ${liveChannelOn('cm')} LIMIT 1`,
+            [rows.map((r) => Number(r.id)).filter(Number.isSafeInteger)])) return null;
         // A channel taken out of the log while the AI answered (server/ai/forget-room.js): what it read there is not kept. A
         // chat copy whose log line has not come yet matches nothing here; the worker forgets it once the log line comes.
         if (scope !== 'room' && await require('./forget-room').readOut(db, rows)) return null;
@@ -474,7 +481,8 @@ async function _refreshUser(uid, maxId, out = {}) {
     const notes = require('./person-memory');
     const began = await notes.notesFrom(uid);
     if (began.off) return false;
-    const prior = await db.getChatAiSummary('user', uid, 'rolling');
+    const seen = await outNotes.read('user', uid);
+    const prior = seen.prior;
     const now = Date.now();
 
     const dayStart = _sqlTime(now - 24 * 60 * 60 * 1000);
@@ -517,7 +525,8 @@ async function _refreshUser(uid, maxId, out = {}) {
     const activityTs = _lastRow.timestamp || _lastRow.created_at || nowIso;
     const lastId = maxId || await db.getMaxChatMessageId();
     // A forget that came in while the AI wrote (a removal on request, off on /settings) wins: nothing is kept.
-    const kept = await notes.writeIfUnchanged(uid, began, () => db.upsertChatAiSummary({
+    // And nothing when a line it read, or the note it began from, is of a channel taken out of the log meanwhile.
+    const kept = await notes.writeIfUnchanged(uid, began, async () => await outNotes.mayWrite('user', uid, seen, dayRows) && db.upsertChatAiSummary({
         scope: 'user', subject_id: uid, window: 'rolling',
         overview: JSON.stringify({
             today: _clip(parsed.overview_24h || '', 1200),
@@ -571,7 +580,8 @@ async function _refreshRelayUser(ru) {
     const cutoff = await db.getRelayNotesCutoff(ru.platform, ru.username);
     if (!cutoff) return false;
     const { notesFrom, forgets } = cutoff;
-    const prior = await db.getChatAiSummary('relay', ru.id, 'rolling');
+    const seen = await outNotes.read('relay', ru.id);
+    const prior = seen.prior;
     const now = Date.now();
     const dayStart = _sqlTime(now - 24 * 60 * 60 * 1000);
 
@@ -607,9 +617,10 @@ async function _refreshRelayUser(ru) {
         window_label: has24h ? 'past 24h' : 'recent',
         window_start: has24h ? dayStart : null,
         window_end: nowIso,
-    }, { readOut: () => require('./forget-room').readOut(db, dayRows) });
+    }, { readOut: () => require('./forget-room').readOut(db, dayRows), mayWrite: () => outNotes.mayWrite('relay', ru.id, seen, dayRows) });
     // readOut: a chat copy it read whose log line came meanwhile, of a channel taken out of the log (server/ai/forget-room.js),
-    // was readable only because its log line had not come yet; those notes are not kept either.
+    // was readable only because its log line had not come yet; those notes are not kept either. mayWrite: nor when a line it
+    // read, or the notes it began from, is of an OpenVibe.Live channel taken out meanwhile (server/ai/out-channel-notes.js).
     if (!written) return false;   // the name's lines were taken out of the log meanwhile: these notes are not kept
     // Turned off while the AI wrote, or off and back again (a new since: this write read lines and notes from before the off):
     // the owner's delete may have run before this write, so delete again.
@@ -635,7 +646,8 @@ async function _relayPass() {
 async function _refreshAnon(anonId) {
     const subjectId = db.anonSubjectId(anonId);
     if (!subjectId) return false;
-    const prior = await db.getChatAiSummary('anon', subjectId, 'rolling');
+    const seen = await outNotes.read('anon', subjectId);
+    const prior = seen.prior;
     const now = Date.now();
     const dayStart = _sqlTime(now - 24 * 60 * 60 * 1000);
 
@@ -654,14 +666,13 @@ async function _refreshAnon(anonId) {
     if (!parsed) return false;
 
     const nowIso = _sqlTime(now);
-    // Under the profile's lock, as a delete takes it (server/db/database.js _forgetDeleted): a line it read deleted while the
-    // AI wrote, or the profile it started from forgotten meanwhile, writes nothing.
+    // Under the profile's lock, as a delete takes it (server/db/database.js _forgetDeleted): a line it read deleted or of a
+    // channel taken out while the AI wrote, or the profile it started from forgotten meanwhile, writes nothing.
     const kept = await db.transaction(async () => {
         await forgetWords.lock(db, 'anon', subjectId);
         const gone = await db.get('SELECT 1 AS gone FROM chat_messages WHERE id = ANY(?) AND (is_deleted = 1 OR ai_forgotten_at IS NOT NULL OR archive_removed_at IS NOT NULL) LIMIT 1',
             [dayRows.map((r) => Number(r.id))]);
-        const fresh = await db.getChatAiSummary('anon', subjectId, 'rolling');
-        if (gone || !!fresh !== !!prior || (prior && fresh.memory_json !== prior.memory_json)) return false;
+        if (gone || !(await outNotes.mayWrite('anon', subjectId, seen, dayRows))) return false;
         await db.upsertChatAiSummary({
             scope: 'anon', subject_id: subjectId, window: 'rolling',
             overview: JSON.stringify({
@@ -705,6 +716,8 @@ async function _tick() {
     _tickInFlight = true;
     try {
         if (!config.ai.enabled) return;            // the job's switch (off in dev and tests)
+        try { await outNotes.forgetOut(); }
+        catch (e) { console.warn('[ChatAI] notes of a channel taken out not forgotten yet:', e.message); }
         try { await _refreshGlobalNotices(); }
         catch (e) { console.warn('[ChatAI] global recording notices failed:', e.message); }
 
@@ -793,17 +806,17 @@ async function getGlobalInsight() {
 // A person's profile, as `viewerId` may see it: a stranger (null, the default) gets nothing when the notes are private or off.
 async function getUserInsight(userId, { viewerId = null } = {}) {
     if (!(await require('./person-memory').shownTo(userId, viewerId))) return null;
-    const row = await db.getChatAiSummary('user', userId, 'rolling');
+    const row = await outNotes.shown('user', userId);
     return row ? _parseOverviews(row) : null;
 }
 
 async function getRelayUserInsight(relayId) {
-    const row = await db.getChatAiSummary('relay', relayId, 'rolling');
+    const row = await outNotes.shown('relay', relayId);
     return row ? _parseOverviews(row) : null;
 }
 
 async function getAnonInsight(anonId) {
-    const row = await db.getChatAiSummary('anon', db.anonSubjectId(anonId), 'rolling');
+    const row = await outNotes.shown('anon', db.anonSubjectId(anonId));
     return row ? _parseOverviews(row) : null;
 }
 
