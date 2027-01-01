@@ -22,6 +22,8 @@
  *   GET  /internal/chat/sounds(/count)                chat.sounds.read            → chat.sounds-result@1 { count } | { sounds }
  *   GET  /internal/chat/sounds/by-command             chat.sounds.read            → chat.sound-result@1 { sound }
  *   POST /internal/chat/sounds/asset                  chat.sounds.write           chat.sound-asset-request@1 → chat.ingress-ack@1
+ *   POST /internal/chat/translations                  chat.translation.read       { lang, ids } → { lang, translations: [{ id, text }] }
+ *                                                                                   (proposed: docs/capabilities-proposal/chat.translation.read.json)
  *
  * The three plan-T3 reads added for Live's home series, its welcome check and its robot channel
  * sounds (chat.site-daily-result@1, chat.first-chat-result@1, chat.sound-result@1) are in
@@ -796,6 +798,24 @@ async function viewerRealismCohorts(req) {
     };
 }
 
+// "Show chat in my language" on the way out (reader-translate.js): OpenRestream sends a line on to a platform in the language
+// the streamer picked for it, so it asks by Chat's line ids. The same answer a reader's page gets: only public lines, never one
+// Global holds back, a model only where the streamer's switch is on and within the stream's budget, and a kept translation
+// only while that switch is on. A line missing from `translations` goes out as it was said. 503 until CHAT_READER_TRANSLATION=1.
+async function translations(req) {
+    const readerTranslate = require('./reader-translate');
+    if (!readerTranslate.enabled()) throw Object.assign(new Error('Reader translation is not enabled'), { status: 503 });
+    const b = req.body;
+    if (!b || typeof b !== 'object' || Array.isArray(b)) bad('Give lang and ids');
+    for (const k of Object.keys(b)) if (k !== 'lang' && k !== 'ids') bad(`Invalid field ${k}`);
+    const lang = typeof b.lang === 'string' ? readerTranslate.langOf(b.lang) : null;
+    if (!lang) bad('lang is a language code like en or es');
+    if (!Array.isArray(b.ids) || !b.ids.length || b.ids.length > readerTranslate.MAX_IDS || !b.ids.every(id)) {
+        bad(`ids is a list of 1 to ${readerTranslate.MAX_IDS} message ids`);
+    }
+    return { lang, translations: await readerTranslate.lines(b.ids, lang) };
+}
+
 const router = express.Router();
 router.post('/stats', serviceAuth.guard('chat.stats.read'), route('stats', stats));
 router.get('/messages', serviceAuth.guard('chat.messages.read'), route('messages', messages));
@@ -862,5 +882,10 @@ router.get('/sounds', serviceAuth.guard('chat.sounds.read'), route('sounds', sou
 router.get('/sounds/count', serviceAuth.guard('chat.sounds.read'), route('sound-count', soundCount));
 router.get('/sounds/by-command', serviceAuth.guard('chat.sounds.read'), route('sound-by-command', soundByCommand));
 router.post('/sounds/asset', serviceAuth.guard('chat.sounds.write'), route('sound-asset', soundAsset));
+router.post('/translations', (req, res, next) => {
+    res.set('Cache-Control', 'private, no-store');
+    res.vary('Authorization');
+    next();
+}, serviceAuth.guard('chat.translation.read'), route('translations', translations));
 
 module.exports = router;
