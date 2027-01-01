@@ -176,6 +176,9 @@ const still = (p) => h.eventually(async () => assert.equal(await p.evaluate('doc
             const q = await h.openPage(b, await b.newContext(), { width, height: 900, block: ['https://*/*'] });
             await q.goto(base + '?theme=' + theme + '&message=2', { maxMs: 8000 });
             await h.eventually(async () => assert.deepStrictEqual((await q.evaluate(SEEN)).shown, [1, 2, 3, 4, 5]), { timeout: 6000 });
+            // A link to the newest line opens it too: folded, it is cut after three lines.
+            await q.goto(base + '?theme=' + theme + '&message=5', { maxMs: 8000 });
+            await h.eventually(async () => assert.deepStrictEqual((await q.evaluate(SEEN)).shown, [1, 2, 3, 4, 5]), { timeout: 6000 });
             await q.close();
 
             // The server and the browser draw the same card: this page gets the run from the socket alone.

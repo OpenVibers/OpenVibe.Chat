@@ -259,6 +259,8 @@
       var top = topOf(card), k = animate ? motion() : 0;
       (card.__unfold || []).forEach(function (a) { a.cancel(); });
       card.__unfold = null;
+      var wasClosing = card.__closing;
+      card.__closing = false;
       // The newest line at the moment of the change (a line may have come while the fold was closing).
       var keep = function (change) {
         var t = topOf(card), at = t && t.getBoundingClientRect().top;
@@ -287,10 +289,10 @@
       var hidden = [{ opacity: 0, transform: 'translateY(' + 10 * k + 'px) scale(.98)' }, { opacity: 1, transform: 'none' }];
       if (expanded) {
         keep(function () { card.toggleAttribute('data-expanded', true); update(card); });
-        if (k) play(shown(), hidden);
+        if (k && !wasClosing) play(shown(), hidden);
       } else {
-        var close = function () { keep(function () { card.toggleAttribute('data-expanded', false); update(card); }); };
-        if (k && card.hasAttribute('data-expanded')) play(shown().reverse(), hidden.slice().reverse(), close);
+        var close = function () { card.__closing = false; keep(function () { card.toggleAttribute('data-expanded', false); update(card); }); };
+        if (k && card.hasAttribute('data-expanded')) { card.__closing = true; play(shown().reverse(), hidden.slice().reverse(), close); }
         else close();
       }
       regrouped();
@@ -321,7 +323,8 @@
     function reveal(row) {
       var card = cardOf(row);
       if (isFolded(row)) foldLine().querySelector('details').open = true;
-      if (card && row.hidden && card.hasAttribute('data-room-fold')) {
+      // Every caller is a jump to this line. The newest of a fold is on screen but cut after three lines: it opens too.
+      if (card && card.hasAttribute('data-room-fold') && (row.hidden || !card.hasAttribute('data-expanded'))) {
         setExpanded(card, true, false);
       }
     }
@@ -399,7 +402,7 @@
       var card = cardOf(e.target.closest('button.oc-global-room-toggle'));
       if (!card) return;
       e.preventDefault();
-      setExpanded(card, !card.hasAttribute('data-expanded'), true);
+      setExpanded(card, !!card.__closing || !card.hasAttribute('data-expanded'), true);
     }, true);
     // chat-shell.js has drawn the faces of the lines: the slim lines take them up.
     feed.addEventListener('oc-grouped', function () {

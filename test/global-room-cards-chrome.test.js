@@ -229,6 +229,24 @@ function mockWire(realHistory = false) {
                 assert.deepEqual(await view(visible), [true, true, true, true, true], 'reply jump expands a folded source');
                 await view(toggle + '.click()');
                 await view("receiveChat({type:'delete-messages',ids:[799]})");
+                // The newest is on screen while folded, but cut after three lines: a jump to it opens the run as well.
+                const newestId = await view('Number(' + room + '.querySelectorAll(".oc-msg")[4].dataset.id)');
+                assert.deepEqual(await view(visible), [false, false, false, false, true]);
+                await view('receiveChat(' + JSON.stringify({ ...wire('global', 798, 'A reply to the newest room line'),
+                    reply_to: { id: newestId, username: 'Speaker', message: 'A room message' } }) + ')');
+                await view("document.querySelector('[data-id=\"798\"] .oc-reply-to').click()");
+                assert.deepEqual(await view(visible), [true, true, true, true, true], 'a jump to the newest line opens its run too');
+                await view(toggle + '.click()');
+                await view("receiveChat({type:'delete-messages',ids:[798]})");
+                // A second press while the fold is closing opens it again.
+                await view("document.documentElement.dataset.ovMotion = 'full'");
+                await view(toggle + '.click()');
+                await view('Promise.all(' + room + '.getAnimations({ subtree: true }).map((a) => a.finished))');
+                await view(toggle + '.click(), ' + toggle + '.click()');
+                await view('Promise.all(' + room + '.getAnimations({ subtree: true }).map((a) => a.finished))');
+                assert.deepEqual(await view(visible), [true, true, true, true, true], 'pressed twice while closing: open');
+                await view("document.documentElement.dataset.ovMotion = 'off'");
+                await view(toggle + '.click()');
                 await view('receiveChat(' + JSON.stringify(wire('room', 800, 'A room message after true Global rows')) + ')');
                 const second = "document.querySelectorAll('.oc-global-room')[1]";
                 await b.eventually(async () => {
