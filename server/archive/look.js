@@ -62,6 +62,15 @@ const CSS = `.ov-logs{--l:color-mix(in srgb,currentColor 13%,transparent);--soft
 .ov-logs-by b{font-size:1.05rem}
 .ov-logs-by span{color:var(--dim);font-size:.9rem}
 .ov-logs-acts,.ov-logs-nav{display:flex;flex-wrap:wrap;gap:.5rem;margin:1rem 0 0}
+.ov-logs-oops{max-width:34rem;margin:clamp(1.5rem,8vh,5rem) auto 2rem;text-align:center}
+.ov-logs-oops .ov-logs-acts{justify-content:center}
+.ov-logs-oops-lines{display:grid;gap:.6rem;width:min(16rem,70%);margin:0 auto 1.4rem}
+.ov-logs-oops-lines i{display:block;height:2.1rem;border-radius:1.05rem;background:color-mix(in srgb,var(--text-primary,#eef) 9%,transparent)}
+.ov-logs-oops-lines i:nth-child(1){width:72%}
+.ov-logs-oops-lines i:nth-child(2){background:none;border:2px dashed color-mix(in srgb,var(--accent,#6ea8fe) 70%,transparent);height:calc(2.1rem - 4px)}
+.ov-logs-oops-lines i:nth-child(3){width:58%}
+html:not([data-ov-motion=off]) .ov-logs-oops-lines i:nth-child(2){animation:ov-logs-oops 2.6s ease-in-out infinite alternate}
+@keyframes ov-logs-oops{from{opacity:.35;transform:translateX(0)}to{opacity:1;transform:translateX(calc(.5rem*var(--ov-move,1)))}}
 .ov-logs .ov-logs-chip{display:inline-flex;align-items:center;gap:.45rem;min-height:2.75rem;padding:0 .95rem;border:1px solid var(--l);border-radius:999px;background:transparent;color:inherit;font:inherit;font-size:.92rem;cursor:pointer}
 .ov-logs .ov-logs-chip:hover,.ov-logs .ov-logs-chip:focus-visible{background:var(--soft);text-decoration:none}
 .ov-logs-nav{margin:1.4rem 0 0}
