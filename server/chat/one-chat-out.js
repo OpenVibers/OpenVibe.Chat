@@ -45,17 +45,20 @@ function client() {
 const post = (json) => client().json({ service: 'openre', baseUrl: config.openre.url, audience: 'openvibe.openre', method: 'POST',
     path: '/api/v1/chat/lines', json, idempotent: true, retries: 1 });
 
-/** A streamer's setting: { on, anons }. No row: off, anons yes. */
+/** A streamer's setting: { on, anons, banOnce } (banOnce: ./ban-once.js). No row: off, anons yes, ban once off. */
 async function settingsOf(userId) {
-    const row = userId ? await db.get('SELECT enabled, anons FROM one_chat_settings WHERE channel_user_id = ?', [Number(userId)]) : null;
-    return { on: !!(row && row.enabled), anons: row ? !!row.anons : true };
+    const row = userId ? await db.get('SELECT enabled, anons, ban_once FROM one_chat_settings WHERE channel_user_id = ?', [Number(userId)]) : null;
+    return { on: !!(row && row.enabled), anons: row ? !!row.anons : true, banOnce: !!(row && row.ban_once) };
 }
 /** One statement: a field left out keeps what the row has, also when two saves meet. */
-async function saveSettings(userId, { on, anons }) {
-    const [e, a] = [on === undefined ? null : !!on, anons === undefined ? null : !!anons];
-    await db.run(`INSERT INTO one_chat_settings (channel_user_id, enabled, anons, updated_at) VALUES (?, COALESCE(?::boolean, false), COALESCE(?::boolean, true), ov_now())
+async function saveSettings(userId, { on, anons, ban_once: banOnce }) {
+    const b = (v) => (v === undefined ? null : !!v);
+    const [e, a, m] = [b(on), b(anons), b(banOnce)];
+    await db.run(`INSERT INTO one_chat_settings (channel_user_id, enabled, anons, ban_once, updated_at)
+        VALUES (?, COALESCE(?::boolean, false), COALESCE(?::boolean, true), COALESCE(?::boolean, false), ov_now())
         ON CONFLICT (channel_user_id) DO UPDATE SET enabled = COALESCE(?::boolean, one_chat_settings.enabled),
-            anons = COALESCE(?::boolean, one_chat_settings.anons), updated_at = excluded.updated_at`, [Number(userId), e, a, e, a]);
+            anons = COALESCE(?::boolean, one_chat_settings.anons), ban_once = COALESCE(?::boolean, one_chat_settings.ban_once),
+            updated_at = excluded.updated_at`, [Number(userId), e, a, m, e, a, m]);
 }
 async function keepsMine(userId) {
     return !!(userId && await db.get('SELECT 1 AS x FROM one_chat_keep_home WHERE user_id = ?', [Number(userId)]));
@@ -154,4 +157,4 @@ function start({ intervalMs = FLUSH_MS, log = console } = {}) {
 }
 function stop() { if (timer) clearInterval(timer); timer = null; }
 
-module.exports = { available, offer, isOwnCopy, takeBack, flush, settingsOf, saveSettings, keepsMine, setKeepMine, start, stop };
+module.exports = { available, offer, isOwnCopy, takeBack, flush, settingsOf, saveSettings, keepsMine, setKeepMine, openreStreamOf, start, stop };

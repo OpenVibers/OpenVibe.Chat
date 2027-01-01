@@ -111,7 +111,7 @@ const EXPORTS = [
     ['dm_link_preview_settings.json', `SELECT enabled, updated_at FROM dm_link_preview_settings WHERE user_id = ANY(@ids) LIMIT ${LIMIT}`],
     ['dm_cover_settings.json', `SELECT mode, updated_at FROM dm_cover_settings WHERE user_id = ANY(@ids) LIMIT ${LIMIT}`],
     // One chat everywhere (migration 0182): their streams' switch, and "Keep mine on OpenVibe".
-    ['one_chat_settings.json', `SELECT enabled, anons, updated_at FROM one_chat_settings WHERE channel_user_id = ANY(@ids) LIMIT ${LIMIT}`],
+    ['one_chat_settings.json', `SELECT enabled, anons, ban_once, updated_at FROM one_chat_settings WHERE channel_user_id = ANY(@ids) LIMIT ${LIMIT}`],
     ['one_chat_keep_mine.json', `SELECT since FROM one_chat_keep_home WHERE user_id = ANY(@ids) LIMIT ${LIMIT}`],
     ['inboxes_owned.json', `SELECT * FROM inboxes WHERE owner_subject = ANY(@s) OR owner_id = ANY(@ids) ORDER BY created_at DESC LIMIT ${LIMIT}`],
     ['inbox_memberships.json', `SELECT * FROM inbox_members WHERE user_id = ANY(@ids) LIMIT ${LIMIT}`],

@@ -86,7 +86,7 @@ t('the streamer\'s setting: off until they switch it on, and what the route refu
     assert.strictEqual((await h.http('GET', '/api/chat/one-chat')).status, 401);
     assert.strictEqual((await h.http('PUT', '/api/chat/one-chat', { body: { on: true } })).status, 401);
     let r = await h.http('GET', '/api/chat/one-chat', { token: streamer.token });
-    assert.deepStrictEqual(r.body, { available: true, on: false, anons: true, keep_mine: false });
+    assert.deepStrictEqual(r.body, { available: true, on: false, anons: true, keep_mine: false, ban_once: false });
     assert.match(r.headers.get('cache-control'), /private/);
     for (const body of [{}, { on: 'yes' }, { on: true, everywhere: true }, [true], { keep: true }]) {
         r = await h.http('PUT', '/api/chat/one-chat', { token: streamer.token, body });
@@ -116,7 +116,7 @@ t('with it off for the streamer a line stays; switched on, it goes out with the 
     assert.strictEqual(await offered('before the switch'), 'off');
     const r = await h.http('PUT', '/api/chat/one-chat', { token: streamer.token, body: { on: true } });
     assert.strictEqual(r.status, 200, r.text);
-    assert.deepStrictEqual(r.body, { available: true, on: true, anons: true, keep_mine: false });
+    assert.deepStrictEqual(r.body, { available: true, on: true, anons: true, keep_mine: false, ban_once: false });
     await say(room, 'hello everywhere');
     assert.strictEqual(await offered('hello everywhere'), 'offered');
     [said] = await h.db.all('SELECT id FROM chat_messages WHERE message = ?', ['hello everywhere']);
