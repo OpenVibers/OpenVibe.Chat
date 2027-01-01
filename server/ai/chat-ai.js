@@ -607,7 +607,9 @@ async function _refreshRelayUser(ru) {
         window_label: has24h ? 'past 24h' : 'recent',
         window_start: has24h ? dayStart : null,
         window_end: nowIso,
-    });
+    }, { readOut: () => require('./forget-room').readOut(db, dayRows) });
+    // readOut: a chat copy it read whose log line came meanwhile, of a channel taken out of the log (server/ai/forget-room.js),
+    // was readable only because its log line had not come yet; those notes are not kept either.
     if (!written) return false;   // the name's lines were taken out of the log meanwhile: these notes are not kept
     // Turned off while the AI wrote, or off and back again (a new since: this write read lines and notes from before the off):
     // the owner's delete may have run before this write, so delete again.

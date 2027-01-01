@@ -167,4 +167,57 @@ t('a line said after the press whose chat copy the AI read before its log line c
     assert.ok(!(await db.getChannelMessagesForAi({ channelUserId: B.id, limit: 50 })).some((m) => /5521/.test(m.message)), 'the copy is not read');
 });
 
+// A relayed name's notes (chat-ai.js _refreshRelayUser) read its chat copies, and a copy is left out only once its log line
+// is in. In a quiet channel the channel and Global runs may not come round before the log line does, but the notes can: the
+// worker's check of what was read (SUMMARISED_COPY) took in only the Global and channel cursors, so a late line only the
+// notes had read moved the worker on and its words stayed in the notes, which the notes routes serve.
+const notesOf = async (name) => {
+    const ru = await db.get("SELECT id FROM relay_users WHERE platform = 'rs' AND username = ?", [name]);
+    const s = ru && await db.get("SELECT overview, memory_json, timeline_json FROM chat_ai_summaries WHERE scope = 'relay' AND subject_id = ?", [ru.id]);
+    return JSON.stringify(s || null).toLowerCase();
+};
+const relayUser = (name) => db.get("SELECT id, platform, username, display_name, message_count FROM relay_users WHERE platform = 'rs' AND username = ?", [name]);
+
+t('a line said after the press that only the name\'s notes read, before its log line came, leaves the notes', async () => {
+    await db.recordRelayUser('rs', 'Murmur');
+    await db.run("UPDATE relay_users SET message_count = 10 WHERE platform = 'rs' AND username = 'murmur'");
+    await copy('Murmur', 'my bike lock code is 6604 by the shed', sqliteNow(-2e3));
+    assert.ok(await chatAi._refreshRelayUser(await relayUser('murmur')), 'the notes were made');
+    assert.ok(/6604|bike lock/.test(await notesOf('murmur')), 'the notes quote the copy');
+    // Neither Global nor channel B has read that far: only the notes did.
+    const id = Number((await db.get("SELECT MAX(id) AS id FROM chat_messages WHERE message LIKE '%6604%'")).id);
+    const far = await db.get("SELECT COALESCE(MAX(last_message_id), 0) AS m FROM chat_ai_summaries WHERE (scope = 'global' AND subject_id = 0) OR (scope = 'channel' AND subject_id = ?)", [B.id]);
+    assert.ok(Number(far.m) < id, 'no Global or channel summary read the copy');
+    const r = await relayLog('Murmur', 'my bike lock code is 6604 by the shed', B.stream, new Date(Date.now() - 2e3).toISOString());
+    assert.strictEqual(r.status, 200, r.text);
+    const late = await forgetRoom.step(db);
+    assert.ok(late && late.lines === 1, JSON.stringify(late));
+    assert.ok(!/6604|bike lock/.test(await notesOf('murmur')), `the notes: ${await notesOf('murmur')}`);
+    assert.strictEqual(await forgetRoom.step(db), null, 'nothing owed');
+    // Made again, they read nothing of it.
+    await chatAi._refreshRelayUser(await relayUser('murmur'));
+    assert.ok(!/6604|bike lock/.test(await notesOf('murmur')), 'nor is it read again');
+});
+
+t('notes that read a copy whose log line of the channel out comes while the AI answers are not saved', async () => {
+    await db.recordRelayUser('rs', 'Hush');
+    await db.run("UPDATE relay_users SET message_count = 10 WHERE platform = 'rs' AND username = 'hush'");
+    await copy('Hush', 'the storage unit code is 7730 on floor two', sqliteNow(-2e3));
+    const structured = aiClient.structured;
+    let asked = false;
+    aiClient.structured = async () => {
+        asked = true;
+        const r = await relayLog('Hush', 'the storage unit code is 7730 on floor two', B.stream, new Date(Date.now() - 2e3).toISOString());
+        assert.strictEqual(r.status, 200, r.text);
+        return null;   // the fallback copies the lines it read
+    };
+    let wrote;
+    try { wrote = await chatAi._refreshRelayUser(await relayUser('hush')); } finally { aiClient.structured = structured; }
+    assert.ok(asked, 'the notes job read the copy and asked');
+    assert.strictEqual(wrote, false, 'nothing written');
+    assert.ok(!/7730|storage unit/.test(await notesOf('hush')), `the notes: ${await notesOf('hush')}`);
+    while (await forgetRoom.step(db)) { /* the late line is gone through */ }
+    assert.ok(!/7730|storage unit/.test(await notesOf('hush')), 'still not there');
+});
+
 t.run(() => h && h.close());
