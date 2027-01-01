@@ -14,6 +14,7 @@ const { platformOf, nameKeyOf, CODE_TTL_MS } = require('./claims');
 
 const ROOM_CODE_RE = /\bov-room-([a-z2-9]{4})\b/i;
 const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+const SETTLE_MS = 8000;
 const sha256 = (s) => crypto.createHash('sha256').update(String(s), 'utf8').digest('hex');
 const defaultCode = () => `ov-room-${Array.from({ length: 4 }, () => CODE_ALPHABET[crypto.randomInt(CODE_ALPHABET.length)]).join('')}`;
 
@@ -57,8 +58,10 @@ function createRoomClaims(db, { now = () => Date.now(), makeCode = defaultCode }
                 await db.run('UPDATE relay_room_claims SET replaced_at = ? WHERE platform = ? AND channel = ? AND proven_at IS NOT NULL AND replaced_at IS NULL', [at, pf, room]);
                 await db.run('UPDATE relay_room_claims SET channel = ?, channel_name = ?, proven_at = ?, elsewhere_at = NULL WHERE id = ?', [room, r.channel_name, at, row.id]);
             } else {
+                // A sound command's copy names no room, so it says nothing about whose it is.
+                const elsewhere = owns === true || via === 'sound' ? row.elsewhere_at : row.elsewhere_at || at;
                 await db.run('UPDATE relay_room_claims SET log_channel = ?, log_stream = ?, owns_stream = ?, channel_name = ?, elsewhere_at = ? WHERE id = ?',
-                    [r.log_channel, r.log_stream, r.owns_stream, r.channel_name, owns === true ? row.elsewhere_at : at, row.id]);
+                    [r.log_channel, r.log_stream, r.owns_stream, r.channel_name, elsewhere, row.id]);
             }
             return true;
         });
@@ -71,7 +74,8 @@ function createRoomClaims(db, { now = () => Date.now(), makeCode = defaultCode }
         if (!row) return { state: 'none' };
         if (row.proven_at) return { state: 'proven', channel: row.channel };
         if (!(String(row.expires_at) > iso(now()))) return { state: 'expired' };
-        return { state: row.elsewhere_at ? 'elsewhere' : 'waiting' };
+        // The copy that says whose room it is may come after the one that does not: a few seconds are left for it.
+        return { state: row.elsewhere_at && Date.parse(row.elsewhere_at) <= now() - SETTLE_MS ? 'elsewhere' : 'waiting' };
     }
 
     /** The rooms this owner holds now. */
@@ -86,4 +90,4 @@ function createRoomClaims(db, { now = () => Date.now(), makeCode = defaultCode }
     return { issue, seen, state, rooms, proofOf };
 }
 
-module.exports = { createRoomClaims, ROOM_CODE_RE };
+module.exports = { createRoomClaims, ROOM_CODE_RE, SETTLE_MS };

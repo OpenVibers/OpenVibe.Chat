@@ -328,7 +328,7 @@ function createLogRoutes({ config, terms = null }) {
                 + dayNav(base, day, page.nextCursor, tz)
                 // A quiet way in for the channel's owner, where a room code can prove it (config.logsMine.rooms).
                 + (scopeOpts.relayChannel != null && PROVABLE.has(scopeOpts.platform) && mineOpen && config.logsMine.rooms
-                    ? `<p class="ov-logs-sub"><a href="${esc(`/logs/mine?${new URLSearchParams({ kind: 'room', platform: scopeOpts.platform, room: scopeOpts.relayChannel })}`)}">Is this your channel?</a></p>` : ''),
+                    ? `<p class="ov-logs-sub"><a href="${esc(`/logs/mine?${new URLSearchParams({ kind: 'room', platform: scopeOpts.platform })}`)}">Is this your channel?</a></p>` : ''),
         });
     }
 
@@ -734,6 +734,7 @@ function createLogRoutes({ config, terms = null }) {
             return mineSend(req, res, {
                 body: `<h1>Type this code in your channel</h1><p class="ov-logs-sub">Type it in the chat of your own ${esc(PLATFORM_NAMES[pf])} channel, as <b>${esc(name)}</b>, in the next 30 minutes. ${esc(PLATFORM_NAMES[pf])} tells us whose channel it is, so that proves the channel is yours. For another channel, get another code. The line with the code never shows in the log.</p>`
                     + `<p class="ov-mine-code">${esc(code.code)}</p>`
+                    + `<p class="ov-logs-sub">Type only a code you got on this page yourself. Whoever got the code can take your channel out of the log and put it back.</p>`
                     + `<p class="ov-logs-note" role="status" aria-live="polite" data-mine-wait="${esc(`${wait}&json=1`)}" data-mine-go="${esc(wait)}">Waiting for your code…</p>`
                     + `<div class="ov-logs-acts">${chip(wait, 'check', 'I typed it')}</div>` + MINE_SCRIPT,
             });
