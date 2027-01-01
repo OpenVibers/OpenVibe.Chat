@@ -111,6 +111,8 @@ async function start() {
         .then(() => require('./ai/relay-notes').catchUp())
         .then((n) => { if (n) console.log(`[ChatAI] took ${n} name(s) turned off before out of the shared summaries`); })
         .catch((e) => console.warn('[ChatAI] taking names turned off before out of the shared summaries failed:', e.message));
+    // A channel taken out of the log leaves what the AI learned from it, a batch at a time (server/ai/forget-room.js).
+    require('./ai/forget-room').start(db);
     require('./ai/person-memory').start();
     // Workspace rooms' queues (server/rooms/workspace.js): the OpenVibe.Actor tasks they started, followed every 10 s.
     require('./rooms/workspace').start();

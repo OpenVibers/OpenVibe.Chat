@@ -184,7 +184,7 @@ before changing behaviour.** Browser JavaScript does not change; nginx routes th
     timeline event cites), and the channel discovery does not count its lines, so a channel where only Off names talk is
     not picked before the others. A channel or room write that began before the Off drops what was taken out of the summary
     since it read it (`forgetWords.takenOut`), and a name turned off before this release is done once at boot
-    (`relayNotes.catchUp`, migration 0171).
+    (`relayNotes.catchUp`, migration 0175).
     A line taken out of the public log (a removal request a moderator approves, or a proven name at `/logs/mine`) leaves
     the global, channel and room summaries that quote it, their timeline events and the room's memory entries, in the same
     transaction; the job never reads it again, also after it is put back, nor a relayed line's chat copy that lands later

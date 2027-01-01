@@ -743,15 +743,18 @@ async function getRelayUser(platform, username) {
 const _RELAY_PLATFORM_ALIASES = { rs: ['rs', 'robotstreamer'], robotstreamer: ['rs', 'robotstreamer'], youtube: ['youtube', 'yt'], yt: ['youtube', 'yt'] };
 const _relayAliases = (platform) => { const p = String(platform || '').trim().toLowerCase(); return _RELAY_PLATFORM_ALIASES[p] || [p]; };
 const _inList = (xs) => xs.map(() => '?').join(', ');
-async function forgetRelayNotes(platform, nameKey) {
+// rebuild: the notes go, but the job may make them again from the name's lines that are still readable (a channel taken out
+// of the log, server/ai/forget-room.js: its lines elsewhere stay theirs). ai_notes_from stays; the count still moves, so a
+// write the job began before this is not kept.
+async function forgetRelayNotes(platform, nameKey, { rebuild = false } = {}) {
     const p = String(platform || '').trim().toLowerCase();
     const name = String(nameKey || '').trim().toLowerCase();
     if (!p || !name) return 0;
     const platforms = _relayAliases(p);
-    const ids = await all(`UPDATE relay_users SET ai_notes_from = ov_now(), ai_notes_forgets = ai_notes_forgets + 1 WHERE platform IN (${_inList(platforms)}) AND username = ? RETURNING id`,
+    const ids = await all(`UPDATE relay_users SET ${rebuild ? '' : 'ai_notes_from = ov_now(), '}ai_notes_forgets = ai_notes_forgets + 1 WHERE platform IN (${_inList(platforms)}) AND username = ? RETURNING id`,
         [...platforms, name]);
     const canonical = platforms[0];
-    if (!ids.length && RELAY_LOG_PLATFORMS.has(canonical)) {
+    if (!ids.length && !rebuild && RELAY_LOG_PLATFORMS.has(canonical)) {
         // No row yet (the name's relay-record never landed, or it only spoke while hidden): one is made now, carrying the
         // removal, so the row its next line updates (recordRelayUser) still starts its notes after this moment. Its join
         // date is its first logged line; no messages are counted, so it is not a notes candidate until it speaks again.
@@ -1508,8 +1511,11 @@ async function upsertChatAiSummary(sfx) {
 
 // The notes job's write for a relayed name: only when no removal of the name's lines came in since the job read the
 // removal count (`readForgets`, getRelayNotesCutoff: every row of the name, each spelling of its platform); the row locks
-// make a removal committing meanwhile wait or win.
-async function upsertRelayChatAiSummary(readForgets, summary) {
+// make a removal committing meanwhile wait or win. readOut, when given, is asked under those locks: true (a line it read is of
+// a channel taken out of the log since, server/ai/forget-room.js readOut) writes nothing either. The channel's worker takes
+// the same row locks before it reads the notes' cursor (forget-room.js summarised), so it sees this write or this check
+// sees its log line. mayWrite, when given, is asked there too: false writes nothing (server/ai/out-channel-notes.js).
+async function upsertRelayChatAiSummary(readForgets, summary, { readOut = null, mayWrite = null } = {}) {
     return await transaction(async () => {
         const own = await get('SELECT platform, username FROM relay_users WHERE id = ?', [Number(summary && summary.subject_id)]);
         if (!own) return null;
@@ -1518,6 +1524,8 @@ async function upsertRelayChatAiSummary(readForgets, summary) {
             [...platforms, own.username]);
         const forgets = rows.reduce((n, r) => n + Number(r.ai_notes_forgets || 0), 0);
         if (forgets !== Number(readForgets)) return null;
+        if (readOut && await readOut()) return null;
+        if (mayWrite && !(await mayWrite())) return null;
         return await upsertChatAiSummary({ ...summary, scope: 'relay' });
     });
 }
@@ -1594,7 +1602,9 @@ async function getStreamEvents(streamId, options = {}) {
 // The Global timeline's reads (publicGlobalTimelineSource) take this part too: they replace the rest of the rule, not this.
 const _CHAT_AI_NOT_FORGOTTEN = `cm.ai_forgotten_at IS NULL
     AND (cm.user_id IS NOT NULL OR cm.source_platform IS NULL OR NOT EXISTS (SELECT 1 FROM relay_log l
-        WHERE (l.ai_forgotten_at IS NOT NULL OR l.archive_removed_at IS NOT NULL) AND ${require('../ai/forget-words').COPY_OF_LOG_LINE}))`;
+        WHERE (l.ai_forgotten_at IS NOT NULL OR l.archive_removed_at IS NOT NULL OR NOT ${require('../archive/chat-eligibility').roomOn('l')})
+            AND ${require('../ai/forget-words').COPY_OF_LOG_LINE}))
+    AND ${require('../archive/chat-eligibility').liveChannelOn('cm')}`;   // nor a line of an OpenVibe.Live channel taken out
 const _CHAT_AI_WHERE = `cm.is_deleted = 0 AND cm.message_type != 'system'
     AND cm.archive_removed_at IS NULL AND ${_CHAT_AI_NOT_FORGOTTEN}
     AND COALESCE(cm.source_platform,'') != 'ai'

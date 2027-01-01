@@ -17,6 +17,41 @@ const LOG_OFF_SETTLE_MIN = 15;
 // back on (Live retries a send for about nine minutes), so for a copy the time off ends LOG_OFF_SETTLE_MIN minutes later.
 const offDuring = (ts, settle = '') => `(ov_ts(${ts}) >= ov_ts(nf.off_at) AND (nf.on_at IS NULL OR ov_ts(${ts}) < ov_ts(nf.on_at)${settle}))`;
 
+// "Take the whole channel out" (/logs/mine, migration 0172): a relay log line `l` of a channel that is out now, or that was
+// said or logged while it was out, is in no public read. The one rule for the log (archive.js LOG_ON), the bridge's chat
+// copies of its lines (archiveChatPlace below) and the AI's reads (database.js _CHAT_AI_NOT_FORGOTTEN).
+const roomOn = (l) => `NOT EXISTS (SELECT 1 FROM archive_room_offs nf WHERE nf.platform = ${l}.platform AND nf.channel = ${l}.external_channel
+    AND (nf.on_at IS NULL OR ${offDuring(`${l}.sent_at`)} OR ${offDuring(`${l}.logged_at`)}))`;
+// A chat copy of a relayed line (forget-words COPY_OF_LOG_LINE: same platform, name and text within a day) whose log line is
+// of a channel that is out.
+const copyOfRoomOut = (alias) => `${alias}.user_id IS NULL AND ${alias}.source_platform IS NOT NULL AND EXISTS (SELECT 1 FROM archive_room_offs ro
+    JOIN relay_log l ON l.platform = ro.platform AND l.external_channel = ro.channel
+    WHERE ${require('../ai/forget-words').COPY_OF_LOG_LINE.replace(/\bcm\./g, `${alias}.`)} AND NOT ${roomOn('l')})`;
+
+// Your own OpenVibe.Live channel out of the public log (/logs/mine, no code): the same archive_room_offs, with platform
+// 'openvibe' and Live's channel id as its channel, so one table holds every channel that is out, one open row per channel
+// (its partial unique index), the sitemap revision already counts it and an account's deletion leaves it. A line of a
+// channel (not Global) whose stream's channel, or its owner's channel, is out now, or that was said while it was out, is in
+// no public read: by id, so a renamed channel stays out. A relayed copy into the channel counts 15 minutes longer after it
+// is back in, as a relayed name's copies do (LOG_OFF_SETTLE_MIN). The archive (archiveChatPlace below) and the AI's reads
+// (database.js _CHAT_AI_NOT_FORGOTTEN) take it; the live chat and its history never read it.
+const OWN_CHANNELS = 'openvibe';
+const liveChannelOn = (alias) => `(${alias}.is_global = 1 OR NOT EXISTS (SELECT 1 FROM archive_room_offs nf WHERE nf.platform = '${OWN_CHANNELS}'
+    AND (nf.on_at IS NULL OR ${offDuring(`${alias}.timestamp`, ` + CASE WHEN ${alias}.user_id IS NULL AND ${alias}.source_platform IS NOT NULL THEN interval '${LOG_OFF_SETTLE_MIN} minutes' ELSE interval '0 minutes' END`)})
+    AND (nf.channel = (SELECT s.channel_id::text FROM ctx_streams s WHERE s.id = ${alias}.stream_id)
+        OR nf.channel = (SELECT c.id::text FROM ctx_channels c WHERE c.user_id = COALESCE((SELECT s.user_id FROM ctx_streams s WHERE s.id = ${alias}.stream_id), ${alias}.channel_user_id)))))`;
+
+// The Chat user ids of the broadcasters whose own OpenVibe.Live channel is out now: the AI's notes kept by channel (a
+// channel's insight, server/chat/room-insight-routes.js; person notes, server/ai/person-memory.js) read it. By the channel's
+// id, so a renamed channel stays out.
+const OUT_CHANNEL_USERS = `(SELECT oc.user_id FROM archive_room_offs ocf JOIN ctx_channels oc ON ocf.channel = oc.id::text
+    WHERE ocf.platform = '${OWN_CHANNELS}' AND ocf.on_at IS NULL)`;
+/** Is the OpenVibe.Live channel of this broadcaster (a Chat user id) out of the public log now? */
+async function liveChannelOut(database, channelUserId) {
+    const id = Number(channelUserId);
+    return Number.isSafeInteger(id) && id > 0 && !!(await database.get(`SELECT 1 AS out WHERE ? IN ${OUT_CHANNEL_USERS}`, [id]));
+}
+
 const relaySourcePlatform = (alias) => platform(`coalesce(${alias}.source_platform, '')`);
 
 const ctxSubjectOf = (alias) => `(SELECT u.subject_id FROM ctx_users u WHERE u.id = ${alias}.user_id)`;
@@ -51,11 +86,12 @@ function archiveChatPlace(alias, contextSubject = ctxSubjectOf(alias), scope = `
               AND lower(${trim('hr.external_username')}) = lower(${trim(relayHandle)}))
         AND (${relayPlatform} IS NULL OR (${alias}.stream_id IS NULL AND ${alias}.channel_user_id IS NULL) OR ${relayChannel} IS NOT NULL)
         AND (${alias}.user_id IS NOT NULL OR NOT EXISTS (SELECT 1 FROM archive_name_offs nf
-            WHERE nf.platform = ${relayPlatform} AND nf.name_key = ${relayKey} AND ${offDuring(`${alias}.timestamp`, ` + interval '${LOG_OFF_SETTLE_MIN} minutes'`)}))`;
+            WHERE nf.platform = ${relayPlatform} AND nf.name_key = ${relayKey} AND ${offDuring(`${alias}.timestamp`, ` + interval '${LOG_OFF_SETTLE_MIN} minutes'`)}))
+        AND NOT (${copyOfRoomOut(alias)}) AND ${liveChannelOn(alias)}`;
 }
 
 function publicArchiveChat(alias, contextSubject = ctxSubjectOf(alias)) {
     return `${archiveChatKept(alias, contextSubject)} AND ${archiveChatPlace(alias, contextSubject)}`;
 }
 
-module.exports = { publicArchiveChat, archiveChatKept, archiveChatPlace, relaySourcePlatform, offDuring, LOG_OFF_SETTLE_MIN };
+module.exports = { publicArchiveChat, archiveChatKept, archiveChatPlace, relaySourcePlatform, offDuring, roomOn, copyOfRoomOut, liveChannelOn, liveChannelOut, OUT_CHANNEL_USERS, OWN_CHANNELS, LOG_OFF_SETTLE_MIN };

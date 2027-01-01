@@ -221,7 +221,10 @@ module.exports = {
     // staff: for everybody else there is no such page and no link to it.
     // CHAT_LOGS_MINE_OFF=1 lets a proven name switch the log off for its new lines too; off by default (only signed-in
     // staff see the switch, and a name whose log is already off can still switch it back on).
-    logsMine: { open: bool(process.env.CHAT_LOGS_MINE, true), logOff: bool(process.env.CHAT_LOGS_MINE_OFF, false) },
+    // CHAT_LOGS_MINE_ROOMS=1 lets the owner of a channel on an outside platform prove it with a room code and take the
+    // whole channel out of the public log; off by default (staff only, and a channel already out can be put back). The same
+    // setting lists a signed-in streamer's own OpenVibe.Live channel there, no code needed.
+    logsMine: { open: bool(process.env.CHAT_LOGS_MINE, true), logOff: bool(process.env.CHAT_LOGS_MINE_OFF, false), rooms: bool(process.env.CHAT_LOGS_MINE_ROOMS, false) },
     // "Where this line came from" on a line's page (/logs/m/:ref): the site, the room, the time to the second, the id it was
     // copied from, "we never edit a line", covered words, and "taken out" for a line that was public and was removed. Off by
     // default: CHAT_LOGS_ORIGIN=1 shows it to everybody; off, signed-in staff see it and the page is as before for the rest.
