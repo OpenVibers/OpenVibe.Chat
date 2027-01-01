@@ -1248,7 +1248,13 @@ ${composer}`,
     // ── Settings: the chat.* user modules (server/prefs/stores.js), the same records Live's chat reads ──
     // Speech reads lines from OpenVibe and from each platform the log has a line of (server/chat/platforms.js seen), and keeps
     // offering one turned off, so it can be turned on again. The form says which it showed: one it did not stays as it was.
-    const ttsSources = (seen, src = {}) => ['native', ...new Set([...seen, ...Object.keys(src).filter((k) => src[k] === false && platforms.canon(k, { unknown: true }) === k)])];
+    // Only the sources the record can keep are offered: chat.tts_defaults names each one (openvibe-contracts), and a save
+    // with any other is refused whole, so a platform's box comes once the contract has it.
+    const TTS_KEEPS = new Set(Object.keys(require('openvibe-contracts').modules.get('chat.tts_defaults').schema.properties.sources.properties));
+    const ttsSource = (k) => TTS_KEEPS.has(k) && (k === 'native' || platforms.canon(k, { unknown: true }) === k);
+    const ttsSources = (seen, src = {}) => ['native', ...new Set([...seen, ...Object.keys(src).filter((k) => src[k] === false)])].filter(ttsSource);
+    // A page opened before the one list names nothing it showed: it showed these.
+    const TTS_SOURCES_BEFORE = ['native', 'kick', 'youtube', 'twitch'];
     const ttsLabel = (k) => (k === 'native' ? 'OpenVibe chat' : platforms.nameOf(k));
     router.get('/settings', async (req, res) => {
         const actor = await needUser(req, res); if (!actor) return;
@@ -1453,9 +1459,8 @@ ${key ? `<form class="oc-inline oc-danger-row" method="post" action="/settings/a
         };
         const on = (k) => b[k] === '1';
         const pct = (k) => { const n = Math.round(Number(b[k])); return Number.isFinite(n) && n >= 0 && n <= 100 && n !== 80 ? n : null; };
-        const shownSrc = String(b.tts_src_shown || '').split(' ').filter((k) => k === 'native' || (k && platforms.canon(k, { unknown: true }) === k));
-        const sources = Object.fromEntries((shownSrc.length ? shownSrc : ttsSources(await platforms.seen(require('../db/database'))))
-            .filter((k) => !on(`tts_src_${k}`)).map((k) => [k, false]));
+        const shownSrc = typeof b.tts_src_shown === 'string' ? [...new Set(b.tts_src_shown.split(' '))].filter(ttsSource) : TTS_SOURCES_BEFORE;
+        const sources = Object.fromEntries(shownSrc.filter((k) => !on(`tts_src_${k}`)).map((k) => [k, false]));
         const sid = actor.user.subject_id;
         try {
             await require('../chat/dm-preview-settings').setEnabled(actor.user.id, on('dm_link_previews'));

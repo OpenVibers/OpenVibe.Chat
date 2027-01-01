@@ -57,8 +57,9 @@
     p('discord', 'Discord', 'DC', '#5865f2'),
   ];
   // Words that are never a platform, though a line may carry them where a platform goes (the AI's and the news' lines, the
-  // log's own channels, the speech and /logs/mine choices for OpenVibe itself).
-  var NEVER = ['ai', 'news', 'openvibe', 'native', 'guest'];
+  // log's own channels, the speech and /logs/mine choices for OpenVibe itself, and Live's own sources: 'cam' is a signed-in
+  // person's line from the cam button, 'tips' a tip read aloud (OpenVibe.Live server/cam/routes.js, server/tips/).
+  var NEVER = ['ai', 'news', 'openvibe', 'native', 'guest', 'cam', 'tips'];
   // The shape of an id a newer Live may send: lower-case letters and digits, as the log's addresses take it.
   var NEW_ID = /^[a-z][a-z0-9]{1,23}$/;
 

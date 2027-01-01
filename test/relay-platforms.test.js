@@ -21,7 +21,7 @@ list.LIST.push({ id: 'zzlive', aliases: ['zz'], name: 'Zed Live', mark: 'ZL', co
 const { boot, suite } = require('./helpers');
 const t = suite('relay-platforms');
 const SITE = 'https://openvibe.chat';
-let h, db, platforms, streamId, viewer;
+let h, db, platforms, streamId, streamerId, viewer;
 const SUBJECT = ids.newId('user');
 const CAPS = { messages: 'chat.message.send', moderation: 'chat.moderation.write' };
 let n = 0;
@@ -44,6 +44,7 @@ t('boot', async () => {
     platforms = require('../server/chat/platforms');
     const streamer = h.addUser('plat-streamer', { role: 'streamer' });
     viewer = h.addUser('platviewer', { subject: SUBJECT });
+    streamerId = streamer.id;
     streamId = h.addStream(streamer.id, h.addChannel(streamer.id));
     await h.ctx.sync();
     await h.ctx.upsertUser(h.live.users.get(viewer.id));
@@ -142,9 +143,10 @@ t('a made-up platform: Global, its mark, hidden people, the log, its filter, sea
     const claim = await require('../server/archive/claims').createRelayClaims(db).issue({ subjectId: SUBJECT, platform: 'ZZ', name: 'Walker' });
     assert.strictEqual(claim.platform, 'zzlive');
 
-    // Speech reads lines from it, once the log has one.
+    // Speech offers a platform once its record can keep it (chat.tts_defaults names each source): this one it cannot yet.
     const settings = (await get('/settings', { cookie: `ov_token=${viewer.token}` })).text;
-    assert.ok(settings.includes('name="tts_src_zzlive"') && settings.includes('Zed Live'), 'speech offers it');
+    assert.ok(settings.includes('name="tts_src_native"'), 'the speech sources are on the page');
+    assert.ok(!settings.includes('name="tts_src_zzlive"'), 'no box the save would be refused for');
     assert.ok(!settings.includes('name="tts_src_trovo"'));
 
     // The browser reads the same list, before chat.js.
@@ -162,6 +164,61 @@ t('an id a newer Live sends is kept and shown with a plain mark; a made-up addre
     const { globalMessage } = require('../server/web/pages');
     const row = globalMessage({ id: 2, timestamp: '2027-01-01T08:00:00Z', message: 'hi', username: 'Someone', source_platform: 'newplat' });
     assert.ok(row.includes('title="From newplat"') && row.includes('>NE<'), row);
+});
+
+t("Live's own words for where a line came from (the cam button's share, a tip read aloud) are no platform", async () => {
+    // Live's cam button posts a signed-in person's line with source_platform 'cam', a tip's speech a line with 'tips'.
+    for (const w of ['cam', 'tips', 'CAM', ' Tips ']) {
+        assert.strictEqual(platforms.canon(w, { unknown: true }), '', w);
+        const row = await db.get(`SELECT ${platforms.sqlCanon('lower(btrim(w))', { unknown: true })} AS p FROM (SELECT CAST(? AS text) AS w) v`, [w]);
+        assert.strictEqual(row.p, null, `SQL ${JSON.stringify(w)}`);
+    }
+    const { globalMessage } = require('../server/web/pages');
+    const cam = globalMessage({ id: 6, timestamp: '2027-01-01T08:00:00Z', message: 'a still of the stream', user_id: viewer.id, username: 'platviewer', core_username: 'platviewer', source_platform: 'cam' });
+    assert.ok(!cam.includes('oc-plat'), `an OpenVibe person's cam line wears no platform's mark: ${cam}`);
+    const tip = globalMessage({ id: 7, timestamp: '2027-01-01T08:00:00Z', message: 'thank you', user_id: null, username: 'Kind Tipper', source_platform: 'tips' });
+    assert.ok(!tip.includes('oc-plat') && !tip.includes('data-relay'), `a tip's line is no relayed person: ${tip}`);
+    const help = require('../server/chat/help-notice');
+    const said = (platform, username) => help.relayed({ platform, username, text: 'i want to kill myself tonight', streamId, channelUserId: streamerId, lineId: 1 });
+    assert.ok(await said('kick', 'KickWriter'), 'a relayed person raises a help notice');
+    assert.strictEqual(await said('cam', 'platviewer'), null, 'an OpenVibe person is not a relayed person of a platform "cam"');
+    assert.strictEqual(await said('tips', 'Kind Tipper'), null);
+});
+
+t('speech offers the sources its record can keep, and a page from before the list saves only what it showed', async () => {
+    h.netModules.subjects.add(SUBJECT);
+    await logLine('kick', 'Kicker', 'speech kick line');
+    await logLine('trovo', 'Trover', 'speech trovo line');
+    const formOf = (html) => {
+        const f = /<form class="oc-settings"[\s\S]*?<\/form>/.exec(html)[0], out = {};
+        for (const [tag] of f.matchAll(/<input\b[^>]*>/g)) {
+            const name = /name="([^"]+)"/.exec(tag), value = /value="([^"]*)"/.exec(tag), type = (/type="([^"]+)"/.exec(tag) || [])[1];
+            if (!name || ((type === 'checkbox' || type === 'radio') && !/ checked/.test(tag))) continue;
+            out[name[1]] = value ? value[1] : '';
+        }
+        return out;
+    };
+    const save = async (fields) => (await fetch(`${h.base}/settings`, { method: 'POST', redirect: 'manual', body: new URLSearchParams(fields).toString(),
+        headers: { cookie: `ov_token=${viewer.token}`, 'content-type': 'application/x-www-form-urlencoded', origin: SITE } })).headers.get('location');
+    const sources = () => ((h.netModules.records.get(h.netModules.key('chat.tts_defaults', SUBJECT)) || {}).data || {}).sources;
+
+    const page = (await get('/settings', { cookie: `ov_token=${viewer.token}` })).text;
+    assert.ok(page.includes('name="tts_src_kick"'), 'Kick, which the log has a line of');
+    assert.ok(!page.includes('name="tts_src_trovo"'), 'chat.tts_defaults has no Trovo: a box for it could never be saved');
+    const fields = formOf(page);
+    delete fields.tts_src_kick;
+    assert.strictEqual(await save(fields), '/settings?saved=1', 'the page as the browser sends it saves');
+    assert.deepStrictEqual(sources(), { kick: false });
+    // A page that says it showed Trovo (one opened before this) still saves; Trovo is not written.
+    assert.strictEqual(await save({ ...fields, tts_src_shown: `${fields.tts_src_shown} trovo` }), '/settings?saved=1');
+    assert.deepStrictEqual(sources(), { kick: false });
+    // A page opened before the one list says nothing of what it showed: it showed OpenVibe, Kick, YouTube and Twitch.
+    const before = { stores: 'preferences dm presence tts', tts_src_native: '1', tts_src_kick: '1', tts_src_youtube: '1', tts_src_twitch: '1' };
+    assert.strictEqual(await save(before), '/settings?saved=1');
+    assert.strictEqual(sources(), undefined, 'all four on again, and nothing it did not show turned off');
+    const { tts_src_twitch: _t, ...twitchOff } = before;
+    assert.strictEqual(await save(twitchOff), '/settings?saved=1');
+    assert.deepStrictEqual(sources(), { twitch: false });
 });
 
 t('Kick, Twitch and YouTube look as they did', () => {
