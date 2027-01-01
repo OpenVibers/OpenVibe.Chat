@@ -20,6 +20,9 @@
  *   network.block.changed   someone blocked or unblocked someone on the network (platform blocks, Contracts
  *                           0.49.0). ../chat/network-blocks.js keeps the newest revision per (blocker, blocked);
  *                           DMs refuse a conversation, invite or message between them while it is active.
+ *   openre.session.*, openre.chat.*  the lines of Twitch, Kick and YouTube from OpenRestream, with CHAT_OPENRE_LINES on
+ *                           (../chat/openre-lines.js; boot subscribes to them only then). Their once is the ingress's
+ *                           own keys for each platform line, not the inbox. Off: acknowledged as ignored:off.
  *   network.ai_training.changed  someone turned "Use my public posts for AI training" off or on (Contracts 0.494.0):
  *                           ../archive/ai-training.js keeps the newest revision per person, so the chat log's pages
  *                           with their lines say noai at once instead of within the reader's 5-minute recheck.
@@ -48,6 +51,7 @@ const revocations = require('../auth/revocations');
 const networkBlocks = require('../chat/network-blocks');
 const aiTraining = require('../archive/ai-training');
 const ctx = require('../live-context');
+const config = require('../config');
 
 const CONSUMER = 'chat';
 const INBOX_TABLE = 'chat_event_inbox';
@@ -65,6 +69,8 @@ function createEventsConsumer({ chatServer, secrets = [], now = () => Date.now()
     const keys = (secrets || []).filter((s) => typeof s === 'string' && s.length >= 32);
     const inbox = createPgInbox(db.getDb(), { table: INBOX_TABLE, now });   // the table is in migrations/0001_initial.sql
     const stats = { received: 0, applied: 0, duplicates: 0, ignored: 0, refused: 0, failed: 0, last_at: null, last_type: null, last_outcome: null, last_error: null };
+    // Each outside chat OpenRestream reads, as it last said (connected or reconnecting, with why), for /ready.
+    if (config.events.openreLines) Object.defineProperty(stats, 'openre_chats', { enumerable: true, get: () => require('../chat/openre-lines').status() });
 
     /**
      * What an envelope needs, decided before the inbox: an 'ignored:*' outcome (acknowledged, not
@@ -170,20 +176,25 @@ function createEventsConsumer({ chatServer, secrets = [], now = () => Date.now()
         stats.received++;
         stats.last_at = new Date(now()).toISOString();
         stats.last_type = event.event_type;
+        // An event that keeps its own once (no inbox): answered with its outcome, or 500 so Events delivers it again.
+        const direct = (work) => Promise.resolve().then(work).then((outcome) => {
+            if (String(outcome).startsWith('ignored:')) stats.ignored++; else stats.applied++;
+            stats.last_outcome = outcome;
+            res.status(200).json({ event_id: event.event_id, duplicate: outcome === 'unchanged', outcome });
+        }, (err) => {
+            stats.failed++;
+            stats.last_error = String(err.message || err).slice(0, 200);
+            log.error(`[Events consumer] ${event.event_id} (${event.event_type}) failed:`, err.message);
+            problem(500, 'chat.event_failed', 'processing failed; it will be retried');
+        });
         if (event.event_type === 'network.account.export_requested' || event.event_type === 'network.account.deleted') {
             // Account export and deletion (ADR-033, ../chat/account-data.js): once per export or deletion by its own record,
             // answered after Network took the part or confirmation, so a failure is redelivered without erasing twice.
             const onErased = (subjects, ids) => { for (const id of ids) ctx.invalidateUser(id); };
-            return require('../chat/account-data').apply(event, { log, onErased }).then((outcome) => {
-                if (String(outcome).startsWith('ignored:')) stats.ignored++; else stats.applied++;
-                stats.last_outcome = outcome;
-                res.status(200).json({ event_id: event.event_id, duplicate: outcome === 'unchanged', outcome });
-            }, (err) => {
-                stats.failed++;
-                stats.last_error = String(err.message || err).slice(0, 200);
-                log.error(`[Events consumer] ${event.event_id} (${event.event_type}) failed:`, err.message);
-                problem(500, 'chat.event_failed', 'processing failed; it will be retried');
-            });
+            return direct(() => require('../chat/account-data').apply(event, { log, onErased }));
+        }
+        if (event.event_type.startsWith('openre.')) {
+            return direct(() => (config.events.openreLines ? require('../chat/openre-lines').handle(chatServer, event, now()) : 'ignored:off'));
         }
         let out;
         try {

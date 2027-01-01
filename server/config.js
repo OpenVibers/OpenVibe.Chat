@@ -201,6 +201,16 @@ module.exports = {
         subscribe: bool(process.env.CHAT_EVENTS_SUBSCRIBE, true),
         // Where Events delivers. Default http://127.0.0.1:<PORT>/internal/events.
         endpoint: strip(process.env.CHAT_EVENTS_ENDPOINT || ''),
+        // The lines of Twitch, Kick and YouTube from OpenRestream (server/chat/openre-lines.js): off by default. On, boot
+        // also subscribes to openre.session.* and openre.chat.*, and each line goes the way a line from Live's relay goes.
+        openreLines: bool(process.env.CHAT_OPENRE_LINES, false),
+    },
+
+    // OpenRestream (openre.stream): One chat everywhere (server/chat/one-chat-out.js). Off by default; it works only with
+    // CHAT_OPENRE_LINES on too (the session events name each stream's slot), and only for a streamer who switched it on.
+    openre: {
+        url: strip(process.env.OV_OPENRE_INTERNAL_URL || 'http://127.0.0.1:4500'),
+        chatOut: bool(process.env.CHAT_OPENRE_OUT, false),
     },
 
     // Voice/video calls (server/calls/): Live's call server, moved. Off until the calls cutover

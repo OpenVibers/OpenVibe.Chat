@@ -125,6 +125,9 @@ async function start() {
     require('./rooms/party-pool').start({ intervalMs: 60_000 });
     // The files of deleted messages that Media did not confirm gone, asked again each minute (server/media/attachment-deletes.js).
     require('./media/attachment-deletes').start({ intervalMs: 60_000 });
+    // One chat everywhere: a line deleted here is taken back on the other platforms every few seconds (it does nothing
+    // while CHAT_OPENRE_OUT is off; server/chat/one-chat-out.js).
+    require('./chat/one-chat-out').start();
 
     // Zero-downtime restarts (as OpenVibe.Live): when systemd owns the listener (deploy/systemd/openvibe-chat.socket) it
     // hands it over as file descriptor 3, and connections that arrive during a restart wait in the kernel's accept queue
@@ -173,6 +176,7 @@ async function start() {
             () => require('./rooms/audience').stop(),
             () => require('./web/server-views').stopOwnershipOutbox(),
             () => require('./media/attachment-deletes').stop(),
+            () => require('./chat/one-chat-out').stop(),
             () => require('./chat/help-notice').stop(),
             () => subs.stop(),
             () => { if (valkey) return valkey.close(); },
