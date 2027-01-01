@@ -22,9 +22,23 @@ const crypto = require('crypto');
 const db = require('../db/database');
 const ctx = require('../live-context');
 
+const platforms = require('./platforms');
+
 const PRINCIPAL = 'openre';
-// As Live's relay shows them (chat-relay-service.js PLATFORM_LABELS, PLATFORM_COLORS): the names in the room stay the same.
-const PLATFORMS = { twitch: { label: 'Twitch', color: '#9146ff' }, kick: { label: 'Kick', color: '#53fc18' }, youtube: { label: 'YT', color: '#ff0000' } };
+/**
+ * A line of every platform OpenRestream reads (the catalogue, openvibe-sdk/platforms, by way of ./platforms.js): the id
+ * Chat stores, its name and colour, and the label in front of a name. A listed platform's name is "[Label] name" as Live's
+ * relay writes it (chat-relay-service.js PLATFORM_LABELS: YouTube's is "YT"), which the room, the log and the claims read
+ * back as that platform. One not listed yet has no label they read back: its name stands alone, and source_platform
+ * carries the platform, shown with the general mark and the platform's name. null only for a word that is no platform.
+ */
+function placeOf(raw) {
+    const id = platforms.fromCatalogue(raw);
+    const e = id ? platforms.get(id) : null;
+    if (!e) return null;
+    const label = e.unlisted ? '' : id === 'youtube' ? 'YT' : /^[A-Za-z]+$/.test(e.name) && platforms.canon(e.name) === id ? e.name : id;
+    return { id, name: e.name, label, color: /^#[0-9a-f]{6}$/i.test(e.colour) ? e.colour : null };
+}
 const STREAM_RE = /^std_[0-9A-HJKMNP-TV-Z]{26}$/;
 const RETRY_MS = 2 * 60_000;       // a line whose room is not known yet is asked again (Events retries) this long
 const KEEP_MS = 24 * 3600_000;     // openre_lines: a platform deletes a line within a day or never
@@ -32,7 +46,7 @@ const status = new Map();          // destination id -> { platform, room, state,
 let prunedAt = 0;
 
 const str = (v, max) => typeof v === 'string' && v.length > 0 && v.length <= max;
-const keyOf = (p, part) => `openre:${p.platform}:${crypto.createHash('sha256').update(String(p.id)).digest('hex').slice(0, 40)}:${part}`;
+const keyOf = (p, part) => `openre:${p.place}:${crypto.createHash('sha256').update(String(p.id)).digest('hex').slice(0, 40)}:${part}`;
 // A refusal (a shape the ingress does not take, a stream Live no longer has, a key already used for other words) ends
 // that step: Events would only deliver it again and again. Anything else throws, and Events delivers it again.
 const apply = (chatServer, family, body) => require('./internal-ingress').applyAs(chatServer, PRINCIPAL, family, body)
@@ -62,7 +76,7 @@ async function streamOf(p) {
 
 async function message(chatServer, p, now) {
     const w = p.writer && typeof p.writer === 'object' ? p.writer : {};
-    const place = PLATFORMS[p.platform];
+    const place = placeOf(p.platform);
     if (!place || !str(p.id, 100) || !str(p.text, 500) || !p.text.trim() || !str(w.name, 100) || !str(p.room, 64) || !str(p.born_at, 40)) return 'ignored:payload';
     if (p.echo === true) return 'ignored:echo';
     const stream = await streamOf(p);
@@ -71,21 +85,23 @@ async function message(chatServer, p, now) {
         if (now - Date.parse(p.born_at) < RETRY_MS) { const e = new Error('The room of this line is not known yet'); e.retry = true; throw e; }
         return 'ignored:no_stream';
     }
+    p = { ...p, place: place.id };
     const name = w.name;
-    const prefixed = `[${place.label}] ${name}`;
+    const prefixed = place.label ? `[${place.label}] ${name}` : name;
+    const color = place.color ? { profile_color: place.color } : {};
     const picture = str(w.picture, 500) && /^https:\/\//.test(w.picture) ? w.picture : null;
     // The platform says whether the writer owns the room (OpenRestream's writer.owner): a known false is passed on too, so
     // a viewer's line is never taken for our own copy (one-chat-out.js isOwnCopy: only "not false" may be ours).
     const owns = typeof w.owner === 'boolean' ? { owns_channel: w.owner } : {};
     const channel = stream.channel_id ? await ctx.getChannelById(stream.channel_id) : await ctx.getChannelByUserId(stream.user_id);
-    const hidden = !!(channel && await db.isRelayUserHidden(channel.id, p.platform, name));
-    const log = await apply(chatServer, 'moderation', { key: keyOf(p, 'log'), action: 'relay-log', platform: p.platform, channel: p.room, channel_name: p.room,
+    const hidden = !!(channel && await db.isRelayUserHidden(channel.id, place.id, name));
+    const log = await apply(chatServer, 'moderation', { key: keyOf(p, 'log'), action: 'relay-log', platform: place.id, channel: p.room, channel_name: p.room,
         username: name, message: p.text, avatar_url: picture, sent_at: p.born_at, stream_id: stream.id, hidden, ...owns });
     // The log row that stands (ours, or Live's copy that came first), so the platform's deletion takes it out of the log.
     if (log.id) await db.run(`INSERT INTO openre_log_lines (line_id, stream_id, openre_stream, platform, writer_id, writer_login, log_id, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-        ON CONFLICT (line_id) DO NOTHING`, [`${p.platform}:${p.id}`.slice(0, 120), stream.id, p.stream_id, p.platform, w.id || null, w.login ? String(w.login).toLowerCase() : null, log.id, now]);
+        ON CONFLICT (line_id) DO NOTHING`, [`${place.id}:${p.id}`.slice(0, 120), stream.id, p.stream_id, place.id, w.id || null, w.login ? String(w.login).toLowerCase() : null, log.id, now]);
     if (hidden) return 'hidden';
-    const relay = { username: prefixed, role: 'external', profile_color: place.color, avatar_url: picture, sourcePlatform: p.platform };
+    const relay = { username: prefixed, role: 'external', ...color, avatar_url: picture, sourcePlatform: place.id };
     const parts = p.text.trim().split(/\s+/);
     const command = parts[0].startsWith('!') ? parts[0].slice(1).toLowerCase() : '';
     if (command && await db.getChannelSoundByCommand(stream.user_id, command)) {
@@ -94,23 +110,23 @@ async function message(chatServer, p, now) {
         return 'sound';
     }
     const saved = await apply(chatServer, 'messages', { key: keyOf(p, 'line'), stream_id: stream.id, username: prefixed, message: p.text,
-        message_type: 'chat', is_global: false, source_platform: p.platform, mirror: true, ...owns,
-        frame: { role: 'external', profile_color: place.color, ...(picture ? { avatar_url: picture } : {}) },
-        tts: { identity_key: `${p.platform}:${prefixed}` } });
+        message_type: 'chat', is_global: false, source_platform: place.id, mirror: true, ...owns,
+        frame: { role: 'external', ...color, ...(picture ? { avatar_url: picture } : {}) },
+        tts: { identity_key: `${place.id}:${prefixed}` } });
     // Live's copy came first: this one is left out, and the platform's id is kept for the line that stands, so a deletion finds it.
     const message = saved.id || saved.twin_of;
     if (message) await db.run(`INSERT INTO openre_lines (line_id, stream_id, openre_stream, platform, writer_id, writer_login, message_id, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-        ON CONFLICT (line_id) DO NOTHING`, [`${p.platform}:${p.id}`.slice(0, 120), stream.id, p.stream_id, p.platform, w.id || null, w.login ? String(w.login).toLowerCase() : null, message, now]);
+        ON CONFLICT (line_id) DO NOTHING`, [`${place.id}:${p.id}`.slice(0, 120), stream.id, p.stream_id, place.id, w.id || null, w.login ? String(w.login).toLowerCase() : null, message, now]);
     if (saved.suppressed || saved.refused || !saved.id) return 'left_out';
     if (now - prunedAt > 3600_000) {
         prunedAt = now;
         await db.run('DELETE FROM openre_lines WHERE at < ?', [now - KEEP_MS]);
         await db.run('DELETE FROM openre_log_lines WHERE at < ?', [now - KEEP_MS]);
     }
-    await apply(chatServer, 'moderation', { key: keyOf(p, 'record'), action: 'relay-record', platform: p.platform, username: name });
+    await apply(chatServer, 'moderation', { key: keyOf(p, 'record'), action: 'relay-record', platform: place.id, username: name });
     if (saved.first_chat) {
         await apply(chatServer, 'events', { key: keyOf(p, 'welcome'), target: { kind: 'stream', id: stream.id },
-            frame: { type: 'system', message: `Welcome ${name} from ${place.label}! 👋`, timestamp: p.born_at } });
+            frame: { type: 'system', message: `Welcome ${name} from ${place.label || place.name}! 👋`, timestamp: p.born_at } });
     }
     return 'shown';
 }
@@ -120,13 +136,14 @@ async function message(chatServer, p, now) {
  * ended or left the slot, when a moderator still clears a name's lines (the mapping is kept a day either way).
  */
 async function deleted(chatServer, event, p) {
-    if (!PLATFORMS[p.platform] || !STREAM_RE.test(String(p.stream_id || ''))) return 'ignored:payload';
-    const ids = (Array.isArray(p.ids) ? p.ids : []).filter((x) => str(x, 100)).slice(0, 100).map((x) => `${p.platform}:${x}`);
+    const place = placeOf(p.platform);
+    if (!place || !STREAM_RE.test(String(p.stream_id || ''))) return 'ignored:payload';
+    const ids = (Array.isArray(p.ids) ? p.ids : []).filter((x) => str(x, 100)).slice(0, 100).map((x) => `${place.id}:${x}`);
     const w = p.writer && typeof p.writer === 'object' ? p.writer : null;
     // Some lines, one writer's or all: the same choice over the room's lines and over the log's rows.
-    const which = (base) => (p.all === true ? db.all(base, [p.stream_id, p.platform])
-        : ids.length ? db.all(`${base} AND l.line_id = ANY(?)`, [p.stream_id, p.platform, ids])
-            : w && (w.id || w.login) ? db.all(`${base} AND (l.writer_id = ? OR l.writer_login = ?)`, [p.stream_id, p.platform, w.id || '', String(w.login || '').toLowerCase()])
+    const which = (base) => (p.all === true ? db.all(base, [p.stream_id, place.id])
+        : ids.length ? db.all(`${base} AND l.line_id = ANY(?)`, [p.stream_id, place.id, ids])
+            : w && (w.id || w.login) ? db.all(`${base} AND (l.writer_id = ? OR l.writer_login = ?)`, [p.stream_id, place.id, w.id || '', String(w.login || '').toLowerCase()])
                 : []);
     const rows = await which('SELECT l.message_id FROM openre_lines l JOIN chat_messages m ON m.id = l.message_id WHERE m.is_deleted = 0 AND l.openre_stream = ? AND l.platform = ?');
     for (const r of rows) {

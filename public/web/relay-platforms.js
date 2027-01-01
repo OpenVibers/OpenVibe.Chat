@@ -43,6 +43,8 @@
     p('chzzk', 'CHZZK', 'CZ', '#00c88c'),
     p('picarto', 'Picarto', 'PI', '#1da456'),
     p('twitcasting', 'TwitCasting', 'TC', '#3c99dc', { aliases: ['twitcas'] }),
+    // OpenRestream reads its chat (openvibe-sdk/platforms has no colour for it: a blue, as goodgame.ru wears).
+    p('goodgame', 'GoodGame', 'GG', '#3b7fd9', { aliases: ['goodgame.ru'] }),
     p('vk', 'VK', 'VK', '#0077ff', { aliases: ['vkvideo', 'vklive'] }),
     p('bilibili', 'Bilibili', 'BI', '#00a1d6', { aliases: ['bili'] }),
     p('nimo', 'Nimo TV', 'NI', '#f5a623', { aliases: ['nimotv', 'nimo tv'] }),

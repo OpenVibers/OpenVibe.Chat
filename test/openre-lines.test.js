@@ -281,6 +281,42 @@ t('the platform\'s deletion after the stream ended still takes the lines away, f
     } finally { await h.db.run('UPDATE ctx_streams SET is_live = 1 WHERE id = ?', [streamId]); }
 });
 
+t('a line of every platform OpenRestream reads is shown, logged and hidden as a Twitch line is, a chat place\'s too', async () => {
+    // OpenRestream's catalogue ids (openvibe-sdk/platforms); a chat place (chp_) is a Discord channel or a Telegram group.
+    const CHP = `chp_${ids.ulid()}`;
+    const each = [['telegram', 'Telegram', CHP], ['rumble', 'Rumble'], ['goodgame', 'GoodGame'], ['owncast', 'Owncast'], ['peertube', 'PeerTube'],
+        ['zap-stream', 'Nostr', null, 'nostr'], ['twitcasting', 'TwitCasting'], ['discord', 'Discord', CHP],
+        // Not on Chat's list: the catalogue's name, no label in front of the person's name. Nor in the catalogue: its own id.
+        ['vaughn-live', '', null, 'vaughnlive'], ['newplace', '', null, 'newplace']];
+    for (const [platform, label, dest, stored = platform] of each) {
+        const text = `hello from ${platform}`;
+        const ev = line(text, { name: `Pat${stored}`, login: `pat${stored}`, id: `${platform}-1` }, { platform, destination_id: dest || DST });
+        const r = await deliver(ev);
+        assert.strictEqual(r.body.outcome, 'shown', `${platform}: ${r.text}`);
+        const frame = await room.next((m) => m.type === 'chat' && m.message === text);
+        assert.strictEqual(frame.username, label ? `[${label}] Pat${stored}` : `Pat${stored}`, platform);
+        assert.strictEqual(frame.source_platform, stored, platform);
+        assert.strictEqual(frame.role, 'external');
+        await globalRoom.next((m) => m.type === 'chat' && m.message === text);
+        const log = await logged(text);
+        assert.deepStrictEqual(log.map((x) => [x.platform, x.username]), [[stored, `Pat${stored}`]], `${platform} is in the public log`);
+        // The platform's deletion finds it by the same id.
+        const del = await deliver(envelope('openre.chat.deleted', { ...where, platform, ids: [ev.payload.id], writer: null, all: false }, { type: 'destination', id: DST }));
+        assert.strictEqual(del.body.outcome, 'deleted', `${platform}: ${del.text}`);
+        assert.strictEqual((await rows(text)).length, 0);
+    }
+    const platforms = require('../server/chat/platforms');
+    assert.deepStrictEqual(['goodgame', 'vaughnlive', 'newplace'].map((x) => [platforms.get(x).name, platforms.get(x).mark]), [['GoodGame', 'GG'], ['Vaughn Live', 'VA'], ['newplace', 'NE']],
+        'the mark and the name it is shown with: its own, else the general one');
+    // A streamer's hidden name of such a platform stays out of the room and is still logged.
+    await h.db.hideRelayUser({ channelId, platform: 'goodgame', externalUsername: 'Rude', action: 'hide', reason: 'test', createdBy: streamer.id });
+    assert.strictEqual((await deliver(line('rude on goodgame', { name: 'Rude', login: 'rude', id: 'gg-9' }, { platform: 'goodgame' }))).body.outcome, 'hidden');
+    assert.strictEqual((await rows('rude on goodgame')).length, 0);
+    assert.strictEqual((await logged('rude on goodgame'))[0].hidden_on_openvibe, true);
+    // A word that is never a platform is not taken for one.
+    assert.strictEqual((await deliver(line('from nowhere', {}, { platform: 'openvibe' }))).body.outcome, 'ignored:payload');
+});
+
 t('each chat\'s state is kept for /ready, and a stopped chat leaves it', async () => {
     const st = (state, error = null) => deliver(envelope('openre.chat.status', { ...where, state, error }, { type: 'destination', id: DST }));
     assert.strictEqual((await st('reconnecting', 'Twitch closed the connection.')).body.outcome, 'noted');
