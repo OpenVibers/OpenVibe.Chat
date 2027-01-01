@@ -30,6 +30,7 @@ const permissions = require('../auth/permissions');
 const wordFilter = require('./word-filter');
 const globalStandard = require('./global-standard');
 const heldLines = require('./held-lines');
+const roomTextRules = require('./room-text-rules');
 const helpNotice = require('./help-notice');
 const ttsEngine = require('./tts-engine');
 const soundboard = require('./soundboard-service');
@@ -1765,10 +1766,10 @@ class ChatServer {
         const isStaff = permissions.can(client.user, 'staff.moderation.bypass');
         const canModerateThisStream = await permissions.canModerateStream(client.user, modStreamId);
 
-        // Max message length
-        const maxLen = Math.max(50, Number(chatSettings.max_message_length || 500));
-        if (text.length > maxLen) {
-            privateReply({ type: 'system', message: `Message too long. Max ${maxLen} characters.` });
+        // Length, links and GIF hosts: the same decision an edit of a line here meets (room-text-rules.js).
+        const textRefused = roomTextRules.refusal(chatSettings, text, { staff: isStaff });
+        if (textRefused) {
+            privateReply({ type: 'system', message: textRefused });
             return true;
         }
 
@@ -1786,31 +1787,6 @@ class ChatServer {
             const allowed = !!(client.user && ownerId && (Number(ownerId) === Number(client.user.id) || ctx.isSubscriber(client.user.id, ownerId)));
             if (!allowed) {
                 privateReply({ type: 'system', message: client.user ? SUB_ONLY_REFUSED : SUB_ONLY_ANON });
-                return true;
-            }
-        }
-
-        // Links disabled — exempt [gif:url] tags (validated separately)
-        if (chatSettings.links_allowed === 0 && !isStaff) {
-            const textWithoutGifs = text.replace(/\[gif:https?:\/\/[^\]]+\]/gi, '');
-            if (/(https?:\/\/|www\.)/i.test(textWithoutGifs)) {
-                privateReply({ type: 'system', message: 'Links are disabled in this channel chat.' });
-                return true;
-            }
-        }
-
-        // Validate [gif:url] — only allow trusted domains
-        const gifTagMatch = text.match(/\[gif:(https?:\/\/[^\]]+)\]/i);
-        if (gifTagMatch) {
-            const ALLOWED_GIF_DOMAINS = ['tenor.com', 'giphy.com', ...require('./gif-links').GIF_HOSTS];
-            try {
-                const gifUrl = new URL(gifTagMatch[1]);
-                if (!ALLOWED_GIF_DOMAINS.includes(gifUrl.hostname)) {
-                    privateReply({ type: 'system', message: 'Only GIFs from Tenor, Giphy and KLIPY are allowed.' });
-                    return true;
-                }
-            } catch {
-                privateReply({ type: 'system', message: 'Invalid GIF URL.' });
                 return true;
             }
         }
@@ -4554,11 +4530,9 @@ class ChatServer {
         });
         if (!streamId) return finalize(defaults);
         try {
-            const stream = await ctx.getStreamById(streamId);
-            if (!stream) return finalize(defaults);
-            const channel = stream.channel_id ? await ctx.getChannelById(stream.channel_id) : await ctx.getChannelByUserId(stream.user_id);
-            if (!channel) return finalize(defaults);
-            return finalize({ ...defaults, ...await ctx.getChannelModerationSettings(channel.id) });
+            const channelId = await roomTextRules.channelIdOf(streamId);
+            if (!channelId) return finalize(defaults);
+            return finalize({ ...defaults, ...await ctx.getChannelModerationSettings(channelId) });
         } catch {
             return finalize(defaults);
         }
