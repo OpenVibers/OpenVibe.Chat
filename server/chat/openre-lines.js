@@ -40,6 +40,8 @@ function placeOf(raw) {
     return { id, name: e.name, label, color: /^#[0-9a-f]{6}$/i.test(e.colour) ? e.colour : null };
 }
 const STREAM_RE = /^std_[0-9A-HJKMNP-TV-Z]{26}$/;
+// A chat's room as OpenRestream names it (store/outputs.js: 200 at most, a Nostr stream's naddr is ~140), kept whole in the log.
+const ROOM_MAX = 200;
 const RETRY_MS = 2 * 60_000;       // a line whose room is not known yet is asked again (Events retries) this long
 const KEEP_MS = 24 * 3600_000;     // openre_lines: a platform deletes a line within a day or never
 const status = new Map();          // destination id -> { platform, room, state, error, at }
@@ -77,7 +79,7 @@ async function streamOf(p) {
 async function message(chatServer, p, now) {
     const w = p.writer && typeof p.writer === 'object' ? p.writer : {};
     const place = placeOf(p.platform);
-    if (!place || !str(p.id, 100) || !str(p.text, 500) || !p.text.trim() || !str(w.name, 100) || !str(p.room, 64) || !str(p.born_at, 40)) return 'ignored:payload';
+    if (!place || !str(p.id, 100) || !str(p.text, 500) || !p.text.trim() || !str(w.name, 100) || !str(p.room, ROOM_MAX) || !str(p.born_at, 40)) return 'ignored:payload';
     if (p.echo === true) return 'ignored:echo';
     const stream = await streamOf(p);
     if (!stream) {
@@ -95,8 +97,10 @@ async function message(chatServer, p, now) {
     const owns = typeof w.owner === 'boolean' ? { owns_channel: w.owner } : {};
     const channel = stream.channel_id ? await ctx.getChannelById(stream.channel_id) : await ctx.getChannelByUserId(stream.user_id);
     const hidden = !!(channel && await db.isRelayUserHidden(channel.id, place.id, name));
+    // The log is given the name as the room shows it: it takes off only the platform's own label, the one added here, so a
+    // writer's own "[Twitch] Sam" (Vaughn Live) or "[GoodGame] Pat" (GoodGame) stays whole (database.js logRelayMessage).
     const log = await apply(chatServer, 'moderation', { key: keyOf(p, 'log'), action: 'relay-log', platform: place.id, channel: p.room, channel_name: p.room,
-        username: name, message: p.text, avatar_url: picture, sent_at: p.born_at, stream_id: stream.id, hidden, ...owns });
+        username: prefixed, message: p.text, avatar_url: picture, sent_at: p.born_at, stream_id: stream.id, hidden, ...owns });
     // The log row that stands (ours, or Live's copy that came first), so the platform's deletion takes it out of the log.
     if (log.id) await db.run(`INSERT INTO openre_log_lines (line_id, stream_id, openre_stream, platform, writer_id, writer_login, log_id, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT (line_id) DO NOTHING`, [`${place.id}:${p.id}`.slice(0, 120), stream.id, p.stream_id, place.id, w.id || null, w.login ? String(w.login).toLowerCase() : null, log.id, now]);

@@ -251,7 +251,9 @@ function globalMessage(m, { room = false, tag = '', typed = false } = {}) {
     const shownName = m.display_name || m.username || m.anon_id || 'someone';
     const sp = platformSlug(m.source_platform);
     const plat = (sp ? { slug: sp, rest: shownName } : null) || platformOf(shownName) || platformOf(m.username);
-    const bare = plat ? (platformOf(shownName) ? platformOf(shownName).rest : shownName) || 'someone' : shownName;
+    // Only the line's own platform's label comes off: a Vaughn Live writer's own "[Twitch] Sam" is their name, whole.
+    const ownTag = platformOf(shownName);
+    const bare = plat ? (ownTag && ownTag.slug === plat.slug ? ownTag.rest : shownName) || 'someone' : shownName;
     // A marked name wears its items through shared 4.457.0's navbar: the old per-message hat/effect is not drawn beside
     // it (12-16, the owner: "users are still missing their hats/equips/name effects … on user's names everywhere").
     // The old drawing stays only for a sender that cannot be marked: anonymous, or a relayed platform name.

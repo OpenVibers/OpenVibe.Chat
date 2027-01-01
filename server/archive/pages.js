@@ -433,7 +433,7 @@ function createLogRoutes({ config, terms = null }) {
         ['/global', () => ({ base: '/logs/global', heading: 'Global chat', scopeOpts: { scope: 'global' } })],
         // 12-19 (the owner): public chat from outside platforms, logged where it was sent, banned or hidden senders included
         ['/relay/:platform', async (req) => { const plat = await relayOf(req); return plat && { base: `/logs/relay/${plat}`, heading: `${platformName(plat)} chat`, scopeOpts: { scope: 'relay', platform: plat } }; }],
-        ['/relay/:platform/:channel', async (req) => { const plat = await relayOf(req), ch = String(req.params.channel || '').slice(0, 120); return plat && {
+        ['/relay/:platform/:channel', async (req) => { const plat = await relayOf(req), ch = String(req.params.channel || '').slice(0, 200); return plat && {
             base: `/logs/relay/${plat}/${encodeURIComponent(ch)}`, heading: `${platformName(plat)} channel ${ch}`, eyebrow: `${platformMark(plat)} ${esc(platformName(plat))}`,
             named: (m) => m.relayChannel && m.relayChannel.name, scopeOpts: { scope: 'relay', platform: plat, relayChannel: ch } }; }],
         ['/rooms/:room', (req) => ({ base: `/logs/rooms/${encodeURIComponent(lower(req, 'room'))}`, heading: `Room ${lower(req, 'room')}`, scopeOpts: { scope: 'room', roomSlug: lower(req, 'room'), standalone: true } })],

@@ -364,6 +364,62 @@ t('a chat page hands the browser the catalogue\'s names of the platforms not lis
     assert.strictEqual(list.get('vaughnlive').name, require('../server/chat/platforms').get('vaughnlive').name, 'the browser and the server say the same');
 });
 
+t('actual-room: a Nostr stream\'s room is its naddr (OpenRestream allows 200): shown, logged whole, found by the log\'s room', async () => {
+    // OpenRestream names a zap.stream chat by its naddr (store/outputs.js: a room of up to 200; one relay's is ~142).
+    const bech = (n, seed) => Array.from({ length: n }, (_, i) => 'qpzry9x8gf2tvdw0s3jn54khce6mua7l'[(i * 7 + seed) % 32]).join('');
+    const ROOM = `naddr1${bech(136, 3)}`;
+    assert.strictEqual(ROOM.length, 142);
+    const r = await deliver(line('on nostr in its naddr room', { name: 'Nia', login: 'nia', id: 'ns-1' }, { platform: 'zap-stream', room: ROOM }));
+    assert.strictEqual(r.status, 200, r.text);
+    assert.strictEqual(r.body.outcome, 'shown', r.text);
+    await room.next((m) => m.type === 'chat' && m.message === 'on nostr in its naddr room');
+    assert.strictEqual((await rows('on nostr in its naddr room')).length, 1, 'one chat row');
+    const log = await logged('on nostr in its naddr room');
+    assert.deepStrictEqual(log.map((x) => [x.platform, x.external_channel, x.external_channel_name]), [['nostr', ROOM, ROOM]], 'one log row, its room whole');
+    // The log's room finds it (the API's relayChannel, the room's page), not cut to a shorter room.
+    const api = await h.http('GET', `/api/v1/archive/messages?scope=relay&platform=nostr&relayChannel=${encodeURIComponent(ROOM)}`);
+    assert.strictEqual(api.status, 200, api.text);
+    assert.deepStrictEqual(api.body.messages.map((m) => m.text), ['on nostr in its naddr room']);
+    // The producer's limit: 200 is taken, 201 is no room of OpenRestream's.
+    const at200 = `naddr1${bech(194, 5)}`;
+    assert.strictEqual((await deliver(line('on nostr at 200', { name: 'Nia', login: 'nia', id: 'ns-2' }, { platform: 'zap-stream', room: at200 }))).body.outcome, 'shown');
+    assert.strictEqual((await logged('on nostr at 200'))[0].external_channel, at200);
+    assert.strictEqual((await deliver(line('on nostr at 201', { name: 'Nia', login: 'nia', id: 'ns-3' }, { platform: 'zap-stream', room: `${at200}q` }))).body.outcome, 'ignored:payload');
+});
+
+t('bracket-name: a writer\'s own "[Twitch] Sam" on Vaughn Live is "[Twitch] Sam" in the room, the log and Global; GoodGame\'s Pat is Pat', async () => {
+    const say = (text, name, platform, id) => deliver(line(text, { name, login: name.toLowerCase().replace(/[^a-z]/g, ''), id }, { platform }));
+    assert.strictEqual((await say('sam on vaughn', '[Twitch] Sam', 'vaughn-live', 'va-sam')).body.outcome, 'shown');
+    assert.strictEqual((await say('pat on goodgame', 'Pat', 'goodgame', 'gg-pat')).body.outcome, 'shown');
+    // A GoodGame writer whose own name starts with the label keeps it: only the label added here comes off.
+    assert.strictEqual((await say('own label on goodgame', '[GoodGame] Pax', 'goodgame', 'gg-pax')).body.outcome, 'shown');
+    const stored = async (text) => (await rows(text)).map((x) => [x.source_platform, x.username]);
+    assert.deepStrictEqual(await stored('sam on vaughn'), [['vaughnlive', '[Twitch] Sam']]);
+    assert.deepStrictEqual(await stored('pat on goodgame'), [['goodgame', '[GoodGame] Pat']]);
+    assert.deepStrictEqual(await stored('own label on goodgame'), [['goodgame', '[GoodGame] [GoodGame] Pax']]);
+    const shown = async (text) => (await logged(text)).map((x) => [x.platform, x.username]);
+    assert.deepStrictEqual(await shown('sam on vaughn'), [['vaughnlive', '[Twitch] Sam']], 'the log shows the name whole');
+    assert.deepStrictEqual(await shown('pat on goodgame'), [['goodgame', 'Pat']]);
+    assert.deepStrictEqual(await shown('own label on goodgame'), [['goodgame', '[GoodGame] Pax']]);
+    // Live's relay: its "[Kick] LoudFan" is LoudFan; a raw "[VIP] Fan" on Twitch is the person's own name.
+    await h.db.logRelayMessage({ platform: 'kick', username: '[Kick] LoudFan', message: 'live labelled kick' });
+    await h.db.logRelayMessage({ platform: 'twitch', username: '[VIP] Fan', message: 'live vip twitch' });
+    assert.deepStrictEqual(await shown('live labelled kick'), [['kick', 'LoudFan']]);
+    assert.deepStrictEqual(await shown('live vip twitch'), [['twitch', '[VIP] Fan']]);
+    // Global's first page (server/web/pages.js) names them the same.
+    const page = await h.http('GET', '/');
+    assert.strictEqual(page.status, 200);
+    const named = (text) => {
+        const at = page.text.indexOf(`>${text}<`);
+        assert.ok(at > 0, `${text} is on Global`);
+        const li = page.text.lastIndexOf('<li', at);
+        return (/data-relay-name="([^"]*)"/.exec(page.text.slice(li, at)) || [])[1];
+    };
+    assert.strictEqual(named('sam on vaughn'), '[Twitch] Sam');
+    assert.strictEqual(named('pat on goodgame'), 'Pat');
+    assert.strictEqual(named('own label on goodgame'), '[GoodGame] Pax');
+});
+
 t('each chat\'s state is kept for /ready, and a stopped chat leaves it', async () => {
     const st = (state, error = null) => deliver(envelope('openre.chat.status', { ...where, state, error }, { type: 'destination', id: DST }));
     assert.strictEqual((await st('reconnecting', 'Twitch closed the connection.')).body.outcome, 'noted');
