@@ -9,6 +9,11 @@
  * A line held in its room is held where Global shows the room. No other room holds anything, Global neither: only what nobody
  * may say anywhere (moderation-utils neverAllowed) is held in every one.
  *
+ * What a streamer's room keeps back is the streamer's (the owner, 12-31: "the show button type shit should be per streamer not
+ * admin level shit"): only they and their channel's moderators have such a line in red, in the room and where Global shows it,
+ * and only they may let it through. OpenVibe's admins decide the lines said in Global itself, and keep their bans and deletes
+ * everywhere. What nobody may say anywhere stays out of a room whoever moderates it: nobody there has it in red or may show it.
+ *
  * Such a row is saved with is_deleted = 1 and `held` set, so every reader of chat_messages leaves it out without knowing
  * about it. `release` puts it back (held = 'ok').
  */
@@ -25,11 +30,12 @@ const HELD = db.heldSql('cm.');
 const IN_GLOBAL = 'cm.is_global = 1 AND cm.stream_id IS NULL AND cm.channel_user_id IS NULL';
 const MAX = 200;
 const isAdmin = (user) => permissions.isAdmin(user) || permissions.isOwner(user);
+const saidInGlobal = (m) => !m.stream_id && !m.channel_user_id;
 
-/** Does this person moderate the room of this streamer (by the streamer's user id)? */
+/** Is this person the streamer of this room (by the streamer's user id) or a moderator of their channel? Not by being staff. */
 async function moderates(user, channelUserId) {
     if (!user || !user.id || !channelUserId) return false;
-    if (isAdmin(user) || Number(user.id) === Number(channelUserId) || permissions.can(user, 'staff.moderation.chat')) return true;
+    if (Number(user.id) === Number(channelUserId)) return true;
     const channel = await ctx.getChannelByUserId(channelUserId);
     return !!channel && await permissions.isChannelMod(user, channel.id);
 }
@@ -50,6 +56,8 @@ async function roomWords(channelUserId) {
         return (text) => !!text && ((builtin && words.hatefulExcept(text, off)) || (terms.length > 0 && words.containsConfiguredSlur(text, terms)) || (patterns.length > 0 && words.containsRegexSlur(text, patterns)));
     } catch { return null; }
 }
+/** Words nobody may say anywhere, in this line or the name it was said under: a legal removal, not a room's choice. */
+const never = (m) => !!m && !!standard.heldFor({ message: m.message, username: m.username, display_name: m.display_name });
 /** The same for this person: null for the streamer and whoever moderates there. */
 async function wordsOf(channelUserId, user) {
     const hits = await roomWords(channelUserId);
@@ -113,15 +121,17 @@ async function forReader(out, reader, { before = null, afterId = null, channelUs
     if (!known(reader)) return { messages: shown, marks, own };
     const keep = new Set(shown);
     for (const [row, why] of held) {
-        if (reader.admin) { keep.add(row); marks.set(Number(row.id), why); } else if (wrote(reader, row)) { keep.add(row); own = true; }
+        if (reader.admin && saidInGlobal(row)) { keep.add(row); marks.set(Number(row.id), why); } else if (wrote(reader, row)) { keep.add(row); own = true; }
     }
     let messages = out.messages.filter((r) => keep.has(r));
     if (!channelUsername) {
-        // Global shows every room's lines, so what a room holds is held here as well.
-        const rows = await heldRows(out, reader, reader.admin, { room: `(${IN_GLOBAL} OR cm.channel_user_id IS NOT NULL)`, before, afterId });
-        for (const r of rows) if (reader.admin) marks.set(Number(r.id), r.held);
-        if (rows.length) own = true;
-        messages = merge(messages, rows, afterId != null);
+        // Global shows every room's lines, so what a room holds is held here as well: an admin has Global's own in red, and
+        // of a streamer's room only what they wrote themselves, as anybody has.
+        const rows = reader.admin ? await heldRows(out, reader, true, { room: IN_GLOBAL, before, afterId }) : [];
+        for (const r of rows) marks.set(Number(r.id), r.held);
+        const mine = await heldRows(out, reader, false, { room: reader.admin ? 'cm.channel_user_id IS NOT NULL' : `(${IN_GLOBAL} OR cm.channel_user_id IS NOT NULL)`, before, afterId });
+        if (rows.length || mine.length) own = true;
+        messages = merge(messages, rows.concat(mine), afterId != null);
     }
     return { messages, marks, own };
 }
@@ -131,8 +141,9 @@ async function forRoom(out, reader, channelUserId, { before = null, afterId = nu
     const marks = new Map();
     if (!known(reader) || !channelUserId) return { messages: out.messages, marks, own: false };
     const all = await moderates(reader.user, channelUserId);
-    const rows = await heldRows(out, reader, all, { room: 'cm.channel_user_id = ?', args: [Number(channelUserId)], before, afterId });
-    if (all) for (const r of rows) marks.set(Number(r.id), r.held);
+    const rows = (await heldRows(out, reader, all, { room: 'cm.channel_user_id = ?', args: [Number(channelUserId)], before, afterId }))
+        .filter((r) => !all || !never(r) || wrote(reader, r));
+    if (all) for (const r of rows) if (!never(r)) marks.set(Number(r.id), r.held);
     return { messages: merge(out.messages, rows, up), marks, own: rows.length > 0 };
 }
 
@@ -150,8 +161,11 @@ async function hold(ids, why) {
     require('./history-store').invalidate();
 }
 
-/** May this person let this held line through or take it away? A room's line: who moderates the room. Global's: an admin. */
-const mayDecide = async (user, row) => isAdmin(user) || (!!row.channel_user_id && await moderates(user, row.channel_user_id));
+/**
+ * May this person let this held line through or take it away? A room's line: its streamer and their channel's moderators, not
+ * for what nobody may say. Global's own: an admin.
+ */
+const mayDecide = async (user, row) => (row.channel_user_id ? !never(row) && await moderates(user, row.channel_user_id) : !row.stream_id && isAdmin(user));
 
 /** Somebody who may lets a held line through → { row (as history gives it) }, or null when it is not held. */
 async function release(row, by) {
@@ -164,4 +178,4 @@ async function release(row, by) {
     return { row: await require('./history-store').globalRow(row.id) };
 }
 
-module.exports = { WHY, WRITTEN, moderates, wordsOf, whyHeld, judge, readerOf, forReader, forRoom, stamp, hold, mayDecide, release };
+module.exports = { WHY, WRITTEN, moderates, never, wordsOf, whyHeld, judge, readerOf, forReader, forRoom, stamp, hold, mayDecide, release };

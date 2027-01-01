@@ -27,6 +27,10 @@ const { nameAttr, SUBJECT_RE } = require('./names');
 const { ICONS: IC } = require('./icons');
 const kit = require('openvibe-shared/kit');
 
+/** The Logs place is there while the public log is open to everybody (config.archivePages): before it opens, nobody but
+ * staff has a log to look in, and staff use /logs. */
+const logsOpen = () => !!require('../config').archivePages.enabled;
+
 /** The five places of the phone's bottom bar: Shared's app bar draws them (appbar.js). */
 const APP_BAR = [
     { label: 'Home', href: '/messages', icon: 'chat', page: 'messages' },
@@ -75,7 +79,7 @@ ${owns ? `<details class="oc-ssheet-danger" data-s="delete"><summary class="oc-p
  * carries its name: beside the tile on a phone, where the rail is a strip of chips, and as a label that follows the
  * pointer's tile on a computer (chat-shell.js). On a phone Home, Vibe and Explore are the bottom bar's, so the strip
  * leaves them out while that bar is there (chat-shell.css).
- * o: { servers: railServers(mine, activeSlug), dmUnread, home, global, vibe, explore, list }
+ * o: { servers: railServers(mine, activeSlug), dmUnread, home, global, vibe, logs, explore, list }
  */
 function rail(o = {}) {
     const servers = o.servers || [];
@@ -86,6 +90,7 @@ function rail(o = {}) {
 ${place('oc-rail-home', o.anon ? '/auth/login?next=%2Fmessages' : '/messages', 'Home', IC.chat, o.home, dot(o.dmUnread))}
 ${place('oc-rail-global', '/', 'Global', IC.globe, o.global)}
 ${place('oc-rail-vibe', '/vibe', 'Vibe', IC.spark, o.vibe)}
+${logsOpen() ? place('oc-rail-logs', '/logs/look', 'Logs', IC.logs, o.logs) : ''}
 <span class="oc-rail-divider" role="separator" aria-hidden="true"></span>
 ${servers.map(server).join('')}
 ${place('oc-rail-add', o.anon ? '/auth/login?next=%2Fservers%23oc-new-server' : '/servers#oc-new-server', 'New', IC.plus, false)}

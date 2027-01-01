@@ -107,8 +107,10 @@ async function edit(id, user, text, { now = Date.now(), ip = null } = {}) {
     linkPreviews.schedule({ scope: 'chat', messageId: Number(id), text: message, onReady: async (embeds) => {
         const server = require('./chat-server');
         const frame = { type: 'chat_embeds', id: Number(id), embeds };
-        if (row.stream_id || row.channel_user_id) await server.broadcastToChannelRoom(row.channel_user_id, row.stream_id, frame);
-        if (globalShown || why) await server.broadcastGlobal(frame, why ? { held: { why, user_id: row.user_id, anon_id: null } } : {});
+        const room = row.stream_id || row.channel_user_id ? { channelUserId: row.channel_user_id, streamId: row.stream_id } : null;
+        const held = why ? { held: { why, user_id: row.user_id, anon_id: null } } : {};
+        if (room) await server.broadcastToChannelRoom(row.channel_user_id, row.stream_id, frame, held);
+        if (globalShown || why) await server.broadcastGlobal(frame, { ...held, ...(why && room ? { room } : {}) });
     } });
     await require('./reply-ref').hydrateRows([row]);
     const ref = row.reply_to;

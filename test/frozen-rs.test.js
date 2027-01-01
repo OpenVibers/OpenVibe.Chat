@@ -1,6 +1,6 @@
 'use strict';
 /**
- * RobotStreamer support is removed (migration 0175, server/db/frozen-rs.js): its rows leave the tables Chat serves from
+ * RobotStreamer support is removed (migration 0178, server/db/frozen-rs.js): its rows leave the tables Chat serves from
  * for their frozen copies, with what hangs on them, a batch per transaction. Nothing is deleted, a second run moves
  * nothing, and the rows of every other platform stay where they are.
  */

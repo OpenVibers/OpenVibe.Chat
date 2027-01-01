@@ -251,20 +251,20 @@ function authorHtml(m, tz = null) {
 /** Covered words (server/archive/blackouts.js) as a bar, with a name for a screen reader. Takes escaped text. */
 const bars = (safe) => safe.split(BAR).join(`<span class="ov-logs-black" role="img" aria-label="covered" title="Covered: private">${BAR}</span>`);
 
-/** Escape text, then mark the (escaped) query's matches. Split/join keeps escaping honest. */
+/** Escape text, then mark each word of the query where it stands (the search matches words, not the phrase: 12-31, the
+ * Logs tool lights every word it found). The text is split before it is escaped, so a word never matches inside an
+ * escape ("amp" lit "&amp;" in two). */
 function markedText(text, q) {
-    const safe = esc(text || '');
-    const needle = q ? esc(String(q).trim()) : '';
-    if (!needle) return safe;
-    const lower = safe.toLowerCase(), want = needle.toLowerCase();
+    const raw = String(text || '');
+    const words = [...new Set(String(q || '').trim().toLowerCase().split(/\s+/).filter(Boolean))].sort((a, b) => b.length - a.length);
+    if (!words.length) return esc(raw);
+    const find = new RegExp(words.map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|'), 'gi');
     let out = '', i = 0;
-    for (;;) {
-        const at = lower.indexOf(want, i);
-        if (at < 0) { out += safe.slice(i); break; }
-        out += `${safe.slice(i, at)}<mark>${safe.slice(at, at + needle.length)}</mark>`;
-        i = at + needle.length;
+    for (const hit of raw.matchAll(find)) {
+        out += `${esc(raw.slice(i, hit.index))}<mark>${esc(hit[0])}</mark>`;
+        i = hit.index + hit[0].length;
     }
-    return out;
+    return out + esc(raw.slice(i));
 }
 
 /** Where a line was said: { key, name, href, platform }. A channel on an outside platform links to its day. */

@@ -1,6 +1,6 @@
 'use strict';
 /**
- * RobotStreamer support is removed: its rows leave the tables Chat serves from for the frozen copies migration 0175 made
+ * RobotStreamer support is removed: its rows leave the tables Chat serves from for the frozen copies migration 0178 made
  * (schema frozen_rs, which nothing reads). Nothing is deleted: each batch is one statement per table that takes the rows
  * out and inserts them there, in one transaction, so a batch moves whole or not at all and a second run finds nothing
  * left to move. It runs in the background after the start, a batch per transaction, never at the start itself.
@@ -55,7 +55,7 @@ async function freeze(database, table, where, params = []) {
     return Number(r && r.n) || 0;
 }
 
-// A moved line's own address answers "gone" from now on (migration 0176): only its ref is kept.
+// A moved line's own address answers "gone" from now on (migration 0179): only its ref is kept.
 const goneRefs = (database, prefix, ids) => database.run(`INSERT INTO archive_gone_refs (ref)
     SELECT CAST(? AS text) || i FROM unnest(CAST(? AS bigint[])) i ON CONFLICT DO NOTHING`, [prefix, ids]);
 
