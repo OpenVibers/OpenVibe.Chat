@@ -885,7 +885,7 @@ html[data-ov-motion="off"] .oc-tile, html[data-ov-motion="off"] .oc-call-sheet {
 .oc-eye[aria-pressed="true"] .oc-eye-ring { visibility: visible; animation: oc-ring-down 15s linear forwards; }
 @keyframes oc-ring-down { to { stroke-dashoffset: 100; } }
 .oc-cover-note { margin: 0 14px 10px; color: var(--oc-muted); font-size: .9rem; animation: oc-tr-in .3s cubic-bezier(.2, 1, .3, 1); }
-.oc-covered { display: grid; justify-items: center; gap: 14px; padding: 48px 16px; text-align: center; list-style: none; }
+.oc-covered { display: grid; grid-template-columns: minmax(0, 1fr); justify-items: center; gap: 14px; padding: 48px 16px; text-align: center; list-style: none; }
 .oc-covered strong { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .oc-covered .oc-button { display: inline-flex; align-items: center; gap: 8px; }
 html[data-ov-motion="off"] .oc-cover-bar, html[data-ov-motion="off"] .oc-peek-line, html[data-ov-motion="off"] .oc-cover-note, html[data-ov-motion="off"] .oc-eye[aria-pressed] .oc-eye-ring { animation: none; }
