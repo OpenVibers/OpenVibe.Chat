@@ -152,6 +152,29 @@ t('our own copy, read back from the platform by Live\'s relay, is not shown or l
     assert.deepStrictEqual(await back(`${name}: something never said here`, { owns_channel: true }), [1, 1], 'words nobody said here');
 });
 
+t('through OpenRestream\'s lines (Events): a viewer there writing our words is shown and logged; the room\'s owner is not', async () => {
+    const rows = async () => Number((await h.db.get('SELECT count(*) n FROM chat_messages WHERE stream_id = ?', [streamId])).n);
+    const logs = async () => Number((await h.db.get('SELECT count(*) n FROM relay_log')).n);
+    let n = 0;
+    const back = async (text, writer) => {
+        const at = [await rows(), await logs()]; n++;
+        const raw = JSON.stringify({ seq: 100 + n, event: { event_id: ids.newId('event'), event_type: 'openre.chat.message', version: 1, source: 'openre',
+            actor: { type: 'service', id: 'openre' }, timestamp: new Date().toISOString(), priority: 'low', visibility: 'internal',
+            subject: { type: 'chat_line', id: `twitch:echo-${n}` },
+            payload: { session_id: `ses_${ids.ulid()}`, stream_id: STD, destination_id: `dst_${ids.ulid()}`, platform: 'twitch', room: 'ocstreamer', id: `echo-${n}`,
+                text, emotes: [], reply_to: null, born_at: new Date().toISOString(), echo: false,
+                writer: { id: `tw-${n}`, color: null, picture: null, badges: [], ...writer } } } });
+        const r = await h.http('POST', '/internal/events', { raw, headers: { 'Content-Type': 'application/json', ...signDeliveryHeaders(raw, SECRET) } });
+        assert.strictEqual(r.status, 200, r.text);
+        return [r.body.outcome, await rows() - at[0], await logs() - at[1]];
+    };
+    const name = viewer.display_name;
+    // OpenRestream says who owns the room (writer.owner, always a boolean): a known false is a viewer, never our copy.
+    assert.deepStrictEqual(await back(`${name}: hello everywhere`, { login: 'mimic', name: 'Mimic', owner: false }), ['shown', 1, 1], 'a viewer there: theirs');
+    // Our copy OpenRestream did not know as its echo (past its minute): written as the room's owner, it is still left out.
+    assert.deepStrictEqual(await back(`${name}: hello everywhere`, { login: 'ocstreamer', name: 'ocstreamer', owner: true }), ['left_out', 0, 0], 'the owner\'s account: ours');
+});
+
 t('what may not go out stays home: a command, a held line, a vanishing or covered line, a person who keeps theirs here', async () => {
     await h.setChannelSettings(channelId, { slur_filter_enabled: 1, slur_filter_terms: 'pineapple' });
     await say(room, '!queue');
