@@ -1129,26 +1129,29 @@ function readActive() {
 /**
  * Who is live, at most `maxAgeMs` old (counted from when Live was asked), for an answer that must not be late (dm-cover:
  * messages are covered from the first moment of a stream, not after the next pass). Everybody who asks at once shares one
- * read; a read already on its way that was asked longer ago than that is followed by a new one. Nobody waits longer than
- * `waitMs`, and with Live away what is known stands.
+ * read. The age is counted again when a read the caller waited for lands, not only when it asked: a read asked before
+ * the caller that is `maxAgeMs` old by the time it lands (shared at 1999 ms, landed at 2300 ms) is followed by a new one.
+ * A read asked at or after the caller is the freshest there is. Nobody waits longer than `waitMs`, no new read is asked
+ * after it, and with Live away what is known stands.
  */
 let _activeAsked = 0;
 async function freshActive(maxAgeMs = 2000, waitMs = 800) {
-    const now = Date.now();
-    if (!_activeRead && now - Math.max(_activeAt, _activeAsked) < maxAgeMs) return;
-    let read;
-    if (!_activeRead) { _activeAsked = now; read = readActive(); }
-    else if (now - _activeStarted < maxAgeMs) read = _activeRead;
-    else {
-        read = _activeRead.catch(() => {}).then(() => {
-            if (_activeAt > now - maxAgeMs) return;     // a newer read landed meanwhile
-            if (!_activeRead) _activeAsked = Date.now();
-            return readActive();
-        });
-    }
-    read = read.catch(() => {});
+    const asked = Date.now(), until = asked + waitMs;
+    const settle = async () => {
+        for (;;) {
+            const now = Date.now();
+            if (!_activeRead) {
+                if (_activeAt >= asked || now - Math.max(_activeAt, _activeAsked) < maxAgeMs || now >= until) return;
+                _activeAsked = now;
+                readActive();
+            }
+            const started = _activeStarted;
+            await _activeRead.catch(() => {});
+            if (started >= asked) return;
+        }
+    };
     let timer;
-    await Promise.race([read, new Promise((r) => { timer = setTimeout(r, waitMs); })]);
+    await Promise.race([settle().catch(() => {}), new Promise((r) => { timer = setTimeout(r, waitMs); })]);
     clearTimeout(timer);
 }
 

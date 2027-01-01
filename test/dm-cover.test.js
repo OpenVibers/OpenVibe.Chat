@@ -230,4 +230,20 @@ withClock('delayed-snapshot: a read still on its way that was asked too long ago
     assert.ok(await coveredNow(), 'covered');
 });
 
+withClock('expires-during-wait: a read shared while young is counted again when it lands', async () => {
+    // Asked at 0, a stream begins at 100, a list shares the held read at 1999 ms (still young). Landing at 1999 ms the
+    // answer stands; landing at 2300 ms it is 2300 ms old, and Live is asked once more before the list answers.
+    for (const [landAt, reads] of [[1999, 0], [2300, 1]]) {
+        await offAir();
+        const r = await heldRead();
+        clock(100); Object.assign(h.live.streams.get(streamId), { is_live: 1, ended_at: null });
+        clock(1999);
+        const before = activeReads();
+        const late = h.ctx.freshActive(2000, 60_000);
+        clock(landAt); r.release(); await r.done; await late;
+        assert.strictEqual(activeReads() - before, reads, `the shared read landed at ${landAt} ms`);
+        if (reads) assert.ok(await coveredNow(), 'the new read sees the stream: covered');
+    }
+});
+
 t.run();
