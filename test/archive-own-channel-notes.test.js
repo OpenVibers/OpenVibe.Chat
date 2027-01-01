@@ -29,7 +29,7 @@ const hoursAgo = (n) => new Date(Date.now() - n * 3600e3).toISOString().slice(0,
 const line = async ({ stream = null, channel = null, user = null, anon = null, relay = null, text, global = 0 }) => Number((await db.get(`INSERT INTO chat_messages
     (stream_id, channel_user_id, user_id, subject_id, anon_id, username, source_platform, message, message_type, is_global, is_deleted, is_filtered, timestamp)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'chat', ?, 0, 0, ?) RETURNING id`, [stream, channel, user ? user.id : null, user ? user.subject_id : null, anon,
-    user ? user.username : anon || `[RS] ${relay}`, relay ? 'rs' : null, text, global, hoursAgo(3)])).id);
+    user ? user.username : anon || `[Kick] ${relay}`, relay ? 'kick' : null, text, global, hoursAgo(3)])).id);
 const sw = (log) => fetch(`${h.base}/logs/mine/room/openvibe/${chA}/log`, { method: 'POST', redirect: 'manual', body: `log=${log}`,
     headers: { origin: SITE, cookie: `ov_token=${owner.token}`, 'content-type': 'application/x-www-form-urlencoded' } });
 const words = (x) => [...new Set(JSON.stringify(x || '').match(/\b(maple|birch|cedar) \w+/g) || [])].sort().join(', ');
@@ -39,7 +39,7 @@ const READERS = [
     ['the name card', (who) => api(`/api/chat/ai/user/${viewer.id}`, who), ['birch bark', 'maple syrup']],
     ['the channel timeline', (who) => api(`/api/chat/ai/timeline/${viewer.username}`, who), ['birch bark', 'maple syrup']],
     ['the anon card', (who) => api('/api/chat/ai/anon/anon7', who), ['birch cone', 'maple cone']],
-    ['the relay card', (who) => api('/api/chat/ai/relay/rs/loudfan', who), ['birch twig', 'maple twig']],
+    ['the relay card', (who) => api('/api/chat/ai/relay/kick/loudfan', who), ['birch twig', 'maple twig']],
 ];
 const everyone = () => [[null, 'signed out'], [viewer, 'the person'], [owner, "the channel's owner"], [staff, 'staff']];
 // which: 'both', 'none' or 'birch'.
@@ -50,7 +50,7 @@ const expect = async (step, which) => {
     }
     assert.strictEqual(words((await api('/api/chat/ai/global')).insight), 'cedar plank', `${step}: Global's insight, its own lines only`);
 };
-const jobs = async () => [await chatAi._refreshUser(viewer.id), await chatAi._refreshRelayUser(await db.getRelayUser('rs', 'loudfan')),
+const jobs = async () => [await chatAi._refreshUser(viewer.id), await chatAi._refreshRelayUser(await db.getRelayUser('kick', 'loudfan')),
     await chatAi._refreshAnon('anon7')];
 const kept = async () => JSON.stringify(await db.all("SELECT scope, subject_id, overview, memory_json, timeline_json FROM chat_ai_summaries WHERE scope IN ('user', 'relay', 'anon') ORDER BY scope, subject_id"));
 let bystanderNote;
@@ -84,7 +84,7 @@ t('boot: a viewer, an anon and a relayed name talk in two Live channels; the AI 
     await line({ stream: streamB, channel: other.id, relay: 'LoudFan', text: 'birch twig' });
     await line({ stream: streamB, channel: other.id, user: bystander, text: 'birch only' });
     await line({ user: bystander, text: 'cedar plank', global: 1 });
-    for (let i = 0; i < 9; i++) await db.recordRelayUser('rs', 'LoudFan');
+    for (let i = 0; i < 9; i++) await db.recordRelayUser('kick', 'LoudFan');
     assert.deepStrictEqual(await jobs(), [true, true, true]);
     assert.strictEqual(await chatAi._refreshUser(bystander.id), true);
     assert.strictEqual(await chatAi._refreshGlobal(), true);
@@ -101,7 +101,7 @@ t('out, with every job in flight: nothing of the channel is read anywhere, for a
     hold = { in: () => { if (++n === 4) arrived(); } };
     hold.open = new Promise((r) => { hold.go = r; });
     // Each job has read its note and its lines and waits on the AI: the owner presses now.
-    const relayed = await db.getRelayUser('rs', 'loudfan');
+    const relayed = await db.getRelayUser('kick', 'loudfan');
     const running = Promise.all([chatAi._refreshUser(viewer.id), chatAi._refreshRelayUser(relayed), chatAi._refreshAnon('anon7'), chatAi._refreshGlobal()]);
     await all;
     const pressed = await sw('off');

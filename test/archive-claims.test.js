@@ -61,14 +61,14 @@ test('an expired code never verifies, and the name frees up after expiry', async
 
 test('one claim per name: rivals are refused while pending and after verification', async () => {
     const c = claims();
-    await c.issue({ subjectId: SA, platform: 'rs', name: 'RobotFan' });
-    await assert.rejects(() => c.issue({ subjectId: SB, platform: 'robotstreamer', name: 'robotfan' }),
-        (e) => e.status === 409 && e.code === 'archive.claim_taken', 'platform aliases and case share one key');
-    const { code } = await c.issue({ subjectId: SA, platform: 'rs', name: 'RobotFan' });
-    assert.strictEqual(await c.match({ platform: 'rs', name: 'RobotFan', codeText: code }), true);
-    await assert.rejects(() => c.issue({ subjectId: SB, platform: 'rs', name: 'RobotFan' }),
+    await c.issue({ subjectId: SA, platform: 'twitch', name: 'RobotFan' });
+    await assert.rejects(() => c.issue({ subjectId: SB, platform: ' Twitch ', name: 'robotfan' }),
+        (e) => e.status === 409 && e.code === 'archive.claim_taken', 'the platform\'s and the name\'s case share one key');
+    const { code } = await c.issue({ subjectId: SA, platform: 'twitch', name: 'RobotFan' });
+    assert.strictEqual(await c.match({ platform: 'twitch', name: 'RobotFan', codeText: code }), true);
+    await assert.rejects(() => c.issue({ subjectId: SB, platform: 'twitch', name: 'RobotFan' }),
         (e) => e.status === 409 && e.code === 'archive.claim_taken', 'a verified claim stays taken');
-    const own = await c.issue({ subjectId: SA, platform: 'rs', name: 'RobotFan' });
+    const own = await c.issue({ subjectId: SA, platform: 'twitch', name: 'RobotFan' });
     assert.strictEqual(own.alreadyVerified, true, 'the owner re-reads as already verified, no new code');
     assert.strictEqual(own.code, undefined);
 });
@@ -162,15 +162,15 @@ test('a rival claiming while the holder reissues never takes the name over', asy
 });
 
 test('the same code arriving on three surfaces at once verifies exactly once', async () => {
-    const { code } = await claims().issue({ subjectId: SA, platform: 'rs', name: 'TwiceFan' });
+    const { code } = await claims().issue({ subjectId: SA, platform: 'twitch', name: 'TwiceFan' });
     const [a, b, c] = racers([() => nowMs, () => nowMs, () => nowMs]);
     const results = await Promise.all([
-        a.match({ platform: 'rs', name: 'TwiceFan', codeText: code }),
-        b.match({ platform: 'robotstreamer', name: 'twicefan', codeText: `again ${code}` }),
-        c.match({ platform: 'rs', name: 'TWICEFAN', codeText: code.toLowerCase() }),
+        a.match({ platform: 'twitch', name: 'TwiceFan', codeText: code }),
+        b.match({ platform: 'TWITCH', name: 'twicefan', codeText: `again ${code}` }),
+        c.match({ platform: 'twitch', name: 'TWICEFAN', codeText: code.toLowerCase() }),
     ]);
     assert.strictEqual(results.filter(Boolean).length, 1, 'one surface verifies; the others report no transition');
-    assert.ok((await rowOf('rs', 'twicefan')).verified_at, 'the claim is verified');
+    assert.ok((await rowOf('twitch', 'twicefan')).verified_at, 'the claim is verified');
 });
 
 test('a proof racing a reissue reports success only when its verification stands', async () => {

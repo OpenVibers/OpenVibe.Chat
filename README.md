@@ -156,7 +156,7 @@ before changing behaviour.** Browser JavaScript does not change; nginx routes th
     A name with no `relay_users` row yet gets one carrying the removal, the job never reads a line taken out
     of the log, and migration 0120 forgets the names whose lines were taken out before 0119.
     The name is the log's key as it is (a name may itself start with "[YT] "; only a chat copy's own label comes off),
-    the cutoff holds for every spelling of the platform's rows (`youtube` and `yt`, `rs` and `robotstreamer`), and the
+    the cutoff holds for every spelling of the platform's rows (`youtube` and `yt`), and the
     chat copy of a log line taken out is never read, also one that lands after the removal.
   - **Person chat memory** (`server/ai/person-memory.js`) is a separate default-off worker
     (`CHAT_PERSON_MEMORY_ENABLED=1`). It summarizes new messages into channel day records,
@@ -203,7 +203,7 @@ before changing behaviour.** Browser JavaScript does not change; nginx routes th
     `node scripts/forget-hard-moments.js --since 2026-12-01` counts them (ids and scopes, no text), `--apply` takes them out.
     The person whose room it is hears it at once (`server/chat/help-notice.js`): every line typed in a stream's or a
     channel's chat goes past the same text check on arrival, whatever becomes of the line, with the pair rule over the same
-    person's last lines. Lines that come over a relay or a bridge (RobotStreamer, Twitch, Kick, YouTube: the bridge's copy
+    person's last lines. Lines that come over a relay or a bridge (Twitch, Kick, YouTube: the bridge's copy
     on `/internal/chat/messages` and the log's line on `relay-log`) count too, as the person's on that platform in the
     stream's owner's room; the notice names the platform (`who.platform`, `who.platform_name`), and the same message seen
     twice (bridge and log) is one line. A bot's, the AI's or an integration's (API token) own lines never raise one. A line

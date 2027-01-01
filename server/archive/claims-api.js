@@ -11,7 +11,7 @@ const { requestUser } = require('../auth/auth');
 const { limits } = require('../net/actor-limits');
 const { platformOf, nameKeyOf } = require('./claims');
 
-const PLATFORM = new Set(['twitch', 'kick', 'youtube', 'rs']);
+const PLATFORM = new Set(['twitch', 'kick', 'youtube']);
 const MAX_NAME_LENGTH = 80;
 const MAX_REQUESTS = 20;
 const WINDOW_MS = 60 * 60 * 1000;

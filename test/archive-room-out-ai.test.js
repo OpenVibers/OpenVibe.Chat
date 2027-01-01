@@ -20,26 +20,26 @@ const go = async (method, p, { form = null, jar = null } = {}) => {
         headers: { accept: 'text/html', ...(method === 'POST' ? { origin: SITE, 'content-type': 'application/x-www-form-urlencoded' } : {}), ...(jar ? { cookie: jar } : {}) } });
     return { status: r.status, loc: r.headers.get('location') || '', text: await r.text() };
 };
-const sw = (log) => go('POST', '/logs/mine/room/rs/9747/log', { jar: owner, form: { log } });
-// A line said in RobotStreamer room `room`: its relay log row, and the bridge's copy in a Live channel (or in Global).
+const sw = (log) => go('POST', '/logs/mine/room/kick/9747/log', { jar: owner, form: { log } });
+// A line said in Kick room `room`: its relay log row, and the bridge's copy in a Live channel (or in Global).
 async function said(room, who, text, { live = null, ago = 20 } = {}) {
     const at = sqliteNow(-ago * 60e3);
     const l = await db.run(`INSERT INTO relay_log (platform, external_channel, external_channel_name, username, username_key, message, sent_at, logged_at, via_stream_id)
-        VALUES ('rs', ?, ?, ?, ?, ?, ?, ?, ?)`, [room, `Room ${room}`, who, who.toLowerCase(), text, at, at, live ? live.stream : null]);
+        VALUES ('kick', ?, ?, ?, ?, ?, ?, ?, ?)`, [room, `Room ${room}`, who, who.toLowerCase(), text, at, at, live ? live.stream : null]);
     const c = await db.run(`INSERT INTO chat_messages (stream_id, user_id, username, message, message_type, is_global, channel_user_id, timestamp, source_platform)
-        VALUES (?, NULL, ?, ?, 'chat', ?, ?, ?, 'rs')`, [live ? live.stream : null, `[RS] ${who}`, text, live ? 0 : 1, live ? live.id : null, at]);
+        VALUES (?, NULL, ?, ?, 'chat', ?, ?, ?, 'kick')`, [live ? live.stream : null, `[Kick] ${who}`, text, live ? 0 : 1, live ? live.id : null, at]);
     return { log: Number(l.lastInsertRowid), copy: Number(c.lastInsertRowid) };
 }
 const summary = (scope, sid) => db.get('SELECT overview, memory_json, timeline_json, last_message_id FROM chat_ai_summaries WHERE scope = ? AND subject_id = ?', [scope, sid]);
 const events = (scope, sid) => db.all('SELECT label, detail, message_id FROM chat_timeline_events WHERE scope = ? AND subject_id = ? ORDER BY id', [scope, sid]);
 const text = async (scope, sid) => JSON.stringify([await summary(scope, sid), await events(scope, sid)]).toLowerCase();
 const relayUser = async (name) => {
-    const r = await db.run(`INSERT INTO relay_users (platform, username, display_name, first_seen, last_seen, message_count) VALUES ('rs', ?, ?, ?, ?, 9)`,
+    const r = await db.run(`INSERT INTO relay_users (platform, username, display_name, first_seen, last_seen, message_count) VALUES ('kick', ?, ?, ?, ?, 9)`,
         [name.toLowerCase(), name, sqliteNow(-3600e3), sqliteNow(-60e3)]);
-    return { id: Number(r.lastInsertRowid), platform: 'rs', username: name.toLowerCase(), display_name: name, message_count: 9 };
+    return { id: Number(r.lastInsertRowid), platform: 'kick', username: name.toLowerCase(), display_name: name, message_count: 9 };
 };
 const reads = async () => JSON.stringify([await db.getChatMessagesForAi({}), await db.getChatMessagesForAi({ publicGlobal: true }),
-    await db.getChannelMessagesForAi({ channelUserId: A.id, limit: 120 }), await db.getRelayChatMessagesForAi({ platform: 'rs', rawUsername: 'Viewer' })]);
+    await db.getChannelMessagesForAi({ channelUserId: A.id, limit: 120 }), await db.getRelayChatMessagesForAi({ platform: 'kick', rawUsername: 'Viewer' })]);
 const owed = () => db.all('SELECT id, on_at, ai_after, ai_done_at FROM archive_room_offs ORDER BY id');
 
 t('boot: room 9747 (proven) is relayed into Live channel A and Global, room 8800 into channel B; the AI summarised all', async () => {
@@ -48,9 +48,9 @@ t('boot: room 9747 (proven) is relayed into Live channel A and Global, room 8800
     chatAi = require('../server/ai/chat-ai');
     aiClient = require('../server/ai/client');
     const mine = require('../server/archive/mine'), key = mine.newKey();
-    const { code } = await require('../server/archive/room-claims').createRoomClaims(h.db).issue({ subjectId: mine.ownerOfKey(key), platform: 'rs', name: 'DeskOwner' });
+    const { code } = await require('../server/archive/room-claims').createRoomClaims(h.db).issue({ subjectId: mine.ownerOfKey(key), platform: 'kick', name: 'DeskOwner' });
     const r = await h.http('POST', '/internal/chat/moderation', { token: h.serviceToken(['chat.moderation.write']),
-        body: { key: `log:${++n}`, action: 'relay-log', platform: 'rs', channel: '9747', channel_name: 'Room 9747', username: 'DeskOwner', message: code, owns_channel: true } });
+        body: { key: `log:${++n}`, action: 'relay-log', platform: 'kick', channel: '9747', channel_name: 'Room 9747', username: 'DeskOwner', message: code, owns_channel: true } });
     assert.strictEqual(r.status, 200, r.text);
     owner = `ov_logs_key=${key}`;
     await db.run(`UPDATE relay_log SET sent_at = ?, logged_at = ?`, [sqliteNow(-30 * 60e3), sqliteNow(-30 * 60e3)]);
@@ -100,7 +100,7 @@ t('out: the page answers at once, says so, and a summary the AI was writing then
     assert.strictEqual(await text('channel', A.id), before, 'the summary is as it was');
     assert.strictEqual((await owed()).length, 1);
     assert.strictEqual((await owed())[0].ai_done_at, null, 'the forgetting is left to the worker');
-    const page = await go('GET', '/logs/mine/room/rs/9747', { jar: owner });
+    const page = await go('GET', '/logs/mine/room/kick/9747', { jar: owner });
     assert.ok(page.text.includes('and the AI forgets what it read there'), 'the page says it');
     assert.ok(!/4471|8812/.test(await reads()), 'no line of the room is read');
 });

@@ -90,7 +90,7 @@ t('a person\'s own pages (/logs/mine) are not public pages: no-store, for a gues
     for (const who of [null, person]) {
         const own = await get('/logs/mine', { who });
         assert.deepEqual([own.status, own.cache], [200, 'no-store'], `${who ? 'signed in' : 'guest'}: /logs/mine is never kept`);
-        const name = await get('/logs/mine/rs/somebody', { who });
+        const name = await get('/logs/mine/kick/somebody', { who });
         assert.deepEqual([name.status, name.cache], [200, 'no-store'], `${who ? 'signed in' : 'guest'}: a name's own page is never kept`);
     }
 });

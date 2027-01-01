@@ -24,7 +24,7 @@ const stamp = (ms = Date.now()) => new Date(ms).toISOString().slice(0, 19).repla
 // A line said in a Live channel, as the chat stores it.
 const say = async (stream, channelUser, who, text, { relay = null } = {}) => {
     const row = await h.db.get(`INSERT INTO chat_messages (stream_id, user_id, username, message, message_type, is_global, is_deleted, is_filtered, source_platform, subject_id, timestamp, channel_user_id)
-        VALUES (?, ?, ?, ?, 'chat', 0, 0, 0, ?, ?, ?, ?) RETURNING id`, [stream, relay ? null : who.id, relay || who.username, text, relay ? 'rs' : null, relay ? null : who.subject_id, stamp(), channelUser]);
+        VALUES (?, ?, ?, ?, 'chat', 0, 0, 0, ?, ?, ?, ?) RETURNING id`, [stream, relay ? null : who.id, relay || who.username, text, relay ? 'kick' : null, relay ? null : who.subject_id, stamp(), channelUser]);
     return `c${row.id}`;
 };
 const sw = (log, who = owner, id = chA) => go('POST', `/logs/mine/room/openvibe/${id}/log`, { who, form: { log } });
@@ -100,7 +100,7 @@ t('boot: two Live channels with public streams; people talk in both', async () =
             VALUES (?, ?, 'day', ?, ?, 1, 1)`, [viewer.id, ch, DAY, summary]);
     }
     refs.before = [await say(streamA, owner.id, viewer, 'maple before one'), await say(streamA, owner.id, owner, 'maple before owner'),
-        await say(streamA, owner.id, null, 'maple before relayed', { relay: '[RS] Fan' })];
+        await say(streamA, owner.id, null, 'maple before relayed', { relay: '[Kick] Fan' })];
     refs.other = [await say(streamB, other.id, viewer, 'maple other channel')];
     await clock();
     const seen = await read();

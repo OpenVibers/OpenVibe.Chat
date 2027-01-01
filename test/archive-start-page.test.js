@@ -64,7 +64,7 @@ t('the first answer carries the newest public lines, newest first, under one sea
     assert.deepStrictEqual([...order].sort((a, b) => a - b), order, 'newest first');
     assert.strictEqual((r.own.match(/<form /g) || []).length, 1, 'one form');
     assert.ok(r.own.includes('data-ov-searchbox="/logs/suggest"'), 'the shared search box, which offers names');
-    for (const label of ['Everywhere', 'OpenVibe', 'RobotStreamer', 'Twitch', 'Kick', 'YouTube']) assert.ok(r.own.includes(`>${label}</a>`), `${label} chip`);
+    for (const label of ['Everywhere', 'OpenVibe', 'Twitch', 'Twitch', 'Kick', 'YouTube']) assert.ok(r.own.includes(`>${label}</a>`), `${label} chip`);
     assert.ok(r.own.includes("Stream Star's stream chat") || r.own.includes('streamstar'), 'a stream line says whose stream it was');
     assert.ok(r.own.includes('href="/settings"') && r.own.includes('Take out your own lines'), 'the quiet way out');
     assert.ok(r.text.includes(`<link rel="canonical" href="${SITE}/logs"`), 'canonical stays');

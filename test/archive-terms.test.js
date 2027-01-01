@@ -32,13 +32,13 @@ t('archive pages link registry terms in what people wrote, and nowhere else', as
     const db = require('../server/db/database');
     // A covered word in a relayed name: the name draws as plain text (no profile link), so only the prose rule keeps it out.
     await db.run('INSERT INTO archive_blackouts (words) VALUES (?)', [COVER]);
-    say = (channel, username, message, at) => db.logRelayMessage({ platform: 'rs', channel, channelName: 'Desk', username, message, sentAt: `${DAY}T${at}:00Z` });
+    say = (channel, username, message, at) => db.logRelayMessage({ platform: 'kick', channel, channelName: 'Desk', username, message, sentAt: `${DAY}T${at}:00Z` });
     const main = `tm${N}`, code = `tc${N}`, label = `tl${N}`;
     // The shared density rule allows one link per 60 words, so the first line is long.
-    await say(main, `[RS] PartyHost${N}`, `Meet me at OpenVibe.Party tonight ${'and bring snacks '.repeat(22)}`, '10:14');
-    await say(main, `[RS] Fan of OpenVibe.Live ${COVER}`, 'Watch OpenVibe.Live now, OpenVibe.Chat is home. <b>hi</b>', '10:15');
-    await say(code, `[RS] Coder${N}`, 'Try `OpenVibe.Live` or ```OpenVibe.Live``` today, OpenVibe.Party later', '11:00');
-    await say(label, `[RS] Linker${N}`, 'See [OpenVibe.Live](https://example.test/x) then OpenVibe.Party', '11:05');
+    await say(main, `[Kick] PartyHost${N}`, `Meet me at OpenVibe.Party tonight ${'and bring snacks '.repeat(22)}`, '10:14');
+    await say(main, `[Kick] Fan of OpenVibe.Live ${COVER}`, 'Watch OpenVibe.Live now, OpenVibe.Chat is home. <b>hi</b>', '10:15');
+    await say(code, `[Kick] Coder${N}`, 'Try `OpenVibe.Live` or ```OpenVibe.Live``` today, OpenVibe.Party later', '11:00');
+    await say(label, `[Kick] Linker${N}`, 'See [OpenVibe.Live](https://example.test/x) then OpenVibe.Party', '11:05');
     refOf = async (like) => `l${(await db.get('SELECT id FROM relay_log WHERE message LIKE ?', [like])).id}`;
     const watchRef = await refOf('Watch OpenVibe.Live now%');
 
@@ -55,7 +55,7 @@ t('archive pages link registry terms in what people wrote, and nowhere else', as
     server = await new Promise((ok) => { const s = app.listen(0, '127.0.0.1', () => ok(s)); });
     base = `http://127.0.0.1:${server.address().port}`;
 
-    const day = `/logs/relay/rs/${main}/${DAY}`;
+    const day = `/logs/relay/kick/${main}/${DAY}`;
     const slow = await Promise.all([get(day), get(day)]);
     for (const r of slow) {
         assert.strictEqual(r.status, 200);
@@ -76,17 +76,17 @@ t('archive pages link registry terms in what people wrote, and nowhere else', as
     assert.ok(/"mentions":\[\{"@type":"DefinedTerm","name":"OpenVibe.Party"/.test(r.text), 'the day carries its terms as JSON-LD');
     for (const html of textOf(r.text)) assert.ok(!/<a (?!class="ov-term")/.test(html), 'only term anchors inside a line');
 
-    r = await get(`/logs/relay/rs/${code}/${DAY}`);
+    r = await get(`/logs/relay/kick/${code}/${DAY}`);
     assert.strictEqual(r.status, 200);
     assert.ok(r.text.includes('Try `OpenVibe.Live` or ```OpenVibe.Live``` today, <a class="ov-term" href="https://openvibe.party"'), 'inline code stays as typed; the prose after it links');
     assert.strictEqual(count(r.text, 'site:live'), 0, 'nothing in code links');
 
-    r = await get(`/logs/relay/rs/${label}/${DAY}`);
+    r = await get(`/logs/relay/kick/${label}/${DAY}`);
     assert.strictEqual(r.status, 200);
     assert.ok(r.text.includes('See [OpenVibe.Live](https://example.test/x) then <a class="ov-term" href="https://openvibe.party"'), 'a link label stays as typed; the prose after it links');
     assert.strictEqual(count(r.text, 'site:live'), 0, 'a link label does not link');
 
-    const person = await get(`/logs/u/PartyHost${N}?platform=rs`);
+    const person = await get(`/logs/u/PartyHost${N}?platform=kick`);
     assert.strictEqual(person.status, 200);
     assert.ok(person.text.includes('Meet me at <a class="ov-term" href="https://openvibe.party"'), 'a person page links the prose too');
 
@@ -111,11 +111,11 @@ t('archive pages link registry terms in what people wrote, and nowhere else', as
 
 t('markdown-heading-not-prose: a heading or quote line as typed never links; the prose after it does', async () => {
     const ch = `th${N}`;
-    await say(ch, `[RS] Header${N}`, '# OpenVibe.Party', '12:00');
-    await say(ch, `[RS] Header${N}`, '> OpenVibe.Party is where we watch', '12:01');
-    await say(ch, `[RS] Header${N}`, 'first line\n  ### OpenVibe.Party\n>OpenVibe.Party', '12:02');
-    await say(ch, `[RS] Header${N}`, '#OpenVibe.Party then OpenVibe.Party tonight', '12:03');
-    const r = await get(`/logs/relay/rs/${ch}/${DAY}`);
+    await say(ch, `[Kick] Header${N}`, '# OpenVibe.Party', '12:00');
+    await say(ch, `[Kick] Header${N}`, '> OpenVibe.Party is where we watch', '12:01');
+    await say(ch, `[Kick] Header${N}`, 'first line\n  ### OpenVibe.Party\n>OpenVibe.Party', '12:02');
+    await say(ch, `[Kick] Header${N}`, '#OpenVibe.Party then OpenVibe.Party tonight', '12:03');
+    const r = await get(`/logs/relay/kick/${ch}/${DAY}`);
     assert.strictEqual(r.status, 200);
     const lines = textOf(r.text);
     assert.strictEqual(lines.length, 4);

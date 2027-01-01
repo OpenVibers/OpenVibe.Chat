@@ -1,6 +1,6 @@
 'use strict';
 /**
- * A relayed person in Global (12-16, Task K): names Live relays from other platforms ("[RS] someone", "[Twitch] someone")
+ * A relayed person in Global (12-16, Task K): names Live relays from other platforms ("[Kick] someone", "[Twitch] someone")
  * have no OpenVibe account. Clicking one opens the small relay card in the person-card style — the platform mark and
  * name, where the line was said, and one personal action, "Hide their lines". Hidden lines are this browser's choice,
  * kept per platform+name in localStorage ('ov-chat-hidden-relays'), collapse to a "N hidden line(s)" row and expand on
@@ -31,18 +31,18 @@ const t = suite('global-relay-hidden');
 let h, browser, viewer, streamer, streamId;
 const RUN = `${process.pid}-${Date.now()}`;
 const NAME = `someone${process.pid}`;
-const KEY = `rs:${NAME.toLowerCase()}`;
+const KEY = `kick:${NAME.toLowerCase()}`;
 const sender = (body) => h.http('POST', '/internal/chat/messages', { body, token: h.serviceToken(['chat.message.send']) });
 
 t('boot', async () => {
     h = await boot();
     const { globalMessage } = require('../server/web/pages');
     const base = { id: 8, timestamp: '2026-12-16T08:00:00Z', message: 'hello', role: 'user' };
-    const relay = globalMessage({ ...base, username: '[RS] someone', display_name: '[RS] someone', stream_channel: 'alex' });
-    assert.match(relay, /<button type="button" class="oc-name oc-anon oc-relay-name" data-relay-platform="rs" data-relay-name="someone" aria-haspopup="dialog">/, 'a relayed name is a button for the relay card');
-    assert.match(relay, /data-relay-id="rs:someone"/, 'the line carries its platform:name key');
-    assert.ok(!relay.includes('[RS]'), 'the platform prefix is not shown as the name');
-    assert.match(relay, /title="From RobotStreamer"/, 'the platform mark names RobotStreamer');
+    const relay = globalMessage({ ...base, username: '[Kick] someone', display_name: '[Kick] someone', stream_channel: 'alex' });
+    assert.match(relay, /<button type="button" class="oc-name oc-anon oc-relay-name" data-relay-platform="kick" data-relay-name="someone" aria-haspopup="dialog">/, 'a relayed name is a button for the relay card');
+    assert.match(relay, /data-relay-id="kick:someone"/, 'the line carries its platform:name key');
+    assert.ok(!relay.includes('[Kick]'), 'the platform prefix is not shown as the name');
+    assert.match(relay, /title="From Kick"/, 'the platform mark names Kick');
     const twitch = globalMessage({ ...base, username: '[Twitch] someone', display_name: '[Twitch] someone' });
     assert.match(twitch, /data-relay-platform="twitch" data-relay-name="someone"/);
     assert.match(twitch, /title="From Twitch"/);
@@ -55,8 +55,8 @@ t('boot', async () => {
     streamId = h.addStream(streamer.id, ch, { title: 'Relay stream' });
     await h.ctx.sync();
     assert.strictEqual((await sender({ key: `relay-hidden:base:${RUN}`, user_id: viewer.id, username: viewer.username, message: `base line ${RUN}` })).status, 200);
-    assert.strictEqual((await sender({ key: `relay-hidden:one:${RUN}`, stream_id: streamId, username: `[RS] ${NAME}`, message: `hidden line ${RUN}`, source_platform: 'rs', mirror: true })).status, 200);
-    assert.strictEqual((await sender({ key: `relay-hidden:other:${RUN}`, stream_id: streamId, username: `[RS] other${process.pid}`, message: `visible line ${RUN}`, source_platform: 'rs', mirror: true })).status, 200);
+    assert.strictEqual((await sender({ key: `relay-hidden:one:${RUN}`, stream_id: streamId, username: `[Kick] ${NAME}`, message: `hidden line ${RUN}`, source_platform: 'kick', mirror: true })).status, 200);
+    assert.strictEqual((await sender({ key: `relay-hidden:other:${RUN}`, stream_id: streamId, username: `[Kick] other${process.pid}`, message: `visible line ${RUN}`, source_platform: 'kick', mirror: true })).status, 200);
     browser = await b.launch();
     // The first request of a fresh process minifies each asset (seconds under load): paid here, not in a page's ceiling.
     await warm(browser, `${h.base}/`, { token: viewer.token });
@@ -86,9 +86,9 @@ t('the relay card, hide, collapse, expand and Undo', async () => {
         };
     })()`);
     assert.strictEqual(card.name, NAME);
-    assert.strictEqual(card.handle, 'RobotStreamer');
-    assert.strictEqual(card.logo, 'From RobotStreamer');
-    assert.strictEqual(card.mark, 'RS');
+    assert.strictEqual(card.handle, 'Kick');
+    assert.strictEqual(card.logo, 'From Kick');
+    assert.strictEqual(card.mark, 'From Kick', 'the mark is the Kick logo, titled');
     assert.match(card.where, /^Said in .*Alex/, 'the card says where the line was said');
     assert.deepStrictEqual(card.acts, ['Hide their lines'], 'one action, hiding their lines');
 
