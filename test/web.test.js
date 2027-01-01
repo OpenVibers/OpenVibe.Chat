@@ -50,7 +50,7 @@ t('global chat reads without JavaScript; signing in shows the composer', async (
     const scriptSrc = csp.split(';').find((d) => /script-src/.test(d)) || '';
     assert.ok(/script-src 'self' 'sha256-/.test(scriptSrc) && !/'nonce-|'unsafe-inline'|'inline-speculation-rules'/.test(scriptSrc), csp);
     assert.ok(/object-src 'none'/.test(csp) && /frame-ancestors 'self'/.test(csp) && /base-uri 'self'/.test(csp));
-    const inline = [...r.text.matchAll(/<script(\s[^>]*)?>([\s\S]*?)<\/script>/gi)].filter((m) => !/\ssrc=/.test(m[1] || '') && !/type="application\/ld\+json"/.test(m[1] || ''));
+    const inline = [...r.text.matchAll(/<script(\s[^>]*)?>([\s\S]*?)<\/script>/gi)].filter((m) => !/\ssrc=/.test(m[1] || '') && !/type="application\/(?:ld\+)?json"/.test(m[1] || ''));
     assert.ok(inline.length >= 1, 'the page has inline scripts to name');
     const named = inline.map((m) => `'sha256-${require('crypto').createHash('sha256').update(m[2], 'utf8').digest('base64')}'`);
     assert.deepStrictEqual(named.filter((h) => !scriptSrc.includes(h)), [], 'the policy names every inline script');

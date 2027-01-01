@@ -281,6 +281,145 @@ t('the platform\'s deletion after the stream ended still takes the lines away, f
     } finally { await h.db.run('UPDATE ctx_streams SET is_live = 1 WHERE id = ?', [streamId]); }
 });
 
+t('a line of every platform OpenRestream reads is shown, logged and hidden as a Twitch line is, a chat place\'s too', async () => {
+    // OpenRestream's catalogue ids (openvibe-sdk/platforms); a chat place (chp_) is a Discord channel or a Telegram group.
+    const CHP = `chp_${ids.ulid()}`;
+    const each = [['telegram', 'Telegram', CHP], ['rumble', 'Rumble'], ['goodgame', 'GoodGame'], ['owncast', 'Owncast'], ['peertube', 'PeerTube'],
+        ['zap-stream', 'Nostr', null, 'nostr'], ['twitcasting', 'TwitCasting'], ['discord', 'Discord', CHP],
+        // Not on Chat's list: the catalogue's name, no label in front of the person's name. Nor in the catalogue: its own id.
+        ['vaughn-live', '', null, 'vaughnlive'], ['newplace', '', null, 'newplace']];
+    for (const [platform, label, dest, stored = platform] of each) {
+        const text = `hello from ${platform}`;
+        const ev = line(text, { name: `Pat${stored}`, login: `pat${stored}`, id: `${platform}-1` }, { platform, destination_id: dest || DST });
+        const r = await deliver(ev);
+        assert.strictEqual(r.body.outcome, 'shown', `${platform}: ${r.text}`);
+        const frame = await room.next((m) => m.type === 'chat' && m.message === text);
+        assert.strictEqual(frame.username, label ? `[${label}] Pat${stored}` : `Pat${stored}`, platform);
+        assert.strictEqual(frame.source_platform, stored, platform);
+        assert.strictEqual(frame.role, 'external');
+        await globalRoom.next((m) => m.type === 'chat' && m.message === text);
+        const log = await logged(text);
+        assert.deepStrictEqual(log.map((x) => [x.platform, x.username]), [[stored, `Pat${stored}`]], `${platform} is in the public log`);
+        // The platform's deletion finds it by the same id.
+        const del = await deliver(envelope('openre.chat.deleted', { ...where, platform, ids: [ev.payload.id], writer: null, all: false }, { type: 'destination', id: DST }));
+        assert.strictEqual(del.body.outcome, 'deleted', `${platform}: ${del.text}`);
+        assert.strictEqual((await rows(text)).length, 0);
+    }
+    const platforms = require('../server/chat/platforms');
+    assert.deepStrictEqual(['goodgame', 'vaughnlive', 'newplace'].map((x) => [platforms.get(x).name, platforms.get(x).mark]), [['GoodGame', 'GG'], ['Vaughn Live', 'VA'], ['newplace', 'NE']],
+        'the mark and the name it is shown with: its own, else the general one');
+    // A streamer's hidden name of such a platform stays out of the room and is still logged.
+    await h.db.hideRelayUser({ channelId, platform: 'goodgame', externalUsername: 'Rude', action: 'hide', reason: 'test', createdBy: streamer.id });
+    assert.strictEqual((await deliver(line('rude on goodgame', { name: 'Rude', login: 'rude', id: 'gg-9' }, { platform: 'goodgame' }))).body.outcome, 'hidden');
+    assert.strictEqual((await rows('rude on goodgame')).length, 0);
+    assert.strictEqual((await logged('rude on goodgame'))[0].hidden_on_openvibe, true);
+    // A word that is never a platform is not taken for one.
+    assert.strictEqual((await deliver(line('from nowhere', {}, { platform: 'openvibe' }))).body.outcome, 'ignored:payload');
+});
+
+t('a writer named "[Twitch] Victim" on a platform not listed is not Twitch\'s Victim: a Twitch code proves nothing there', async () => {
+    const { createRelayClaims, relaySender, senderSql } = require('../server/archive/claims');
+    const claims = createRelayClaims(h.db, {});
+    const claimOf = () => h.db.get('SELECT verified_at FROM relay_name_claims WHERE platform = ? AND name_key = ?', ['twitch', 'victim']);
+    // Someone got a code for the Twitch name Victim, and cannot type as Victim on Twitch: they type it elsewhere, named so.
+    const { code } = await claims.issue({ subjectId: `usr_${'S'.repeat(26)}`, platform: 'twitch', name: 'Victim' });
+    for (const platform of ['vaughn-live', 'newplace']) {
+        const text = `proof ${code} on ${platform}`;
+        const r = await deliver(line(text, { name: '[Twitch] Victim', login: 'victim', id: `${platform}-spoof` }, { platform, destination_id: DST }));
+        assert.strictEqual(r.body.outcome, 'shown', `${platform}: an ordinary line, not a proof: ${r.text}`);
+        assert.strictEqual((await claimOf()).verified_at, null, `${platform}: the Twitch name is not proven`);
+    }
+    // In JavaScript and in SQL alike: the label names the platform only for a line that carries no platform word.
+    assert.deepStrictEqual(relaySender('vaughnlive', '[Twitch] Victim'), { platform: null, name: '[Twitch] Victim' });
+    assert.deepStrictEqual(relaySender('', '[Twitch] Victim'), { platform: 'twitch', name: 'Victim' });
+    assert.deepStrictEqual(relaySender('twitch', '[Twitch] Victim'), { platform: 'twitch', name: 'Victim' });
+    const s = senderSql('cm');
+    const read = async (sp, username) => { const r = await h.db.get(`SELECT ${s.platform} AS platform, ${s.key} AS key FROM (SELECT ?::text AS source_platform, ?::text AS username) cm`, [sp, username]); return [r.platform, r.key]; };
+    assert.deepStrictEqual(await read('vaughnlive', '[Twitch] Victim'), [null, '[twitch] victim']);
+    assert.deepStrictEqual(await read('newplace', '[Twitch] Victim'), [null, '[twitch] victim']);
+    assert.deepStrictEqual(await read(null, '[Twitch] Victim'), ['twitch', 'victim']);
+    assert.deepStrictEqual(await read('twitch', '[Twitch] Victim'), ['twitch', 'victim']);
+    const stored = await h.db.all(`SELECT ${s.platform} AS platform, ${s.key} AS key FROM chat_messages cm WHERE cm.message LIKE ?`, [`proof ${code} on %`]);
+    assert.deepStrictEqual(stored.map((r) => [r.platform, r.key]), [[null, '[twitch] victim'], [null, '[twitch] victim']], 'the stored lines read the same');
+    // The real Victim, on Twitch: the code proves the name.
+    assert.strictEqual((await deliver(line(`mine ${code}`, { name: 'Victim', login: 'victim', id: 'tw-victim' }))).body.outcome, 'left_out');
+    assert.ok((await claimOf()).verified_at, 'proven on Twitch');
+});
+
+t('a chat page hands the browser the catalogue\'s names of the platforms not listed: "From Vaughn Live", as the server says', async () => {
+    const page = await h.http('GET', '/');
+    assert.strictEqual(page.status, 200);
+    const block = /<script type="application\/json" id="ov-relay-names">([\s\S]*?)<\/script>/.exec(page.text);
+    assert.ok(block, 'the page carries the names');
+    assert.ok(block.index < page.text.indexOf('/web/relay-platforms.js'), 'before the list reads them');
+    const names = JSON.parse(block[1]);
+    assert.strictEqual(names.vaughnlive && names.vaughnlive.name, 'Vaughn Live');
+    assert.strictEqual(names.twitch, undefined, 'a listed platform keeps its own name');
+    // The browser's list, as the page runs it.
+    const vm = require('vm');
+    const sandbox = { document: { getElementById: (id) => (id === 'ov-relay-names' ? { textContent: block[1] } : null) } };
+    vm.runInNewContext(require('fs').readFileSync(require('path').join(__dirname, '../public/web/relay-platforms.js'), 'utf8'), sandbox);
+    const list = sandbox.OVRelayPlatforms;
+    assert.deepStrictEqual(['vaughnlive', 'newplace', 'goodgame'].map((x) => [list.get(x).name, list.get(x).mark]), [['Vaughn Live', 'VA'], ['newplace', 'NE'], ['GoodGame', 'GG']]);
+    assert.strictEqual(list.get('vaughnlive').name, require('../server/chat/platforms').get('vaughnlive').name, 'the browser and the server say the same');
+});
+
+t('actual-room: a Nostr stream\'s room is its naddr (OpenRestream allows 200): shown, logged whole, found by the log\'s room', async () => {
+    // OpenRestream names a zap.stream chat by its naddr (store/outputs.js: a room of up to 200; one relay's is ~142).
+    const bech = (n, seed) => Array.from({ length: n }, (_, i) => 'qpzry9x8gf2tvdw0s3jn54khce6mua7l'[(i * 7 + seed) % 32]).join('');
+    const ROOM = `naddr1${bech(136, 3)}`;
+    assert.strictEqual(ROOM.length, 142);
+    const r = await deliver(line('on nostr in its naddr room', { name: 'Nia', login: 'nia', id: 'ns-1' }, { platform: 'zap-stream', room: ROOM }));
+    assert.strictEqual(r.status, 200, r.text);
+    assert.strictEqual(r.body.outcome, 'shown', r.text);
+    await room.next((m) => m.type === 'chat' && m.message === 'on nostr in its naddr room');
+    assert.strictEqual((await rows('on nostr in its naddr room')).length, 1, 'one chat row');
+    const log = await logged('on nostr in its naddr room');
+    assert.deepStrictEqual(log.map((x) => [x.platform, x.external_channel, x.external_channel_name]), [['nostr', ROOM, ROOM]], 'one log row, its room whole');
+    // The log's room finds it (the API's relayChannel, the room's page), not cut to a shorter room.
+    const api = await h.http('GET', `/api/v1/archive/messages?scope=relay&platform=nostr&relayChannel=${encodeURIComponent(ROOM)}`);
+    assert.strictEqual(api.status, 200, api.text);
+    assert.deepStrictEqual(api.body.messages.map((m) => m.text), ['on nostr in its naddr room']);
+    // The producer's limit: 200 is taken, 201 is no room of OpenRestream's.
+    const at200 = `naddr1${bech(194, 5)}`;
+    assert.strictEqual((await deliver(line('on nostr at 200', { name: 'Nia', login: 'nia', id: 'ns-2' }, { platform: 'zap-stream', room: at200 }))).body.outcome, 'shown');
+    assert.strictEqual((await logged('on nostr at 200'))[0].external_channel, at200);
+    assert.strictEqual((await deliver(line('on nostr at 201', { name: 'Nia', login: 'nia', id: 'ns-3' }, { platform: 'zap-stream', room: `${at200}q` }))).body.outcome, 'ignored:payload');
+});
+
+t('bracket-name: a writer\'s own "[Twitch] Sam" on Vaughn Live is "[Twitch] Sam" in the room, the log and Global; GoodGame\'s Pat is Pat', async () => {
+    const say = (text, name, platform, id) => deliver(line(text, { name, login: name.toLowerCase().replace(/[^a-z]/g, ''), id }, { platform }));
+    assert.strictEqual((await say('sam on vaughn', '[Twitch] Sam', 'vaughn-live', 'va-sam')).body.outcome, 'shown');
+    assert.strictEqual((await say('pat on goodgame', 'Pat', 'goodgame', 'gg-pat')).body.outcome, 'shown');
+    // A GoodGame writer whose own name starts with the label keeps it: only the label added here comes off.
+    assert.strictEqual((await say('own label on goodgame', '[GoodGame] Pax', 'goodgame', 'gg-pax')).body.outcome, 'shown');
+    const stored = async (text) => (await rows(text)).map((x) => [x.source_platform, x.username]);
+    assert.deepStrictEqual(await stored('sam on vaughn'), [['vaughnlive', '[Twitch] Sam']]);
+    assert.deepStrictEqual(await stored('pat on goodgame'), [['goodgame', '[GoodGame] Pat']]);
+    assert.deepStrictEqual(await stored('own label on goodgame'), [['goodgame', '[GoodGame] [GoodGame] Pax']]);
+    const shown = async (text) => (await logged(text)).map((x) => [x.platform, x.username]);
+    assert.deepStrictEqual(await shown('sam on vaughn'), [['vaughnlive', '[Twitch] Sam']], 'the log shows the name whole');
+    assert.deepStrictEqual(await shown('pat on goodgame'), [['goodgame', 'Pat']]);
+    assert.deepStrictEqual(await shown('own label on goodgame'), [['goodgame', '[GoodGame] Pax']]);
+    // Live's relay: its "[Kick] LoudFan" is LoudFan; a raw "[VIP] Fan" on Twitch is the person's own name.
+    await h.db.logRelayMessage({ platform: 'kick', username: '[Kick] LoudFan', message: 'live labelled kick' });
+    await h.db.logRelayMessage({ platform: 'twitch', username: '[VIP] Fan', message: 'live vip twitch' });
+    assert.deepStrictEqual(await shown('live labelled kick'), [['kick', 'LoudFan']]);
+    assert.deepStrictEqual(await shown('live vip twitch'), [['twitch', '[VIP] Fan']]);
+    // Global's first page (server/web/pages.js) names them the same.
+    const page = await h.http('GET', '/');
+    assert.strictEqual(page.status, 200);
+    const named = (text) => {
+        const at = page.text.indexOf(`>${text}<`);
+        assert.ok(at > 0, `${text} is on Global`);
+        const li = page.text.lastIndexOf('<li', at);
+        return (/data-relay-name="([^"]*)"/.exec(page.text.slice(li, at)) || [])[1];
+    };
+    assert.strictEqual(named('sam on vaughn'), '[Twitch] Sam');
+    assert.strictEqual(named('pat on goodgame'), 'Pat');
+    assert.strictEqual(named('own label on goodgame'), '[GoodGame] Pax');
+});
+
 t('each chat\'s state is kept for /ready, and a stopped chat leaves it', async () => {
     const st = (state, error = null) => deliver(envelope('openre.chat.status', { ...where, state, error }, { type: 'destination', id: DST }));
     assert.strictEqual((await st('reconnecting', 'Twitch closed the connection.')).body.outcome, 'noted');

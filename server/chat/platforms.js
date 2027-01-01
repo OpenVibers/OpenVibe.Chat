@@ -12,7 +12,46 @@ const frozen = () => require('../db/frozen-rs');
 const gone = (v) => frozen().gone(v);
 
 const canon = (v, opt) => (gone(v) ? '' : list.canon(v, opt));
-const get = (v) => (gone(v) ? null : list.get(v));
+// OpenRestream's catalogue, the one list of every OpenVibe site (openvibe-sdk/platforms): it names a platform that is not
+// listed here yet, and spells some by its own id ('zap-stream', 'vk-video-live', 'nimo-tv').
+const catalogue = () => require('openvibe-sdk/platforms');
+/** A platform's entry; one not listed here takes its name and colour from the catalogue when it has one. */
+function get(v) {
+    if (gone(v)) return null;
+    const e = list.get(v);
+    const c = e && e.unlisted ? catalogue().get(e.id) : null;
+    return c ? { ...e, name: c.name, colour: c.colour || '' } : e;
+}
+/**
+ * The id Chat stores for a platform word of the catalogue (OpenRestream's lines): a listed spelling; else the catalogue's
+ * place, by its id, name or other spellings, when one of them is listed ('zap-stream' → 'nostr'); else the word as a new
+ * id, with what an id here cannot hold left out ('vaughn-live' → 'vaughnlive'). '' for a word that is never a platform.
+ */
+function fromCatalogue(v) {
+    if (gone(v)) return '';
+    const c = canon(v) ? null : catalogue().get(String(v == null ? '' : v).trim());
+    for (const w of c ? [c.id, c.name, ...c.aka] : [v]) { const id = canon(w); if (id) return id; }
+    const word = c ? c.id : v;
+    return canon(word, { unknown: true }) || canon(list.fold(word).replace(/[^a-z0-9]/g, ''), { unknown: true });
+}
+/**
+ * The catalogue's places this list does not hold yet, by the id Chat keeps for their lines (fromCatalogue): { id: { name,
+ * colour? } }. The browser's list (public/web/relay-platforms.js) cannot read the catalogue, so each chat page hands it
+ * these (server/web/layout.js), and a line of Vaughn Live wears "From Vaughn Live" there as it does here. Read again only
+ * when the catalogue is a newer one.
+ */
+let handed = null;
+function unlistedNames() {
+    const all = catalogue().all();
+    if (handed && handed.all === all) return handed.out;
+    const out = {};
+    for (const c of all) {
+        const id = fromCatalogue(c.id), e = id ? list.get(id) : null;
+        if (e && e.unlisted && !out[id]) out[id] = { name: c.name, ...(c.colour ? { colour: c.colour } : {}) };
+    }
+    handed = { all, out };
+    return out;
+}
 const nameOf = (v) => { const e = get(v); return e ? e.name : String(v || ''); };
 const lit = (s) => `'${String(s).replace(/'/g, "''")}'`;
 
@@ -59,4 +98,4 @@ async function seen(db, now = Date.now()) {
 }
 seen.reset = () => { seenAt = 0; seenIds = null; };
 
-module.exports = { LIST: list.LIST, canon, get, nameOf, spellings: list.spellings, nameKey: list.nameKey, tagOf: list.tagOf, fold: list.fold, sqlCanon, sqlSpelled, sqlSpellings, seen };
+module.exports = { LIST: list.LIST, canon, get, fromCatalogue, unlistedNames, nameOf, spellings: list.spellings, nameKey: list.nameKey, tagOf: list.tagOf, fold: list.fold, sqlCanon, sqlSpelled, sqlSpellings, seen };
