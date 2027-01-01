@@ -12,7 +12,8 @@
  *   - a relayed Twitch or Kick name the room showed: openre_lines keeps each line's platform writer id for a day; or
  *   - an OpenVibe person whose own Twitch or Kick account wrote in this stream, linked and shown in chats: Network's
  *     /internal/identity/chatters answers only those (in_chats on), so a name that only looks the same is never taken.
- * A hidden or held line by itself is no act and sends nothing.
+ * A hidden or held line by itself is no act and sends nothing. A relayed name of any other platform (YouTube, Telegram,
+ * one only OpenRestream's catalogue knows) is banned here only: whoever acted is told so quietly, once in six hours.
  *
  * Sent after the act's own write, never waited for, tried three times while OpenRestream is away, in order for one person.
  * What a platform refused (not connected, no right to moderate) is told quietly to the person who acted, in OpenRestream's
@@ -93,6 +94,23 @@ function tellPerson(chatServer, userId, message) {
     }
 }
 
+/**
+ * A relayed name of a platform Ban once does not reach: told quietly to whoever acted, by the platform's own name (the
+ * catalogue's for one Chat does not list, server/chat/platforms.js), once in six hours for the same platform. → what was told.
+ */
+function onlyHere(chatServer, userId, platform, now = Date.now()) {
+    const platforms = require('./platforms');
+    const id = platforms.canon(platform, { unknown: true }) || platforms.fromCatalogue(platform);
+    if (!id) return null;
+    const key = `${userId}|${id}|only_here`;
+    if (now - (told.get(key) || 0) < TOLD_MS) return null;
+    told.set(key, now);
+    if (told.size > 2000) told.delete(told.keys().next().value);
+    const message = `Done here, not on ${platforms.nameOf(id).slice(0, 60)}: Ban once counts only on Twitch and Kick.`;
+    tellPerson(chatServer, userId, message);
+    return message;
+}
+
 /** OpenRestream's answer: each place we asked for that was not done, told once in six hours. → what was told, or null. */
 function heard(answer, asked, userId, chatServer, now = Date.now()) {
     const places = (answer && Array.isArray(answer.places) ? answer.places : [])
@@ -134,7 +152,7 @@ async function send(std, subject, body, userId, chatServer) {
  * An act in a stream's room, after its own write. act: 'ban' | 'timeout' | 'lift'; seconds for a time-out; reason as
  * typed; by: who acted ({ id }); streamId and/or channelId: where; target: { user } (an OpenVibe person) or
  * { platform, name } (a relayed one). → a promise of why it stayed here ('off', 'global', 'no_right', 'unknown',
- * 'no_stream') or what OpenRestream did ('carried', 'refused', 'declined', 'away'). Never throws; nobody awaits it.
+ * 'no_stream', 'elsewhere': a relayed name of another platform, told quietly) or what OpenRestream did ('carried', 'refused', 'declined', 'away'). Never throws; nobody awaits it.
  */
 function carry(a) {
     // In the order they were made, one after the other for the same person: a lift never overtakes a ban still retried.
@@ -157,6 +175,8 @@ async function carryNow({ act, seconds = null, reason = '', by, streamId = null,
         if (!(await out.settingsOf(channel.user_id)).banOnce) return 'off';
         const mine = Number(by.id) === Number(channel.user_id) || !!await ctx.isChannelModerator(by.id, channel.id);
         if (!mine) return 'no_right';
+        const pf = String(target.platform || '').toLowerCase();
+        if (!target.user && target.name && pf && !PLATFORMS.includes(pf)) { onlyHere(chatServer, by.id, target.platform); return 'elsewhere'; }
         const [owner, actor] = await Promise.all([ctx.getUserById(channel.user_id), by.username ? by : ctx.getUserById(by.id)]);
         if (!owner || !owner.subject_id) return 'unknown';
         let person = [];
@@ -165,8 +185,8 @@ async function carryNow({ act, seconds = null, reason = '', by, streamId = null,
             if (!stream || !target.user.subject_id || target.user.subject_id === owner.subject_id) return 'unknown';
             person = await linked(stream.id, target.user.subject_id);
             std = await out.openreStreamOf(stream.id);
-        } else if (PLATFORMS.includes(String(target.platform || '').toLowerCase()) && target.name) {
-            const hit = await relayed(channel, String(target.platform).toLowerCase(), String(target.name));
+        } else if (PLATFORMS.includes(pf) && target.name) {
+            const hit = await relayed(channel, pf, String(target.name));
             if (hit) { person = [hit.account]; std = hit.std || await out.openreStreamOf(hit.streamId); }
         }
         if (!person.length) return 'unknown';
