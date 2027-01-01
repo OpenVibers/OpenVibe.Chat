@@ -245,6 +245,13 @@ function mockWire(realHistory = false) {
                 await view(toggle + '.click(), ' + toggle + '.click()');
                 await view('Promise.all(' + room + '.getAnimations({ subtree: true }).map((a) => a.finished))');
                 assert.deepEqual(await view(visible), [true, true, true, true, true], 'pressed twice while closing: open');
+                // A jump to one of its lines while it is closing keeps it open.
+                await view('receiveChat(' + JSON.stringify({ ...wire('global', 797, 'A reply while it closes'),
+                    reply_to: { id: parentId, username: 'Speaker', message: 'A room message' } }) + ')');
+                await view(toggle + ".click(), document.querySelector('[data-id=\"797\"] .oc-reply-to').click()");
+                await view('Promise.all(' + room + '.getAnimations({ subtree: true }).map((a) => a.finished))');
+                assert.deepEqual(await view(visible), [true, true, true, true, true], 'a jump while closing: open');
+                await view("receiveChat({type:'delete-messages',ids:[797]})");
                 await view("document.documentElement.dataset.ovMotion = 'off'");
                 await view(toggle + '.click()');
                 await view('receiveChat(' + JSON.stringify(wire('room', 800, 'A room message after true Global rows')) + ')');

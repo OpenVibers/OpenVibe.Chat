@@ -324,7 +324,7 @@
       var card = cardOf(row);
       if (isFolded(row)) foldLine().querySelector('details').open = true;
       // Every caller is a jump to this line. The newest of a fold is on screen but cut after three lines: it opens too.
-      if (card && card.hasAttribute('data-room-fold') && (row.hidden || !card.hasAttribute('data-expanded'))) {
+      if (card && card.hasAttribute('data-room-fold') && (row.hidden || card.__closing || !card.hasAttribute('data-expanded'))) {
         setExpanded(card, true, false);
       }
     }
