@@ -37,7 +37,7 @@ const { window, document } = parseHTML(`<!doctype html><html><body><div data-oc-
 const shown = [];
 window.OpenVibeUserCard = { init() {}, show(handle) { shown.push(handle); } };
 window.matchMedia = () => ({ matches: false, addEventListener() {}, addListener() {} });
-const ctx = vm.createContext({ window, document, navigator: { userAgent: 'node' }, location: { href: 'https://openvibe.chat/', pathname: '/' }, console, setTimeout, clearTimeout, MutationObserver: window.MutationObserver });
+const ctx = vm.createContext({ window, document, navigator: { userAgent: 'node' }, location: { href: 'https://openvibe.chat/', pathname: '/' }, console, setTimeout, clearTimeout, MutationObserver: window.MutationObserver, Event: window.Event });
 ctx.window = window;
 for (const k of ['OpenVibeUserCard', 'matchMedia', 'HTMLDialogElement']) ctx[k] = window[k];
 vm.runInContext(SHELL, ctx);
