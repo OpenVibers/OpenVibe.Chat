@@ -34,12 +34,16 @@ const madeBeforeOut = (scope, s) => `EXISTS (SELECT 1 FROM archive_room_offs nf 
         AND (pm.channel_user_id = oc.user_id OR pm.stream_id IN (SELECT st.id FROM ctx_streams st WHERE st.channel_id = oc.id OR st.user_id = oc.user_id))
         AND ov_ts(pm.timestamp) <= ov_ts(${s}.updated_at)))`;
 
-/** The note as stored (raw) and as it may be read and built on (prior: null when made before such a press). */
+/**
+ * The note as stored (raw) and as it may be read and built on (prior: null when made before such a press). One question for
+ * both: asked apart, forgetOut() could delete the note in between, and the copy already in hand passed for a clean one.
+ */
 async function read(scope, subjectId) {
-    const raw = await db.getChatAiSummary(scope, subjectId, 'rolling');
-    if (!raw) return { raw: null, prior: null };
-    const out = await db.get(`SELECT ${madeBeforeOut(scope, 's')} AS out FROM chat_ai_summaries s WHERE s.id = ?`, [raw.id]);
-    return { raw, prior: out && out.out ? null : raw };
+    const row = await db.get(`SELECT s.*, ${madeBeforeOut(scope, 's')} AS made_before_out FROM chat_ai_summaries s
+        WHERE s.scope = ? AND s.subject_id = ? AND s."window" = 'rolling'`, [scope, subjectId]);
+    if (!row) return { raw: null, prior: null };
+    const { made_before_out: out, ...raw } = row;
+    return { raw, prior: out ? null : raw };
 }
 const shown = async (scope, subjectId) => (await read(scope, subjectId)).prior;
 

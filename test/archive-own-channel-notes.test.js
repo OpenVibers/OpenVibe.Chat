@@ -121,6 +121,24 @@ t('out, with every job in flight: nothing of the channel is read anywhere, for a
     assert.strictEqual(JSON.stringify(await db.getChatAiSummary('user', bystander.id, 'rolling')), bystanderNote, "another person's note does not change");
 });
 
+t('out: a card read while the background forgets the note shows nothing of the channel', async () => {
+    const get = db.get, stored = db.getChatAiSummary; let between = null;
+    // The first time the read has the note in hand, another worker forgets it (forgetOut) before the read goes on.
+    const then = (ask) => async (...args) => {
+        const row = await ask(...args);
+        if (!between && row && row.scope === 'user') {
+            between = await db.all("SELECT * FROM chat_ai_summaries WHERE scope = 'user' AND subject_id = ?", [viewer.id]);
+            await db.run("DELETE FROM chat_ai_summaries WHERE scope = 'user' AND subject_id = ?", [viewer.id]);
+        }
+        return row;
+    };
+    db.get = then(get); db.getChatAiSummary = then(stored);
+    try { assert.strictEqual(await chatAi.getUserInsight(viewer.id, { viewerId: viewer.id }), null, 'before, during or after: none'); } finally { db.get = get; db.getChatAiSummary = stored; }
+    assert.ok(Array.isArray(between) && between.length === 1, 'the note went away during the read');
+    const cols = Object.keys(between[0]);
+    await db.run(`INSERT INTO chat_ai_summaries (${cols.map((c) => `"${c}"`).join(', ')}) VALUES (${cols.map(() => '?').join(', ')})`, cols.map((c) => (between[0][c] && typeof between[0][c] === 'object' && !(between[0][c] instanceof Date) ? JSON.stringify(between[0][c]) : between[0][c])));
+});
+
 t('made again: a job starts from the lines that are left, not the old note; forgetOut() deletes the rest a page at a time', async () => {
     assert.strictEqual(await chatAi._refreshUser(viewer.id), true, 'the old note is none to the job: it writes over it');
     assert.strictEqual(words(await READERS[0][1](viewer)), 'birch bark');
