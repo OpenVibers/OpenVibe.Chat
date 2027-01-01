@@ -117,7 +117,7 @@ t('out, with every job in flight: nothing of the channel is read anywhere, for a
     assert.strictEqual(await kept(), stillStored, 'nothing was written over the notes');
     await expect('out', 'none');
     const page = await fetch(`${h.base}/logs/mine/room/openvibe/${chA}`, { headers: { cookie: `ov_token=${owner.token}` } });
-    assert.ok((await page.text()).includes('the AI reads them no more and forgets what it learned from them.'), 'the page says so');
+    assert.ok((await page.text()).includes('The AI reads them no more, and the AI forgets what it read there.'), 'the page says so');
     assert.strictEqual(JSON.stringify(await db.getChatAiSummary('user', bystander.id, 'rolling')), bystanderNote, "another person's note does not change");
 });
 

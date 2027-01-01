@@ -106,6 +106,8 @@ async function start() {
         .then(() => require('./ai/forget-words').catchUpDeleted(db))
         .then((n) => { if (n) console.log(`[ChatAI] forgot ${n} line(s) deleted before`); })
         .catch((e) => console.warn('[ChatAI] forgetting lines deleted before failed:', e.message));
+    // A channel taken out of the log leaves what the AI learned from it, a batch at a time (server/ai/forget-room.js).
+    require('./ai/forget-room').start(db);
     require('./ai/person-memory').start();
     // Workspace rooms' queues (server/rooms/workspace.js): the OpenVibe.Actor tasks they started, followed every 10 s.
     require('./rooms/workspace').start();

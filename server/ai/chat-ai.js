@@ -211,12 +211,16 @@ async function getVerifiedGlobalSummary() {
 // words of a line taken out of the log while the AI was answering are dropped here, and the timeline is merged onto the
 // summary as it is now, so a removal that came in meanwhile is not undone. Answers the memory as kept.
 //
-// It writes only if every line it read may still be read: a person may have turned AI off meanwhile, or a proven relayed name
-// its notes. The rows are read again first, in this transaction, the relayed names' claims FOR SHARE (a choice saved now waits
+// It writes only if every line it read may still be read: a person may have turned AI off meanwhile, a proven relayed name
+// its notes, or a channel's owner taken the channel out of the log. The rows are read again first, in this transaction, the relayed names' claims FOR SHARE (a choice saved now waits
 // for it to end; a removal takes the claim before the summary too, so the order is the same). A row gone, or a read that
 // failed, writes nothing and answers null: the next pass reads without it.
 // events: a pass may narrow the new moments first (Global keeps only those that cite one of the lines it read).
-async function _saveSummary(scope, subjectId, window, { rows, startedAt, parsed, priorMemory, now, newCount, fields, events = (x) => x }) {
+// prior: the summary as the run read it, when the AI was handed its memory and moments (a channel's run). If it was emptied
+// or written again since (server/ai/forget-room.js empties a channel summary that read a channel taken out of the log;
+// another run may have saved meanwhile), the answer may echo words that are gone now: nothing is written, and the next run
+// starts from the summary as it is.
+async function _saveSummary(scope, subjectId, window, { rows, startedAt, parsed, priorMemory, prior = null, now, newCount, fields, events = (x) => x }) {
     const nowIso = _sqlTime(now);
     return await db.transaction(async () => {
         if ((await consent.roomRows(rows, { lock: true })).length !== rows.length) return null;
@@ -225,7 +229,12 @@ async function _saveSummary(scope, subjectId, window, { rows, startedAt, parsed,
         // nothing (the press empties the channel's summary under this lock, server/archive/mine.js forgetChannelAi).
         if (scope !== 'room' && await db.get(`SELECT 1 AS out FROM chat_messages cm WHERE cm.id = ANY(?) AND NOT ${liveChannelOn('cm')} LIMIT 1`,
             [rows.map((r) => Number(r.id)).filter(Number.isSafeInteger)])) return null;
+        // A channel taken out of the log while the AI answered (server/ai/forget-room.js): what it read there is not kept. A
+        // chat copy whose log line has not come yet matches nothing here; the worker forgets it once the log line comes.
+        if (scope !== 'room' && await require('./forget-room').readOut(db, rows)) return null;
         const fresh = await db.getChatAiSummary(scope, subjectId, window);
+        if (prior && (!fresh || Number(fresh.last_message_id || 0) < Number(prior.last_message_id || 0)
+            || String(fresh.updated_at) !== String(prior.updated_at))) return null;
         const added = g.timeline(events(_stampAdditions(parsed.timeline, nowIso, now)));
         const learned = g.text(parsed.memory || '');
         await db.addChatTimelineEvents(scope, subjectId, added);
@@ -434,7 +443,7 @@ async function _refreshChannel(channel) {
 
     const newCount = _newSince(rows, prior);
     const learned = await _saveSummary('channel', subjectId, 'rolling', {
-        rows, startedAt, parsed, priorMemory, now, newCount,
+        rows, startedAt, parsed, priorMemory, prior, now, newCount,
         fields: { last_message_id: Number(channel.max_id) || (rows[rows.length - 1] || {}).id || 0, window_label: windowLabel, window_start: windowStart },
     });
     if (learned === null) return false;
@@ -608,9 +617,11 @@ async function _refreshRelayUser(ru) {
         window_label: has24h ? 'past 24h' : 'recent',
         window_start: has24h ? dayStart : null,
         window_end: nowIso,
-    }, () => outNotes.mayWrite('relay', ru.id, seen, dayRows));
-    // The name's lines were taken out of the log meanwhile, or a channel it spoke in: these notes are not kept.
-    if (!written) return false;
+    }, { readOut: () => require('./forget-room').readOut(db, dayRows), mayWrite: () => outNotes.mayWrite('relay', ru.id, seen, dayRows) });
+    // readOut: a chat copy it read whose log line came meanwhile, of a channel taken out of the log (server/ai/forget-room.js),
+    // was readable only because its log line had not come yet; those notes are not kept either. mayWrite: nor when a line it
+    // read, or the notes it began from, is of an OpenVibe.Live channel taken out meanwhile (server/ai/out-channel-notes.js).
+    if (!written) return false;   // the name's lines were taken out of the log meanwhile: these notes are not kept
     // Turned off while the AI wrote, or off and back again (a new since: this write read lines and notes from before the off):
     // the owner's delete may have run before this write, so delete again.
     const ended = await notes.stateOf(ru.platform, ru.username);
