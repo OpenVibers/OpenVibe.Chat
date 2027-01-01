@@ -359,7 +359,7 @@ router.patch('/messages/:id', requireAuth, limits('chat.message.edit', { minute:
         const held = why || retract.length ? { why: why || 'word', user_id: req.user.id, anon_id: null } : null;
         if (held) await chatServer.takeOff([...retract, ...(why ? [id] : [])], held, room);
         if (why && room) await chatServer.broadcastToChannelRoom(message.channel_user_id, message.stream_id, frame, { held });
-        if (why) await chatServer.broadcastGlobal(frame, { held });
+        if (why) await chatServer.broadcastGlobal(frame, { held, room });   // a room's line stays its streamer's to decide
         else if (!shown) await chatServer.broadcastGlobal({ type: 'delete-messages', ids: [id] });
         else await chatServer.broadcastGlobal(frame);
         return res.json({ message });

@@ -84,6 +84,21 @@ t('a caught line waits for the streamer: red for them and their moderator, nothi
     for (const ws of [w, host, helper, a, aGlobal, viewer, viewerGlobal]) ws.close();
 });
 
+t('a room\'s line edited into a caught word: red for the streamer, only gone for an admin in Global', async () => {
+    const at = { streamId: stream };
+    const [w, host, aGlobal] = [await join('198.51.100.65', writer, at), await join('198.51.100.66', streamer, at), await join('198.51.100.67', admin)];
+    w.sendJson({ type: 'chat', message: 'an ordinary line to edit' });
+    const { id } = await w.next((x) => x.type === 'chat' && x.message === 'an ordinary line to edit');
+    await aGlobal.next((x) => x.type === 'chat' && x.id === id);
+    const text = `edited ${mean}`;
+    const r = await h.http('PATCH', `/api/chat/messages/${id}`, { token: writer.token, body: { message: text } });
+    assert.strictEqual(r.status, 200);
+    assert.deepStrictEqual((await host.next((x) => x.type === 'chat_edited' && x.id === id)).held, { why: 'word' });
+    await aGlobal.next((x) => x.type === 'delete-messages' && x.ids.includes(id));
+    assert.ok(await aGlobal.quiet((x) => JSON.stringify(x).includes(mean)), 'the new words never reach an admin in Global');
+    for (const ws of [w, host, aGlobal]) ws.close();
+});
+
 t('a relayed line the nudge catches is the streamer\'s the same way', async () => {
     const saved = await h.db.saveChatMessage({ stream_id: stream, channel_user_id: streamer.id, username: 'twitchfan', message: `relayed ${mean}`, source_platform: 'twitch' });
     const id = Number(saved.lastInsertRowid), row = await h.db.get('SELECT held, is_deleted FROM chat_messages WHERE id = ?', [id]);
