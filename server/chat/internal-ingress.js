@@ -570,6 +570,11 @@ async function deliverModeration(chatServer, b, result) {
             chatServer._now ? chatServer._now() : Date.now()).catch(() => null);
         if (hit) await helpNotice.tell(chatServer, hit).catch(() => console.warn('[HelpNotice] not told'));
     }
+    // A relayed name banned from a channel (not only hidden) by the streamer or their moderator: ban once (./ban-once.js), not awaited.
+    if (b.action === 'relay-hide' && b.mode === 'ban' && result.changes && b.channel_id && b.created_by) {
+        require('./ban-once').carry({ act: 'ban', reason: b.reason || '', by: { id: b.created_by }, channelId: b.channel_id,
+            target: { platform: b.platform, name: b.external_username }, chatServer });
+    }
     if (b.action === 'disconnect') { await ctx.invalidateBans(); return chatServer.disconnectUser({ userId: b.user_id, ip: b.ip, streamId: b.stream_id }); }
     if (['approve-ip-messages', 'deny-ip-messages', 'review-pending-ip'].includes(b.action) && b.channel_id) ctx.invalidateApprovals(b.channel_id);
 }
