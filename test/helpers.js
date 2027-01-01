@@ -145,6 +145,8 @@ async function boot({ env = {} } = {}) {
     // The person's friends on the Network (plan §AB.51): subject -> the subjects they are mutual
     // friends with, and the names Network gives for a subject (identity resolve).
     const netFriends = { circle: new Map(), names: new Map(), calls: [], down: false };
+    // Known in stream chats (Network server/identity/in-chats.js): '<platform>:<id>' -> subject, linked and shown only.
+    const netChatters = { people: new Map(), calls: [] };
     netIdentity.userId = (subject) => {
         const key = String(subject || '');
         if (!netIdentity.ids.has(key)) netIdentity.ids.set(key, 4000 + netIdentity.ids.size + 1);
@@ -222,6 +224,16 @@ async function boot({ env = {} } = {}) {
             const subject = url.searchParams.get('subject') || '';
             netFriends.calls.push(subject);
             return res.end(JSON.stringify({ subject, friends: netFriends.circle.get(subject) || [] }));
+        }
+        if (req.url === '/internal/identity/chatters') {
+            const v = serviceAuth2(req.headers.authorization);
+            if (!v.ok) { res.statusCode = 401; return res.end(JSON.stringify({ error: v.code })); }
+            if (!(v.claims.cap || []).includes('identity.subject.resolve')) { res.statusCode = 403; return res.end(JSON.stringify({ error: 'capability.denied' })); }
+            let body = {}; try { body = JSON.parse(raw || '{}'); } catch { body = {}; }
+            netChatters.calls.push(body);
+            const people = {};
+            for (const id of (Array.isArray(body.ids) ? body.ids : [])) if (netChatters.people.has(`${body.platform}:${id}`)) people[id] = netChatters.people.get(`${body.platform}:${id}`);
+            return res.end(JSON.stringify({ people }));
         }
         if (req.url === '/internal/identity/resolve-batch') {
             const v = serviceAuth2(req.headers.authorization);
@@ -521,6 +533,7 @@ async function boot({ env = {} } = {}) {
         setTerms(doc) { netTerms.doc = doc; },
         netIdentity,
         netFriends,
+        netChatters,
         userSeq: 0,
         /** Add a Live user (projection row) with a browser token; returns { id, token, ...row }. */
         addUser(username, { role = 'user', subject = null, created_at = sqliteNow(-30 * 86400e3), apiScopes = null, is_owner = 0, display_name = null } = {}) {

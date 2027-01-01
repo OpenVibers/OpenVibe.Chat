@@ -16,6 +16,8 @@
  * is a line its writer edits (message-edits.js takeBack: the platforms cannot change a line, so the old words go and the
  * corrected line stays on OpenVibe), and every line of a person who deletes their account (account-data.js erase). A
  * deletion not told yet is kept until it is told (flush never prunes it). No words are kept or logged here.
+ * A streamer who also shows their Twitch, Kick or YouTube chat here reads their own copy back from it: isOwnCopy knows it
+ * (internal-ingress.js leaves it out of the room and of the public log).
  */
 const config = require('../config');
 const db = require('../db/database');
@@ -43,17 +45,20 @@ function client() {
 const post = (json) => client().json({ service: 'openre', baseUrl: config.openre.url, audience: 'openvibe.openre', method: 'POST',
     path: '/api/v1/chat/lines', json, idempotent: true, retries: 1 });
 
-/** A streamer's setting: { on, anons }. No row: off, anons yes. */
+/** A streamer's setting: { on, anons, banOnce } (banOnce: ./ban-once.js). No row: off, anons yes, ban once off. */
 async function settingsOf(userId) {
-    const row = userId ? await db.get('SELECT enabled, anons FROM one_chat_settings WHERE channel_user_id = ?', [Number(userId)]) : null;
-    return { on: !!(row && row.enabled), anons: row ? !!row.anons : true };
+    const row = userId ? await db.get('SELECT enabled, anons, ban_once FROM one_chat_settings WHERE channel_user_id = ?', [Number(userId)]) : null;
+    return { on: !!(row && row.enabled), anons: row ? !!row.anons : true, banOnce: !!(row && row.ban_once) };
 }
 /** One statement: a field left out keeps what the row has, also when two saves meet. */
-async function saveSettings(userId, { on, anons }) {
-    const [e, a] = [on === undefined ? null : !!on, anons === undefined ? null : !!anons];
-    await db.run(`INSERT INTO one_chat_settings (channel_user_id, enabled, anons, updated_at) VALUES (?, COALESCE(?::boolean, false), COALESCE(?::boolean, true), ov_now())
+async function saveSettings(userId, { on, anons, ban_once: banOnce }) {
+    const b = (v) => (v === undefined ? null : !!v);
+    const [e, a, m] = [b(on), b(anons), b(banOnce)];
+    await db.run(`INSERT INTO one_chat_settings (channel_user_id, enabled, anons, ban_once, updated_at)
+        VALUES (?, COALESCE(?::boolean, false), COALESCE(?::boolean, true), COALESCE(?::boolean, false), ov_now())
         ON CONFLICT (channel_user_id) DO UPDATE SET enabled = COALESCE(?::boolean, one_chat_settings.enabled),
-            anons = COALESCE(?::boolean, one_chat_settings.anons), updated_at = excluded.updated_at`, [Number(userId), e, a, e, a]);
+            anons = COALESCE(?::boolean, one_chat_settings.anons), ban_once = COALESCE(?::boolean, one_chat_settings.ban_once),
+            updated_at = excluded.updated_at`, [Number(userId), e, a, m, e, a, m]);
 }
 async function keepsMine(userId) {
     return !!(userId && await db.get('SELECT 1 AS x FROM one_chat_keep_home WHERE user_id = ?', [Number(userId)]));
@@ -111,6 +116,28 @@ async function takeBack(ids, at = Date.now()) {
     if (list.length) await db.run('UPDATE one_chat_out SET deleted_at = ? WHERE message_id = ANY(?) AND deleted_at IS NULL', [at, list]);
 }
 
+// OpenRestream writes "name: words" (name cut at 25, "name (OpenVibe): words" where the platform allows it, "→ name" before a
+// reply, a link as "[link]", several lines gathered with " · "), so a copy is known by a name and the words up to a link.
+const COPY_MS = 3 * 60_000;
+const LINK = /\b(?:https?:\/\/|www\.)\S+|\b[a-z0-9-]+(?:\.[a-z0-9-]+)+\b/i;
+const flat = (s) => String(s || '').replace(/\s+/g, ' ').trim().toLowerCase();
+const opening = (s, n) => [...flat(s)].slice(0, n).join('').trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+/**
+ * A line a platform's chat brought back: is it one we put there a moment ago? Only when the platform says the channel's own
+ * account wrote it, or cannot say who owns the room (owns is not false): the same words from anybody else are theirs.
+ */
+async function isOwnCopy({ streamId, text, owns, now = Date.now() }) {
+    if (!available() || owns === false || !streamId || !text || !String(text).includes(': ')) return false;
+    const rows = await db.all(`SELECT m.username, m.message FROM one_chat_out o JOIN chat_messages m ON m.id = o.message_id
+        WHERE m.stream_id = ? AND o.at > ? ORDER BY o.at DESC LIMIT 300`, [Number(streamId), now - COPY_MS]);
+    const said = flat(text);
+    return rows.some((r) => {
+        const words = String(r.message || '').split(LINK)[0];
+        return new RegExp(`(?:^|: | · )${opening(r.username || 'someone', 25)}(?: \\([^)]{1,40}\\))?: (?:→ .{1,25} )?${opening(words, 40)}`).test(said);
+    });
+}
+
 /** The deletions OpenRestream was not told yet, 100 a request. → how many it took. */
 async function flush({ now = Date.now() } = {}) {
     if (!available()) return 0;
@@ -130,4 +157,4 @@ function start({ intervalMs = FLUSH_MS, log = console } = {}) {
 }
 function stop() { if (timer) clearInterval(timer); timer = null; }
 
-module.exports = { available, offer, takeBack, flush, settingsOf, saveSettings, keepsMine, setKeepMine, start, stop };
+module.exports = { available, offer, isOwnCopy, takeBack, flush, settingsOf, saveSettings, keepsMine, setKeepMine, openreStreamOf, start, stop };

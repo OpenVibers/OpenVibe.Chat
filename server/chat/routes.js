@@ -415,8 +415,11 @@ router.post('/send', requireAuth, limits('chat.message.send', { minute: 20, hour
         }
 
         const chatServer = require('./chat-server');
-        if (carriesFiles && !permissions.can(req.user, 'staff.moderation.bypass') && require('./global-standard').isWall(text)) {
-            return res.status(400).json({ error: 'The message does not follow the Global Chat rules.' });
+        // A wall is refused here as over the socket (chat-server _chatRulesBlock), with or without files: until 01-01 only a
+        // line with files was, so a bot's text-only wall reached every Global socket (history hid it only afterwards).
+        // Words are not refused: what nobody may say is held below (globalRuns), as over the socket.
+        if (!permissions.can(req.user, 'staff.moderation.bypass') && require('./global-standard').isWall(text)) {
+            return res.status(400).json({ error: 'That message was not sent: global chat does not allow walls of symbols or one thing repeated. Say it in words.' });
         }
         const attachments = await globalFiles.resolve(req.body?.attachments, req.user.subject_id);
         // Cosmetics are Live's and only decorate the line: wait for them briefly, never for a slow or

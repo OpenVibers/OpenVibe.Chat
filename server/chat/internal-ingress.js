@@ -174,6 +174,8 @@ async function writeMessage(b, req) {
     if (b.source_platform) {
         const sender = relaySender(b.source_platform, b.username);
         if (await isClaimProof(sender.platform, sender.name, b.message, { via: 'chat', stream: b.stream_id, owns: b.owns_channel })) return { suppressed: true };
+        // One chat everywhere put this line there itself (one-chat-out.js): it is in the room already.
+        if (await require('./one-chat-out').isOwnCopy({ streamId: b.stream_id, text: b.message, owns: b.owns_channel })) return { suppressed: true };
         // The same platform line from Live's relay and from OpenRestream (relay-twins.js): the second copy is left out.
         if ((b.message_type || 'chat') === 'chat') {
             const first = await twins.second({ kind: 'line', streamId: b.stream_id, platform: b.source_platform, username: b.username, text: b.message, from: req.principal.sub, id: b.key });
@@ -537,8 +539,10 @@ async function writeModeration(b, req) {
     else if (b.action === 'relay-log') {
         // The other way's log copy came first: this one is left out, and OpenRestream's half is told which row stands, so
         // the platform's deletion takes it out of the log (openre-lines.js).
-        const first = await twins.second({ kind: 'log', streamId: b.stream_id, platform: b.platform, username: b.username, text: b.message, from: req.principal.sub, id: b.key });
-        if (first) result = { changes: 0, lastInsertRowid: req.principal.sub === 'openre' ? twins.messageOf(first) : null };
+        const own = await require('./one-chat-out').isOwnCopy({ streamId: b.stream_id, text: b.message, owns: b.owns_channel });
+        const first = own ? null : await twins.second({ kind: 'log', streamId: b.stream_id, platform: b.platform, username: b.username, text: b.message, from: req.principal.sub, id: b.key });
+        if (own) result = { changes: 0, lastInsertRowid: null };   // our own copy (one chat everywhere): the line is in our log as it was said here
+        else if (first) result = { changes: 0, lastInsertRowid: req.principal.sub === 'openre' ? twins.messageOf(first) : null };
         else {
             result = await isClaimProof(b.platform, b.username, b.message, { via: 'log', channel: b.channel, channelName: b.channel_name, stream: b.stream_id, owns: b.owns_channel }) ? { changes: 0 } : await db.logRelayMessage({ platform: b.platform, channel: b.channel, channelName: b.channel_name, username: b.username, message: b.message, avatarUrl: b.avatar_url, sentAt: b.sent_at, viaStreamId: b.stream_id, hidden: b.hidden === true });
             await twins.saved(req.principal.sub, b.key, result.changes ? result.lastInsertRowid : null);
@@ -565,6 +569,11 @@ async function deliverModeration(chatServer, b, result) {
         const hit = await helpNotice.relayed({ platform: b.platform, username: b.username, text: b.message, streamId: b.stream_id },
             chatServer._now ? chatServer._now() : Date.now()).catch(() => null);
         if (hit) await helpNotice.tell(chatServer, hit).catch(() => console.warn('[HelpNotice] not told'));
+    }
+    // A relayed name banned from a channel (not only hidden) by the streamer or their moderator: ban once (./ban-once.js), not awaited.
+    if (b.action === 'relay-hide' && b.mode === 'ban' && result.changes && b.channel_id && b.created_by) {
+        require('./ban-once').carry({ act: 'ban', reason: b.reason || '', by: { id: b.created_by }, channelId: b.channel_id,
+            target: { platform: b.platform, name: b.external_username }, chatServer });
     }
     if (b.action === 'disconnect') { await ctx.invalidateBans(); return chatServer.disconnectUser({ userId: b.user_id, ip: b.ip, streamId: b.stream_id }); }
     if (['approve-ip-messages', 'deny-ip-messages', 'review-pending-ip'].includes(b.action) && b.channel_id) ctx.invalidateApprovals(b.channel_id);

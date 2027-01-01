@@ -30,6 +30,7 @@ const permissions = require('../auth/permissions');
 const wordFilter = require('./word-filter');
 const globalStandard = require('./global-standard');
 const heldLines = require('./held-lines');
+const banOnce = require('./ban-once');
 const roomTextRules = require('./room-text-rules');
 const helpNotice = require('./help-notice');
 const ttsEngine = require('./tts-engine');
@@ -2802,6 +2803,11 @@ class ChatServer {
             return result;
         };
         const scoped = !!scopeStreamId;
+        // Ban once (./ban-once.js): the same act on Twitch and Kick, after this one's write, never waited for. The words
+        // typed after the name (and a time-out's seconds) are the reason.
+        const parts = args.split(' ');
+        const typed = parts.slice(action === 'timeout' ? 2 : 1).join(' ').trim().slice(0, 400);
+        const everywhere = (act, user, seconds = null) => { if (scoped) banOnce.carry({ act, seconds, reason: typed, by: client.user, streamId: scopeStreamId, target: { user }, chatServer: this }); };
 
         switch (action) {
             case 'ban': {
@@ -2819,6 +2825,7 @@ class ChatServer {
                         type: 'system', message: `${target} has been banned.`
                     });
                     await this.logChatModeration(client, scoped ? 'channel_ban' : 'site_ban', { username: targetUser.username }, targetUser.id);
+                    everywhere('ban', targetUser);
                 } else {
                     // Ban by anon ID
                     const anonTarget = this.findClientByAnonId(target, client.streamId);
@@ -2837,6 +2844,7 @@ class ChatServer {
                 if (targetUser) {
                     await banEffect({ action: 'ban', user_id: targetUser.id, reason: `Timeout ${duration}s`, banned_by: client.user.id, expires_at: expires });
                     await this.logChatModeration(client, scoped ? 'channel_timeout' : 'site_timeout', { username: targetUser.username, duration }, targetUser.id);
+                    everywhere('timeout', targetUser, duration);
                 }
                 if (!targetUser) return reply('refused', 'No verified target found.');
                 reply('performed', `${target} timed out for ${duration}s.`);
@@ -2847,6 +2855,7 @@ class ChatServer {
                 if (targetUser) {
                     await banEffect({ action: 'unban', user_id: targetUser.id });
                     await this.logChatModeration(client, scoped ? 'channel_unban' : 'site_unban', { username: targetUser.username }, targetUser.id);
+                    everywhere('lift', targetUser);
                 }
                 if (!targetUser) return reply('refused', 'No verified target found.');
                 reply('performed', `${target} has been unbanned.`);
