@@ -67,6 +67,64 @@ t('an older Live still sending its lines, sounds and relay actions: each is take
     assert.strictEqual(sound.body.suppressed, true);
 });
 
+t('a hidden person of it, from before the freeze: their lines are in no read until the mover takes them', async () => {
+    // Saved before the removal, not moved yet: the platform has no id now (platforms.js canon() is ''), so the hidden name
+    // below matched nothing and the lines read as OpenVibe's own, in the anonymous log, the histories and Live's reads.
+    const at = sqliteNow(-5 * 60e3), streamer = h.live.streams.get(streamId).user_id;
+    const add = async (username, message, platform, scoped) => Number((await db.get(`INSERT INTO chat_messages (stream_id, user_id, username, message, message_type,
+        is_global, channel_user_id, timestamp, source_platform) VALUES (?, NULL, ?, ?, 'chat', ?, ?, ?, ?) RETURNING id`,
+    [scoped ? streamId : null, username, message, scoped ? 0 : 1, scoped ? streamer : null, at, platform])).id);
+    const hidden = [
+        await add('[RS] Hider', 'prefreeze global source', 'rs', false),
+        await add('Hider', 'prefreeze global long name', 'RobotStreamer', false),
+        await add('[RS] Hider', 'prefreeze global label', null, false),
+        await add('[RS]Hider', 'prefreeze global label no space', null, false),
+        await add('rs:Hider', 'prefreeze global colon', null, false),
+        await add('[RS] Hider', 'prefreeze stream source', 'rs', true),
+        await add('[RS]Hider', 'prefreeze stream label', null, true),
+    ];
+    const shown = [await add('[Kick] Shower', 'prefreeze global kick', 'kick', false), await add('[Kick] Shower', 'prefreeze stream kick', 'kick', true)];
+    await db.run("INSERT INTO hidden_relay_users (channel_id, platform, external_username, action) VALUES (NULL, 'rs', 'Hider', 'ban')");
+    const texts = (rows) => rows.map((m) => m.message).filter((m) => /^prefreeze/.test(m)).sort();
+    const expect = (got, where, kept) => assert.deepStrictEqual(texts(got), kept.sort(), where);
+
+    for (const id of hidden.slice(0, 5)) assert.strictEqual((await get(`/logs/m/c${id}`)).status, 404, `log page of line ${id}`);
+    assert.strictEqual((await get(`/logs/m/c${shown[0]}`)).status, 200, 'the Kick line keeps its page');
+    const api = await h.http('GET', '/api/v1/archive/messages?scope=global&limit=100');
+    assert.strictEqual(api.status, 200, api.text);
+    assert.deepStrictEqual(JSON.stringify(api.body).match(/prefreeze[^"]*/g), ['prefreeze global kick'], 'the public API');
+
+    const stream = await h.http('GET', `/api/chat/${streamId}/history`, { token: viewer.token });
+    assert.strictEqual(stream.status, 200, stream.text);
+    expect(stream.body.messages, 'the stream history', ['prefreeze stream kick']);
+    const global = await h.http('GET', '/api/chat/global/history?limit=100');
+    assert.strictEqual(global.status, 200, global.text);
+    expect(global.body.messages, 'the Global history', ['prefreeze global kick', 'prefreeze stream kick']);
+
+    const reads = h.serviceToken(['chat.messages.read']);
+    const live = await h.http('GET', `/internal/chat/messages?stream_id=${streamId}&limit=100`, { token: reads });
+    assert.strictEqual(live.status, 200, live.text);
+    expect(live.body.messages, "Live's read of the stream", ['prefreeze stream kick']);
+    for (const id of hidden) {
+        const one = await h.http('GET', `/internal/chat/messages?id=${id}`, { token: reads });
+        assert.deepStrictEqual(one.body.messages, [], `Live's read of line ${id}`);
+    }
+    assert.strictEqual((await h.http('GET', `/internal/chat/messages?id=${shown[0]}`, { token: reads })).body.messages.length, 1);
+});
+
+t('an unhide by row id of its hidden name, with no platform sent, changes nothing; another platform\'s still goes', async () => {
+    const rs = Number((await db.get("INSERT INTO hidden_relay_users (channel_id, platform, external_username) VALUES (1, 'robotstreamer', 'Unhider') RETURNING id")).id);
+    const kick = Number((await db.get("INSERT INTO hidden_relay_users (channel_id, platform, external_username) VALUES (1, 'kick', 'Unhider') RETURNING id")).id);
+    for (const body of [{ id: rs }, { id: rs, platform: 'kick', external_username: 'Unhider', channel_id: 1 }]) {
+        const r = await post('moderation', { action: 'relay-unhide', ...body });
+        assert.strictEqual(r.status, 200, JSON.stringify(r.body));
+        assert.strictEqual(r.body.changes, 0, JSON.stringify(body));
+    }
+    assert.strictEqual(await count('SELECT COUNT(*) AS n FROM hidden_relay_users WHERE id = ?', [rs]), 1, 'left for the mover');
+    assert.strictEqual((await post('moderation', { action: 'relay-unhide', id: kick })).body.changes, 1);
+    assert.strictEqual(await count('SELECT COUNT(*) AS n FROM hidden_relay_users WHERE id = ?', [kick]), 0);
+});
+
 t('its old addresses, its filter and a moved line answer 410 with a plain page that names nothing', async () => {
     const at = sqliteNow(-10 * 60e3);
     goneChat = Number((await db.get(`INSERT INTO chat_messages (user_id, username, message, message_type, is_global, timestamp, source_platform)
@@ -92,13 +150,19 @@ t('its old addresses, its filter and a moved line answer 410 with a plain page t
 });
 
 t('the pages and the API Chat serves never name it; Kick and Twitch keep their place', async () => {
+    // A platform is offered in the log's filters and in speech once the log has a line of it (server/chat/platforms.js).
+    for (const platform of ['kick', 'twitch', 'youtube']) {
+        const r = await post('moderation', { action: 'relay-log', platform, channel: 'stays', username: 'Runner', message: `${platform} line stays`, stream_id: streamId });
+        assert.strictEqual(r.body.changes, 1);
+    }
+    require('../server/chat/platforms').seen.reset();   // the list of platforms with a line is kept a minute
     const signedIn = { cookie: `ov_token=${viewer.token}` };
     const day = new Date().toISOString().slice(0, 10);
     const pages = [
         ['/logs'], ['/logs/search?q=orchid'], ['/logs/mine'], ['/logs/mine?kind=room'], [`/logs/relay/kick/${day}`], ['/logs/u/Runner?platform=kick'],
         ['/logs/suggest?q=orchid'], ['/logs/sitemap.xml'], ['/api/v1/archive/status'], ['/api/v1/archive/search?q=orchid'],
         ['/api/v1/archive/messages?scope=relay&platform=kick'], ['/api/v1/archive/people/Runner'], [`/logs/m/c${kickLine}`],
-        ['/'], ['/settings', signedIn], ['/web/chat.js'], ['/web/chat.css'], ['/web/chat-shell.js'],
+        ['/'], ['/settings', signedIn], ['/web/chat.js'], ['/web/relay-platforms.js'], ['/web/chat.css'], ['/web/chat-shell.js'],
     ];
     for (const [path, headers] of pages) {
         const r = await get(path, headers);
@@ -111,6 +175,6 @@ t('the pages and the API Chat serves never name it; Kick and Twitch keep their p
     assert.ok(/value="kick" checked/.test(mine), 'Kick is the first place a name can be proven');
     const settings = (await get('/settings', signedIn)).text;
     assert.ok(settings.includes('name="tts_src_kick"') && settings.includes('name="tts_src_twitch"'), 'speech keeps the other sources');
-    const chatJs = (await get('/web/chat.js')).text;
-    assert.ok(chatJs.includes("kick: 'Kick'") && chatJs.includes("twitch: 'Twitch'"));
+    const list = (await get('/web/relay-platforms.js')).text;
+    assert.ok(list.includes("p('kick', 'Kick'") && list.includes("p('twitch', 'Twitch'"), 'the browser reads the one list');
 });

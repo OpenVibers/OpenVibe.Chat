@@ -46,7 +46,7 @@ const frame = require('openvibe-shared/frame');
 const cache = require('openvibe-shared/cache-policy');
 const { renderPage, legalPages, contentSecurityPolicy, inlineScriptHashes, assetVersion, esc, SITE_NAME } = require('./layout');
 const { insightBlock, insightTicker, dayStrip } = require('./insight-block');
-const { globalTitle, globalToolbar, globalNavigation } = require('./global-toolbar');
+const { globalTitle, globalToolbar, globalNavigation, langButton } = require('./global-toolbar');
 const { createSessionRoutes } = require('./session');
 const { createDiscoveryRoutes, homeJsonLd } = require('./discovery');
 const home = require('./home');
@@ -155,22 +155,15 @@ function hatOnly(m) {
 // stream chat carries a chip: a screen glyph and their channel, linking to it. A line Live relayed from another platform
 // arrives named "[Twitch] someone": the platform is its logo (openvibe-shared/brands), the name is the person's.
 const WHERE_ICON = '<svg viewBox="0 0 24 24" width="12" height="12" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="5" width="19" height="13" rx="2.5"/><path d="M8 21h8"/><path d="m10 9.5 4.5 2.5-4.5 2.5z" fill="currentColor" stroke="none"/></svg>';
-const PLATFORM_NAMES = { twitch: 'Twitch', kick: 'Kick', youtube: 'YouTube', tiktok: 'TikTok', x: 'X', facebook: 'Facebook', discord: 'Discord' };
-const PLATFORM_ALIAS = { yt: 'youtube' };
-const PLATFORM_MARK = { youtube: 'YT' };
-const PLATFORM_RE = /^\[(twitch|kick|youtube|yt|tiktok|x|facebook|discord)\]\s*/i;
-function platformSlug(raw) {
-    const s = String(raw || '').toLowerCase();
-    return PLATFORM_ALIAS[s] || s;
-}
-function platformOf(name) {
-    const m = PLATFORM_RE.exec(String(name || ''));
-    return m ? { slug: platformSlug(m[1]), rest: String(name).slice(m[0].length) } : null;
-}
+// Every platform, its spellings, name, mark and colour: the one list (server/chat/platforms.js); public/web/chat.js reads it too.
+const platforms = require('../chat/platforms');
+const platformSlug = (raw) => platforms.canon(raw, { unknown: true });
+const platformOf = (name) => platforms.tagOf(name);
 function platformBadge(slug) {
-    const b = brands.get(slug);
-    const title = `From ${PLATFORM_NAMES[slug] || slug}`;
-    return `<span class="oc-plat" style="--pc:${b ? b.hex : 'currentColor'}" title="${esc(title)}">${b ? brands.svg(slug, { size: 12, title }) : esc(PLATFORM_MARK[slug] || (PLATFORM_NAMES[slug] || slug).charAt(0))}</span>`;
+    const p = platforms.get(slug) || { id: slug, name: slug, mark: String(slug).slice(0, 2).toUpperCase(), colour: '' };
+    const b = brands.get(p.id);
+    const title = `From ${p.name}`;
+    return `<span class="oc-plat" style="--pc:${b ? b.hex : p.colour || 'currentColor'}" title="${esc(title)}">${b ? brands.svg(p.id, { size: 12, title }) : esc(p.mark)}</span>`;
 }
 /**
  * Where a Global line was said (12-16, the owner: "not using my display name formatting/capitalization", "it should show
@@ -257,7 +250,7 @@ function globalMessage(m, { room = false, tag = '', typed = false } = {}) {
     const handle = m.core_username || (m.user_id ? m.username : null);
     const shownName = m.display_name || m.username || m.anon_id || 'someone';
     const sp = platformSlug(m.source_platform);
-    const plat = (PLATFORM_NAMES[sp] ? { slug: sp, rest: shownName } : null) || platformOf(shownName) || platformOf(m.username);
+    const plat = (sp ? { slug: sp, rest: shownName } : null) || platformOf(shownName) || platformOf(m.username);
     const bare = plat ? (platformOf(shownName) ? platformOf(shownName).rest : shownName) || 'someone' : shownName;
     // A marked name wears its items through shared 4.457.0's navbar: the old per-message hat/effect is not drawn beside
     // it (12-16, the owner: "users are still missing their hats/equips/name effects … on user's names everywhere").
@@ -276,7 +269,7 @@ function globalMessage(m, { room = false, tag = '', typed = false } = {}) {
         if (tagged && tagged.slug === plat.slug) raw = tagged.rest.trim();
         else {
             const label = /^([a-z]+):(.+)$/i.exec(raw);
-            if (label && platformSlug(label[1]) === plat.slug) raw = label[2].trim();
+            if (label && platforms.canon(label[1]) === plat.slug) raw = label[2].trim();
         }
         if (raw) relayAuthor = `${plat.slug}:${raw.toLowerCase()}`;
     }
@@ -648,7 +641,7 @@ ${composer}`,
 ${parts.stats}</header>
 ${parts.vibe}
 <section class="oc-room" aria-labelledby="oc-h">
-<div class="oc-room-title oc-global-public-toolbar"><h2 id="oc-h">${globalTitle()} <span class="oc-live" id="oc-live" hidden>● live</span></h2><button type="button" class="oc-icon-btn oc-find-btn" id="oc-find" aria-haspopup="dialog" aria-expanded="false" aria-label="Search Global" title="Search Global" hidden><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg></button><button type="button" class="oc-here-btn" id="oc-here" aria-haspopup="dialog" aria-expanded="false" aria-controls="oc-here-pop" hidden><span class="oc-here-faces" aria-hidden="true"></span><span class="oc-here-n"></span></button>${insightHtml}${filters}</div>${dayLineHtml}
+<div class="oc-room-title oc-global-public-toolbar"><h2 id="oc-h">${globalTitle()} <span class="oc-live" id="oc-live" hidden>● live</span></h2><button type="button" class="oc-icon-btn oc-find-btn" id="oc-find" aria-haspopup="dialog" aria-expanded="false" aria-label="Search Global" title="Search Global" hidden><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg></button>${langButton()}<button type="button" class="oc-here-btn" id="oc-here" aria-haspopup="dialog" aria-expanded="false" aria-controls="oc-here-pop" hidden><span class="oc-here-faces" aria-hidden="true"></span><span class="oc-here-n"></span></button>${insightHtml}${filters}</div>${dayLineHtml}
 ${error}
 ${feedList}
 ${composer}
@@ -1253,7 +1246,16 @@ ${composer}`,
     });
 
     // ── Settings: the chat.* user modules (server/prefs/stores.js), the same records Live's chat reads ──
-    const TTS_SOURCES = [['native', 'OpenVibe chat'], ['kick', 'Kick'], ['youtube', 'YouTube'], ['twitch', 'Twitch']];
+    // Speech reads lines from OpenVibe and from each platform the log has a line of (server/chat/platforms.js seen), and keeps
+    // offering one turned off, so it can be turned on again. The form says which it showed: one it did not stays as it was.
+    // Only the sources the record can keep are offered: chat.tts_defaults names each one (openvibe-contracts), and a save
+    // with any other is refused whole, so a platform's box comes once the contract has it.
+    const TTS_KEEPS = new Set(Object.keys(require('openvibe-contracts').modules.get('chat.tts_defaults').schema.properties.sources.properties));
+    const ttsSource = (k) => TTS_KEEPS.has(k) && (k === 'native' || platforms.canon(k, { unknown: true }) === k);
+    const ttsSources = (seen, src = {}) => ['native', ...new Set([...seen, ...Object.keys(src).filter((k) => src[k] === false)])].filter(ttsSource);
+    // A page opened before the one list names nothing it showed: it showed these.
+    const TTS_SOURCES_BEFORE = ['native', 'kick', 'youtube', 'twitch'];
+    const ttsLabel = (k) => (k === 'native' ? 'OpenVibe chat' : platforms.nameOf(k));
     router.get('/settings', async (req, res) => {
         const actor = await needUser(req, res); if (!actor) return;
         const sid = actor.user.subject_id;
@@ -1278,6 +1280,7 @@ ${composer}`,
         try { notesChoice = await require('../ai/person-memory').visibility(actor.user.id); }
         catch (err) { console.warn('[Settings] AI notes lookup failed:', err.message); }
         const src = (tts && tts.sources) || {};
+        const shownSources = ttsSources(await platforms.seen(require('../db/database')), src);
         // A settings row: what it does on the left (with one muted line when it needs saying), the switch on the right.
         const box = (name, label, on, hint = '') => `<label class="oc-set-row"><span class="oc-set-text">${label}${hint ? `<small>${hint}</small>` : ''}</span><input type="checkbox" class="oc-switch" name="${name}" value="1"${on ? ' checked' : ''}></label>`;
         const volume = (name, label, v) => { const val = Number.isInteger(v) ? v : 80; return `<label class="oc-set-row oc-set-range"><span class="oc-set-text">${label}</span><input type="range" name="${name}" min="0" max="100" step="5" value="${val}" aria-valuetext="${val} percent"></label>`; };
@@ -1332,7 +1335,7 @@ ${box('tts_send_while_live', 'Also while I broadcast', tts.send_while_live !== f
 ${volume('tts_volume', 'Speech volume', tts.volume)}
 ${box('tts_sounds', 'Chat sounds', tts.sounds !== false)}
 ${volume('tts_sound_volume', 'Sound volume', tts.sound_volume)}
-<div class="oc-set-row oc-set-chips"><span class="oc-set-text">Read messages from</span><span class="oc-chips">${TTS_SOURCES.map(([k, label]) => `<label class="oc-chip"><input type="checkbox" name="tts_src_${k}" value="1"${src[k] !== false ? ' checked' : ''}><span>${label}</span></label>`).join('')}</span></div>` : unavailableRow('Speech and sounds')}
+<div class="oc-set-row oc-set-chips"><span class="oc-set-text">Read messages from</span><span class="oc-chips"><input type="hidden" name="tts_src_shown" value="${esc(shownSources.join(' '))}">${shownSources.map((k) => `<label class="oc-chip"><input type="checkbox" name="tts_src_${k}" value="1"${src[k] !== false ? ' checked' : ''}><span>${esc(ttsLabel(k))}</span></label>`).join('')}</span></div>` : unavailableRow('Speech and sounds')}
 </section>
 <p class="oc-set-save"><button type="submit">Save settings</button></p>
 </form>
@@ -1456,7 +1459,8 @@ ${key ? `<form class="oc-inline oc-danger-row" method="post" action="/settings/a
         };
         const on = (k) => b[k] === '1';
         const pct = (k) => { const n = Math.round(Number(b[k])); return Number.isFinite(n) && n >= 0 && n <= 100 && n !== 80 ? n : null; };
-        const sources = Object.fromEntries(TTS_SOURCES.filter(([k]) => !on(`tts_src_${k}`)).map(([k]) => [k, false]));
+        const shownSrc = typeof b.tts_src_shown === 'string' ? [...new Set(b.tts_src_shown.split(' '))].filter(ttsSource) : TTS_SOURCES_BEFORE;
+        const sources = Object.fromEntries(shownSrc.filter((k) => !on(`tts_src_${k}`)).map((k) => [k, false]));
         const sid = actor.user.subject_id;
         try {
             await require('../chat/dm-preview-settings').setEnabled(actor.user.id, on('dm_link_previews'));

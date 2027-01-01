@@ -717,6 +717,21 @@ router.post('/global/read', requireAuth, globalReadLimit, async (req, res) => {
 const historyBeforeOk = (b) => b == null || b === '' || /^\d{1,15}$/.test(String(b));
 const refuseBefore = (res) => res.status(400).json({ error: 'before is a message id (a number); use after_id to read forward', code: 'chat.history.before' });
 
+// "Show chat in my language" (reader-translate.js): the reader's page asks for the lines it drew, a batch at a time; signed
+// in or an anon. Off (404) until CHAT_READER_TRANSLATION=1.
+const translateLimit = limits('chat.translate', { minute: 30, hour: 600 });
+router.post('/translations', optionalAuth, translateLimit, async (req, res) => {
+    const readerTranslate = require('./reader-translate');
+    if (!readerTranslate.enabled()) return res.status(404).json({ error: 'Not found' });
+    const lang = readerTranslate.langOf(req.body && req.body.lang);
+    if (!lang) return res.status(422).json({ error: 'A language is a code like en or es' });
+    try {
+        res.set('Cache-Control', 'private, no-store').json({ lang, translations: await readerTranslate.lines(req.body.ids, lang) });
+    } catch (err) {
+        res.status(500).json({ error: 'Translation is not available right now' });
+    }
+});
+
 router.get('/global/history', optionalAuth, async (req, res) => {
     if (!historyBeforeOk(req.query.before)) return refuseBefore(res);
     try {

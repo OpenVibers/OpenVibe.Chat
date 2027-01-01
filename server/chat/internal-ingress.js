@@ -480,6 +480,11 @@ function validateModeration(b) {
 
 async function writeModeration(b) {
     if (b.action.startsWith('relay-') && b.platform && gone(b.platform)) return { changes: 0, id: null };
+    // An unhide by row id names no platform (and the id wins over one that is sent): the row's own platform is asked.
+    if (b.action === 'relay-unhide' && b.id) {
+        const row = await db.get('SELECT platform FROM hidden_relay_users WHERE id = ?', [b.id]);
+        if (row && gone(row.platform)) return { changes: 0, id: null };
+    }
     let rows = [];
     const deletedBy = b.deleted_by == null ? null : String(b.deleted_by);
     if (b.action === 'archive-removal-decide') {

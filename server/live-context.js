@@ -123,6 +123,7 @@ function defaultModerationSettings(channelId) {
         sound_max_pitch_cents: 1200,
         sub_only: 0,
         help_notice_enabled: 1,   // the owner hears it when somebody in the chat may need help (server/chat/help-notice.js)
+        reader_translation: 0,    // a model translates the chat for each reader (server/chat/reader-translate.js)
     };
 }
 
@@ -1114,12 +1115,53 @@ async function syncActiveStreams() {
     }
 }
 
+// One read of Live's active list at a time: the schedule's, and the one somebody waits for (freshActive). A read is as
+// old as the moment Live was asked, not the moment Chat finished storing it: a stream that began while the answer was on
+// its way or being stored is not in it.
+let _activeAt = 0, _activeStarted = 0, _activeRead = null;
+function readActive() {
+    if (!_activeRead) {
+        const at = Date.now();
+        _activeStarted = at;
+        _activeRead = syncActiveStreams().then(() => { _activeAt = Math.max(_activeAt, at); }).finally(() => { _activeRead = null; });
+    }
+    return _activeRead;
+}
+/**
+ * Who is live, at most `maxAgeMs` old (counted from when Live was asked), for an answer that must not be late (dm-cover:
+ * messages are covered from the first moment of a stream, not after the next pass). Everybody who asks at once shares one
+ * read. The age is counted again when a read the caller waited for lands, not only when it asked: a read asked before
+ * the caller that is `maxAgeMs` old by the time it lands (shared at 1999 ms, landed at 2300 ms) is followed by a new one.
+ * A read asked at or after the caller is the freshest there is. Nobody waits longer than `waitMs`, no new read is asked
+ * after it, and with Live away what is known stands.
+ */
+let _activeAsked = 0;
+async function freshActive(maxAgeMs = 2000, waitMs = 800) {
+    const asked = Date.now(), until = asked + waitMs;
+    const settle = async () => {
+        for (;;) {
+            const now = Date.now();
+            if (!_activeRead) {
+                if (_activeAt >= asked || now - Math.max(_activeAt, _activeAsked) < maxAgeMs || now >= until) return;
+                _activeAsked = now;
+                readActive();
+            }
+            const started = _activeStarted;
+            await _activeRead.catch(() => {});
+            if (started >= asked) return;
+        }
+    };
+    let timer;
+    await Promise.race([settle().catch(() => {}), new Promise((r) => { timer = setTimeout(r, waitMs); })]);
+    clearTimeout(timer);
+}
+
 const SCHEDULE = [
     // [name, every ms, fn]
     ['users+', 30_000, async () => await syncTable('users', 'ctx_users', USER_COLS)],
     ['users*', 15 * 60_000, async () => await syncTable('users', 'ctx_users', USER_COLS, { full: true })],
     ['streams+', 10_000, async () => await syncTable('streams', 'ctx_streams', STREAM_COLS)],
-    ['streams~', 10_000, syncActiveStreams],
+    ['streams~', 10_000, readActive],
     ['streams*', 30 * 60_000, async () => await syncTable('streams', 'ctx_streams', STREAM_COLS, { full: true })],
     ['managed*', 5 * 60_000, async () => await syncTable('managed-streams', 'ctx_managed_streams', MS_COLS, { full: true })],
     ['channels*', 5 * 60_000, async () => await syncTable('channels', 'ctx_channels', CHANNEL_COLS, { full: true })],
@@ -1303,7 +1345,7 @@ module.exports = {
     authenticate, authAnswered, authFailureReason, upsertUser, refreshUser, reconcileUserNames, invalidateUser, subjectFor,
     getUserById, getUserByUsername, getUserBySubject, getUserByDisplayName, ensureUsers, ensureUserByUsername,
     // streams + channels
-    getStreamById, ensureStream, refreshStream, latestStreamIdForUser, getLiveStreamsByUserId, liveElsewhere, getStreamsByUserId, getManagedStreamsByUserId, liveStreamForSlot, listedSql, isStreamListed,
+    getStreamById, ensureStream, refreshStream, latestStreamIdForUser, getLiveStreamsByUserId, liveElsewhere, freshActive, getStreamsByUserId, getManagedStreamsByUserId, liveStreamForSlot, listedSql, isStreamListed,
     getChannelById, getChannelByUserId, ensureChannelForUser, createChannel,
     emoteSources, setChannelEmoteSources,
     // policy
