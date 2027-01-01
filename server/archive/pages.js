@@ -27,7 +27,9 @@
  *                                               POST …/notes: who reads the name's AI notes (server/ai/relay-notes.js)
  *   GET /logs/mine/room (?json=1), /logs/mine/room/:p/:channel   "Your channel": a room code proves a channel on an outside
  *                                               platform; POST …/log takes the whole channel out of the public log or puts it
- *                                               back (server/archive/room-claims.js, mine.setRoom; config.logsMine.rooms, off = staff)
+ *                                               back (server/archive/room-claims.js, mine.setRoom; config.logsMine.rooms, off = staff);
+ *                                               /logs/mine/room/openvibe/:id is the signed-in owner's own OpenVibe.Live channel,
+ *                                               no code (mine.setOwnChannel)
  *
  * Times render in UTC unless ?tz=<IANA zone> asks for the reader's zone (validated;
  * an unknown zone is ignored). The day a page covers stays the UTC day; only the clocks move.
@@ -55,6 +57,7 @@ const { createChatArchive, timeBound, LOG_OFF_SETTLE_MIN } = require('./archive'
 const { createBlackouts, MIN, MAX, BAR } = require('./blackouts');
 const { createRelayClaims, platformOf, nameKeyOf } = require('./claims');
 const { createMine, ownerOfKey, newKey } = require('./mine');
+const { OWN_CHANNELS } = require('./chat-eligibility');
 const relayNotes = require('../ai/relay-notes');
 const { canonicalRef } = require('./removal');
 const aiTraining = require('./ai-training');
@@ -698,6 +701,17 @@ function createLogRoutes({ config, terms = null }) {
     const roomFor = (actor, offSince = null) => !!(config.logsMine && config.logsMine.rooms) || staffOf(actor) || !!offSince;
     const roomPath = (pf, ch) => `/logs/mine/room/${pf}/${encodeURIComponent(ch)}`;
     const roomWait = (pf, name) => `/logs/mine/room?${new URLSearchParams({ platform: pf, name })}`;
+    // Your own OpenVibe.Live channel needs no code: the owner is the channel's user id in the live context
+    // (server/live-context.js), the signed-in account's own Live id. Never a moderator, never a name that looks alike.
+    const ownChannelOf = async (actor) => {
+        const user = actor && actor.kind === 'user' ? actor.user : null, uid = user ? Number(user.id) : 0;
+        if (!Number.isSafeInteger(uid) || uid <= 0) return null;
+        const ch = await require('../live-context').ensureChannelForUser(uid).catch(() => null);
+        return ch && Number(ch.user_id) === uid ? { id: String(ch.id), name: `@${user.username}` } : null;
+    };
+    const OWN_MARK = `<span class="ov-logs-plat" title="OpenVibe.Live">${require('openvibe-shared/glyphs').svg('live', { size: 12, title: 'OpenVibe.Live' })}</span>`;
+    const placeMark = (pf) => (pf === OWN_CHANNELS ? OWN_MARK : platformMark(pf));
+    const placeName = (pf) => (pf === OWN_CHANNELS ? 'OpenVibe.Live' : PLATFORM_NAMES[pf]);
     const askPerson = (ref) => ref ? chip(`/logs/m/${encodeURIComponent(ref)}#request-removal`, 'flag', 'Ask a person instead') : '';
     const issueLimit = rateLimit({ windowMs: 60 * 60 * 1000, max: 10, standardHeaders: true, legacyHeaders: false, message: 'Too many codes from this address, try again later' });
 
@@ -705,11 +719,13 @@ function createLogRoutes({ config, terms = null }) {
         const owner = ownerOf(req, res), pf = String(req.query.platform || ''), name = nameOf(req.query.name) || '', ref = canonicalRef(req.query.ref);
         const held = owner ? await claims.listForSubject(owner) : [];
         const chans = owner && roomFor(req.mineActor) ? await rooms.rooms(owner) : [];
+        const own = await ownChannelOf(req.mineActor);
+        if (own && roomFor(req.mineActor, await mine.roomOffSince(OWN_CHANNELS, own.id))) chans.unshift({ platform: OWN_CHANNELS, channel: own.id, channel_name: own.name, own: true });
         const kind = roomFor(req.mineActor) ? `<fieldset class="ov-logs-pick wide"><legend>What is yours</legend>${[['name', 'My name'], ['room', 'My channel']].map(([v, t]) => `<label><input type="radio" name="kind" value="${v}"${(req.query.kind === 'room') === (v === 'room') ? ' checked' : ''}>${t}</label>`).join('')}</fieldset>` : '';
         return mineSend(req, res, {
             body: `<h1>Your lines in the log</h1><p class="ov-logs-sub">Prove a name is yours, then take your own lines out of the public log. You do not need an OpenVibe account.</p>`
                 + (held.length ? `<h2>${icon('user')} Your names</h2><ul class="ov-logs-rooms">${held.map((c) => `<li><a href="${esc(minePath(c.platform, c.name))}">${platformMark(c.platform)} ${esc(c.name)} <span>${c.verified ? 'Proven' : String(c.expires_at) > new Date().toISOString() ? 'Waiting for the code' : 'The code ran out'}</span></a></li>`).join('')}</ul>` : '')
-                + (chans.length ? `<h2>${icon('hash')} Your channels</h2><ul class="ov-logs-rooms">${chans.map((c) => `<li><a href="${esc(roomPath(c.platform, c.channel))}">${platformMark(c.platform)} ${esc(c.channel_name || c.channel)} <span>Proven</span></a></li>`).join('')}</ul>` : '')
+                + (chans.length ? `<h2>${icon('hash')} Your channels</h2><ul class="ov-logs-rooms">${chans.map((c) => `<li><a href="${esc(roomPath(c.platform, c.channel))}">${placeMark(c.platform)} ${esc(c.channel_name || c.channel)} <span>${c.own ? 'Yours on OpenVibe.Live' : 'Proven'}</span></a></li>`).join('')}</ul>` : '')
                 + (held.length || chans.length ? `<h2>${icon('plus')} Prove another</h2>` : '')
                 + `<form class="ov-logs-form" method="post" action="/logs/mine">${ref ? `<input type="hidden" name="ref" value="${esc(ref.ref)}">` : ''}${kind}`
                 + `<label class="f wide">Your name there <input type="text" name="name" value="${esc(name)}" maxlength="80" required autocomplete="off" autocapitalize="off" spellcheck="false"></label>`
@@ -773,21 +789,32 @@ function createLogRoutes({ config, terms = null }) {
         return mineSend(req, res, { body: `<h1>Not proven yet</h1><p class="ov-logs-sub" role="status">${esc(words)}</p><div class="ov-logs-acts">${st.state === 'waiting' || st.state === 'elsewhere' ? chip(req.originalUrl, 'retry', 'Check again') : ''}${chip(again, 'arrow-right', 'Get a code')}</div>` });
     }));
     const roomOf = (req) => {
-        const pf = PROVABLE.has(req.params.platform) ? req.params.platform : null, ch = String(req.params.channel || '');
+        const ch = String(req.params.channel || '');
+        if (req.params.platform === OWN_CHANNELS) return /^[1-9][0-9]{0,15}$/.test(ch) ? { pf: OWN_CHANNELS, ch, own: true } : null;
+        const pf = PROVABLE.has(req.params.platform) ? req.params.platform : null;
         return pf && ch && ch.length <= 120 && !/[\x00-\x1f\x7f]/.test(ch) ? { pf, ch } : null;
     };
+    // The owner's proof of the room, or null: for an OpenVibe.Live channel, that it is the signed-in account's own (and the
+    // switch is open to them, or the channel is out and may always be put back).
+    const roomProof = async (req, res, room) => {
+        if (!room) return null;
+        if (!room.own) { const owner = ownerOf(req, res); return owner ? rooms.proofOf(owner, room.pf, room.ch) : null; }
+        const own = await ownChannelOf(req.mineActor);
+        return own && own.id === room.ch && roomFor(req.mineActor, await mine.roomOffSince(room.pf, room.ch)) ? { channel: own.id, channel_name: own.name } : null;
+    };
     router.get('/logs/mine/room/:platform/:channel', wrap(async (req, res) => {
-        const room = roomOf(req), owner = ownerOf(req, res);
-        const proof = room && owner ? await rooms.proofOf(owner, room.pf, room.ch) : null;
+        const room = roomOf(req);
+        const proof = await roomProof(req, res, room);
         if (!proof) return notFound(req, res, 'That channel');
         const offSince = await mine.roomOffSince(room.pf, room.ch), here = roomPath(room.pf, room.ch), shown = proof.channel_name || proof.channel;
         const said = { off: 'Your channel is out of the public log.', on: 'Your channel is back in the public log.' }[req.query.done];
         return mineSend(req, res, {
-            body: `<p class="ov-logs-eyebrow">${platformMark(room.pf)} ${esc(PLATFORM_NAMES[room.pf])}</p><h1>Your channel ${esc(shown)}</h1>`
+            body: `<p class="ov-logs-eyebrow">${placeMark(room.pf)} ${esc(placeName(room.pf))}</p><h1>Your channel ${esc(shown)}</h1>`
                 + (said ? `<p class="ov-logs-note" role="status">${esc(said)}</p>` : '')
                 + `<p class="ov-logs-sub">${offSince ? `Out of the public log since ${esc(whenWords(offSince))} UTC.` : 'Every line in this channel is in the public log: yours and everybody else’s.'}</p>`
                 + `<h2>${icon('eye-off')} Out of the public log</h2><ul class="ov-logs-sub"><li>What goes: every line in this channel, everybody’s, old and new. They leave the log pages, the search and the API at once, and the AI reads them no more.</li>`
-                + `<li>What stays: the live chat does not change. The lines are kept, just not shown in public. Copies on other sites, or that people saved, cannot be called back.</li>`
+                + (room.own ? `<li>What stays: this is the public log only. Your live chat, the chat beside your recordings and your own streamer tools do not change.</li>` : '')
+                + `<li>${room.own ? 'The lines' : 'What stays: the live chat does not change. The lines'} are kept, just not shown in public. Copies on other sites, or that people saved, cannot be called back.</li>`
                 + `<li>You can put it back any time. What was said while it was out stays out.</li></ul>`
                 + `<form class="ov-logs-form" method="post" action="${esc(here)}/log"><fieldset class="ov-logs-pick wide"><legend>This channel</legend>`
                 + [['on', 'In the public log'], ['off', 'Out of the public log']].map(([v, t]) => `<label><input type="radio" name="log" value="${v}"${(v === 'off') === !!offSince ? ' checked' : ''}>${t}</label>`).join('')
@@ -800,7 +827,10 @@ function createLogRoutes({ config, terms = null }) {
         if (!room) return notFound(req, res, 'That channel');
         const here = roomPath(room.pf, room.ch);
         if ((b.log !== 'off' && b.log !== 'on') || !roomFor(req.mineActor, b.log === 'on' ? await mine.roomOffSince(room.pf, room.ch) : null)) return res.redirect(303, here);
-        const out = await mine.setRoom(ownerOf(req, res), room.pf, room.ch, b.log === 'on');
+        // Your own OpenVibe.Live channel: whose it is comes from the live context, and setOwnChannel reads it again in the write.
+        const user = room.own && req.mineActor && req.mineActor.kind === 'user' ? req.mineActor.user : null;
+        const out = room.own ? (user && await ownChannelOf(req.mineActor) ? await mine.setOwnChannel(user.id, room.ch, b.log === 'on') : { ok: false })
+            : await mine.setRoom(ownerOf(req, res), room.pf, room.ch, b.log === 'on');
         return res.redirect(303, out.ok ? `${here}?done=${b.log}` : here);
     }));
 
