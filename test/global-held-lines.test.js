@@ -2,7 +2,7 @@
 /**
  * Anti-Slur Nudge (server/chat/held-lines.js; the owner, 2026-12-29: "thats how slur nudge should work instead of having the
  * pop up", "this shit should only be for anti slur nudge"). In the room of a streamer who turned it on, a line with such words
- * looks sent and kept to its writer, is in red for the streamer, their moderators and admins, who can let it through, and is not
+ * looks sent and kept to its writer, is in red for the streamer and their moderators, who can let it through, and is not
  * there for anybody else: not live, not in the history, not in search, not in Global, not announced to other services; by a
  * guest or a member, spelled any way. Everywhere else, Global included, such a line is a line like any other. What nobody may
  * say is held in every room.
@@ -58,16 +58,15 @@ t('the word check knows the ways round it, and leaves ordinary words alone', asy
 });
 
 let guestLine;
-t('a guest\'s line in such a room: sent to them as ever, in Global red for an admin and the owner, nothing for anybody else, a global moderator included', async () => {
+t('a guest\'s line in such a room: sent to them as ever, nothing for anybody else in Global, admins, the owner and a global moderator included', async () => {
     const [stranger, guest, tab, a, o, m] = [await join(IP.stranger), await join(IP.guest, null, { channelUserId: streamer.id }), await join(IP.guest), await join('198.51.100.3', admin), await join('198.51.100.4', owner), await join('198.51.100.5', mod)];
     guest.sendJson({ type: 'chat', message: spelled });
     const own = await guest.next((x) => x.type === 'chat' && x.message === spelled);
     guestLine = own.id;
     assert.ok(own.id > 0 && !('held' in own), 'an id like any line has, and no word of it');
     assert.ok(!('held' in await tab.next((x) => x.type === 'chat' && x.message === spelled)), 'their other tab too');
-    for (const ws of [a, o]) assert.deepStrictEqual((await ws.next((x) => x.type === 'chat' && x.message === spelled)).held, { why: 'word' });
     await h.settle(stranger);
-    for (const ws of [stranger, m]) assert.ok(!ws.all.some((x) => JSON.stringify(x).includes(spelled)));
+    for (const ws of [stranger, a, o, m]) assert.ok(!ws.all.some((x) => JSON.stringify(x).includes(spelled)));
     assert.ok(!guest.all.some((x) => x.type === 'system' && /not sent|slur/i.test(x.message || '')), 'the writer is told nothing');
     const row = await h.db.get('SELECT held, is_deleted FROM chat_messages WHERE id = ?', [own.id]);
     assert.deepStrictEqual([row.held, Number(row.is_deleted)], ['word', 1], 'every other reader of the table takes it for a deleted line');
@@ -76,11 +75,10 @@ t('a guest\'s line in such a room: sent to them as ever, in Global red for an ad
     for (const ws of [stranger, guest, tab, a, o, m]) ws.close();
 });
 
-t('after a reload: there for its writer, red for an admin, gone for the rest; also when only what is new is asked for', async () => {
-    assert.ok(!has(await history(null, IP.stranger), spelled) && !has(await history(bob), spelled) && !has(await history(mod), spelled));
+t('after a reload: there for its writer, gone for the rest, an admin too; also when only what is new is asked for', async () => {
+    assert.ok(!has(await history(null, IP.stranger), spelled) && !has(await history(bob), spelled) && !has(await history(mod), spelled) && !has(await history(admin), spelled) && !has(await history(owner), spelled));
     const own = has(await history(null, IP.guest), spelled);
     assert.ok(own && !('held' in own) && !Number(own.is_deleted), 'the writer finds it, unmarked');
-    assert.deepStrictEqual(has(await history(admin), spelled).held, { why: 'word' });
     const since = async (user, ip) => (await fetch(`${h.base}/api/chat/global/history?after_id=${guestLine}&limit=50`, { headers: { 'cf-connecting-ip': ip, ...(user ? { authorization: `Bearer ${user.token}` } : {}) } })).json();
     assert.ok(!(await since(null, IP.guest)).deleted_ids.includes(guestLine), 'and is not told to take it away again');
     const page = await (await fetch(`${h.base}/`, { headers: { 'cf-connecting-ip': IP.stranger } })).text();
@@ -89,7 +87,7 @@ t('after a reload: there for its writer, red for an admin, gone for the rest; al
     assert.ok(!(found.messages || []).length, 'nor in search');
 });
 
-t('in the room of a streamer with the nudge on the same: its writer sees it, the streamer, their moderator and staff see it in red, no viewer does, nor Global', async () => {
+t('in the room of a streamer with the nudge on the same: its writer sees it, the streamer and their moderator see it in red, no viewer does, nor Global, an admin neither', async () => {
     const at = { channelUserId: streamer.id };
     const [w, viewer, host, helper, stranger, bobGlobal, a] = [await join('198.51.100.11', bob, at), await join('198.51.100.12', null, at), await join('198.51.100.15', streamer, at), await join('198.51.100.16', chmod, at),
         await join(IP.stranger), await join('198.51.100.13', bob), await join('198.51.100.14', admin)];
@@ -97,19 +95,21 @@ t('in the room of a streamer with the nudge on the same: its writer sees it, the
     w.sendJson({ type: 'chat', message: text });
     const own = await w.next((x) => x.type === 'chat' && x.message === text);
     assert.ok(own.id && !('held' in own));
-    for (const ws of [host, helper, a]) assert.deepStrictEqual((await ws.next((x) => x.type === 'chat' && x.message === text)).held, { why: 'word' });
+    for (const ws of [host, helper]) assert.deepStrictEqual((await ws.next((x) => x.type === 'chat' && x.message === text)).held, { why: 'word' });
     assert.ok(!('held' in await bobGlobal.next((x) => x.type === 'chat' && x.message === text)));
     await h.settle(viewer); await h.settle(stranger);
-    for (const ws of [viewer, stranger]) assert.ok(!ws.all.some((x) => JSON.stringify(x).includes(mean)));
+    for (const ws of [viewer, stranger, a]) assert.ok(!ws.all.some((x) => JSON.stringify(x).includes(mean)));
     const room = async (user, ip) => (await (await fetch(`${h.base}/api/chat/channel/${streamer.id}/history`, { headers: { 'cf-connecting-ip': ip || '198.51.100.9', ...(user ? { authorization: `Bearer ${user.token}` } : {}) } })).json()).messages;
     assert.ok(!has(await room(null), text) && !has(await room(eve), text) && has(await room(bob), text) && !has(await room(bob), text).held, 'after a reload');
     assert.deepStrictEqual([has(await room(streamer), text).held, has(await room(chmod), text).held], [{ why: 'word' }, { why: 'word' }]);
-    assert.ok(!has(await history(eve), text) && has(await history(bob), text) && has(await history(admin), text).held);
+    assert.ok(!has(await history(eve), text) && has(await history(bob), text) && !has(await history(admin), text));
     // The streamer lets it through: everybody has it, in Global too.
     assert.strictEqual((await act(eve, own.id, 'show')).status, 403);
+    assert.strictEqual((await act(admin, own.id, 'show')).status, 403);
     assert.strictEqual((await act(streamer, own.id, 'show')).status, 200);
     await viewer.next((x) => x.type === 'chat' && x.message === text);
     await stranger.next((x) => x.type === 'chat' && x.message === text);
+    assert.ok(!('held' in await a.next((x) => x.type === 'chat' && x.message === text)), 'an admin in Global has it like everybody');
     assert.ok(has(await room(null), text) && has(await history(eve), text) && !has(await history(admin), text).held);
     assert.strictEqual((await act(streamer, own.id, 'show')).status, 404, 'once');
     // Nobody is told: no popup, and the page is not told what the room's words are.
@@ -191,17 +191,17 @@ t('a room whose streamer did not turn it on holds nothing, nor does Global: live
     for (const ws of [viewer, stranger, a, writer]) ws.close();
 });
 
-t('an admin lets a line through: everybody has it from then on; nobody who does not moderate there can', async () => {
-    const [stranger, a] = [await join(IP.stranger), await join('198.51.100.21', admin)];
-    for (const who of [null, bob]) assert.ok([401, 403].includes((await act(who, guestLine, 'show')).status));
+t('their moderator lets a line through: everybody has it from then on; nobody who does not moderate there can, an admin neither', async () => {
+    const [stranger, a, host] = [await join(IP.stranger), await join('198.51.100.21', admin), await join('198.51.100.22', streamer, { channelUserId: streamer.id })];
+    for (const who of [null, bob, admin, owner, mod]) assert.ok([401, 403].includes((await act(who, guestLine, 'show')).status));
     assert.ok(!has(await history(null, IP.stranger), spelled));
-    const r = await act(admin, guestLine, 'show');
+    const r = await act(chmod, guestLine, 'show');
     assert.strictEqual(r.status, 200, r.text);
-    assert.ok(!('held' in await stranger.next((x) => x.type === 'chat' && x.message === spelled)));
-    assert.deepStrictEqual(await a.next((x) => x.type === 'chat_held').then((x) => [x.ids, x.why]), [[guestLine], null], 'the red goes');
+    for (const ws of [stranger, a]) assert.ok(!('held' in await ws.next((x) => x.type === 'chat' && x.message === spelled)));
+    assert.deepStrictEqual(await host.next((x) => x.type === 'chat_held').then((x) => [x.ids, x.why]), [[guestLine], null], 'the red goes');
     assert.ok(has(await history(null, IP.stranger), spelled) && !has(await history(admin), spelled).held);
-    assert.strictEqual((await act(admin, guestLine, 'show')).status, 404, 'once');
-    for (const ws of [stranger, a]) ws.close();
+    assert.strictEqual((await act(streamer, guestLine, 'show')).status, 404, 'once');
+    for (const ws of [stranger, a, host]) ws.close();
 });
 
 t('a line somebody lets through is read aloud then: once, in its writer\'s voice, and only while the channel is there to hear it', async () => {
@@ -222,12 +222,13 @@ t('a line somebody lets through is read aloud then: once, in its writer\'s voice
         const first = await say(`well ${mean} then`);
         await settle();
         assert.strictEqual(said.length, 1, 'the ordinary line is read, the held one is not');
-        assert.strictEqual((await act(admin, first, 'show')).status, 200);
+        assert.strictEqual((await act(admin, first, 'show')).status, 403, 'not an admin\'s to decide');
+        assert.strictEqual((await act(chmod, first, 'show')).status, 200);
         await settle();
         assert.strictEqual(aloud(first).length, 1, 'read when it is let through');
         const [x] = aloud(first);
         assert.deepStrictEqual([x.kind, x.streamId, x.identityKey, x.payload.text, x.payload.username], ['tts', stream, 'user:dora', `well ${mean} then`, said[0].payload.username], 'as it would have been: its room, its voice, its words');
-        assert.strictEqual((await act(admin, first, 'show')).status, 404);
+        assert.strictEqual((await act(chmod, first, 'show')).status, 404);
         await settle();
         assert.strictEqual(aloud(first).length, 1, 'once');
 
@@ -240,9 +241,9 @@ t('a line somebody lets through is read aloud then: once, in its writer\'s voice
 
         // Deleted, or let through hours later: nothing is read.
         const third = await say(`no ${mean}`), fourth = await say(`old ${mean}`);
-        assert.strictEqual((await act(admin, third, 'delete')).status, 200);
+        assert.strictEqual((await act(streamer, third, 'delete')).status, 200);
         await h.db.run("UPDATE chat_messages SET timestamp = ? WHERE id = ?", [new Date(Date.now() - 2 * 3600000).toISOString(), fourth]);
-        assert.strictEqual((await act(admin, fourth, 'show')).status, 200);
+        assert.strictEqual((await act(streamer, fourth, 'show')).status, 200);
         await settle();
         assert.deepStrictEqual([aloud(third).length, aloud(fourth).length], [0, 0]);
         ws.close();
@@ -250,7 +251,7 @@ t('a line somebody lets through is read aloud then: once, in its writer\'s voice
 });
 
 t('who keeps trying is held for an hour, whatever they say; deleting a held line works for its writer', async () => {
-    const [stranger, e, a] = [await join(IP.stranger), await join('198.51.100.31', eve, { channelUserId: streamer.id }), await join('198.51.100.32', admin)];
+    const [stranger, e, a] = [await join(IP.stranger), await join('198.51.100.31', eve, { channelUserId: streamer.id }), await join('198.51.100.32', streamer, { channelUserId: streamer.id })];
     for (const n of [2, 3]) { e.sendJson({ type: 'chat', message: `${word} ${n}` }); await e.next((x) => x.type === 'chat' && x.message === `${word} ${n}`); await h.tick(1100); }
     e.sendJson({ type: 'chat', message: 'so what do you all think' });
     const line = await e.next((x) => x.type === 'chat' && x.message === 'so what do you all think');
