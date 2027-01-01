@@ -46,6 +46,9 @@ const TABLES = [
     'chat_server_timeouts', 'chat_command_polls', 'chat_command_poll_votes', 'chat_command_reminders', 'chat_registered_commands',
     'archive_gone_refs',                     // 0179: the addresses of lines that left the log with a removed platform
     'chat_line_translations', 'chat_translation_budgets',   // 0180: a line in a reader's language, and each stream's budget
+    'openre_streams', 'openre_lines',        // 0181: the Live slot of an OpenRestream stream; the chat line each platform line became
+    'one_chat_settings', 'one_chat_keep_home', 'one_chat_out', 'openre_log_lines',   // 0182: One chat everywhere; the log row of each platform line
+    'relay_twins',                           // 0183: the two copies of a relayed line, kept across a restart
     'archive_opt_outs',                      // 0096: public-archive per-person opt-outs (R1218-1642-1)
     'archive_removal_requests',              // 0102: public-archive message removal requests
     'channel_send_receipts',                 // 0133: private send acknowledgement keys
