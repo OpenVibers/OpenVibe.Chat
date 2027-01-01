@@ -74,7 +74,9 @@ async function message(chatServer, p, now) {
     const name = w.name;
     const prefixed = `[${place.label}] ${name}`;
     const picture = str(w.picture, 500) && /^https:\/\//.test(w.picture) ? w.picture : null;
-    const owns = w.owner === true ? { owns_channel: true } : {};
+    // The platform says whether the writer owns the room (OpenRestream's writer.owner): a known false is passed on too, so
+    // a viewer's line is never taken for our own copy (one-chat-out.js isOwnCopy: only "not false" may be ours).
+    const owns = typeof w.owner === 'boolean' ? { owns_channel: w.owner } : {};
     const channel = stream.channel_id ? await ctx.getChannelById(stream.channel_id) : await ctx.getChannelByUserId(stream.user_id);
     const hidden = !!(channel && await db.isRelayUserHidden(channel.id, p.platform, name));
     const log = await apply(chatServer, 'moderation', { key: keyOf(p, 'log'), action: 'relay-log', platform: p.platform, channel: p.room, channel_name: p.room,
