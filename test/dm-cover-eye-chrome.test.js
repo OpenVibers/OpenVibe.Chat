@@ -74,6 +74,8 @@ const WORDS = 'the gate code is 88231';
         const inView = `(() => { const e = document.querySelector('#oc-covered button'); if (!e) return false; const r = e.getBoundingClientRect(); const at = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2); return r.width > 0 && !!at && e.contains(at); })()`;
         assert.ok(await has(inView), 'the button to show it is seen and can be pressed on a phone');
         assert.strictEqual(await p.evaluate(`document.querySelector('[data-oc-app]').getAttribute('data-oc-panel')`), 'main', 'the phone stays in the conversation');
+        // It has the whole width, as any conversation on a phone: no rail of places beside it.
+        assert.deepStrictEqual(await p.evaluate(`(() => { const rail = document.querySelector('.oc-app > .oc-rail'), main = document.querySelector('.oc-app > .oc-col-main').getBoundingClientRect(); return [rail ? getComputedStyle(rail).display : 'none', Math.round(main.left), Math.round(main.width)]; })()`), ['none', 0, 390], 'a covered conversation takes the whole width');
         await p.evaluate(`document.querySelector('#oc-covered button').click(); 1`);
         assert.ok(await has(`!document.getElementById('oc-covered') && ${words}`), 'pressed: the conversation is shown');
         cover.setShown(ann.id, conv, false);
