@@ -168,10 +168,35 @@ function createMine({ database = require('../db/database'), archive, now = () =>
         return out;
     }
 
+    /** Since when this channel is out of the public log, or null while it is in. */
+    async function roomOffSince(platform, channel) {
+        const row = await database.get('SELECT off_at FROM archive_room_offs WHERE platform = ? AND channel = ? AND on_at IS NULL', [platformOf(platform), String(channel || '')]);
+        return row ? row.off_at : null;
+    }
+
+    /** Take the whole channel out (on = false) or put it back. Out: every line of it, old and new, by everybody, leaves every
+     *  public read at once. Back in: they show again, and what was said while it was out stays out. Asking twice changes
+     *  nothing; the write checks again, in its own transaction, that this owner still holds the proven channel. */
+    async function setRoom(owner, platform, channel, on) {
+        const pf = platformOf(platform), ch = String(channel || '');
+        const rooms = require('./room-claims').createRoomClaims(database);
+        const out = await database.transaction(async () => {
+            const proof = owner ? await rooms.proofOf(owner, pf, ch, true) : null;
+            if (!proof) return { ok: false, error: 'claim' };
+            const r = on
+                ? await database.run('UPDATE archive_room_offs SET on_at = ? WHERE platform = ? AND channel = ? AND on_at IS NULL', [iso(Math.ceil(now() / 1000) * 1000), pf, ch])
+                : await database.run(`INSERT INTO archive_room_offs (claim_id, platform, channel, off_at) VALUES (?, ?, ?, ?)
+                    ON CONFLICT (platform, channel) WHERE on_at IS NULL DO NOTHING`, [proof.id, pf, ch, iso(Math.floor(now() / 1000) * 1000)]);
+            return { ok: true, count: r.changes ? 1 : 0 };
+        });
+        if (out.count) require('./pages').invalidateSitemap();
+        return out;
+    }
+
     /** The name's identity and counts in the public log, its labelled chat copies counted with it. */
     const person = (platform, key) => archive.person(key, { platform, personLabels: labelsOf(platform, key) });
 
-    return { state, lines, person, remove, undo, batches, logOffSince, setLog };
+    return { state, lines, person, remove, undo, batches, logOffSince, setLog, roomOffSince, setRoom };
 }
 
 module.exports = { createMine, ownerOfKey, newKey, saidBy, relayNameOf, UNDO_MS };

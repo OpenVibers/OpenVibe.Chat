@@ -25,6 +25,9 @@
  *   GET /logs/mine/state, /logs/mine/:p/:name   off = staff only), POST …/remove, …/undo and …/log (server/archive/mine.js;
  *                                               …/log switches the log off for the name: config.logsMine.logOff, off = staff),
  *                                               POST …/notes: who reads the name's AI notes (server/ai/relay-notes.js)
+ *   GET /logs/mine/room (?json=1), /logs/mine/room/:p/:channel   "Your channel": a room code proves a channel on an outside
+ *                                               platform; POST …/log takes the whole channel out of the public log or puts it
+ *                                               back (server/archive/room-claims.js, mine.setRoom; config.logsMine.rooms, off = staff)
  *
  * Times render in UTC unless ?tz=<IANA zone> asks for the reader's zone (validated;
  * an unknown zone is ignored). The day a page covers stays the UTC day; only the clocks move.
@@ -71,10 +74,11 @@ const MINE_CSS = `.ov-mine-code{font:700 clamp(1.6rem,8vw,2.4rem)/1.2 ui-monospa
 .ov-mine-undo form{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:.5rem;min-height:2.75rem;padding:.3rem 0;border-bottom:1px solid var(--l)}
 @media (max-width:480px){.ov-mine-pick{grid-template-columns:2.75rem minmax(0,1fr)}.ov-mine-pick .ov-logs-at{grid-column:2;padding-top:.2rem}.ov-mine-pick .ov-logs-text{grid-column:2;padding-top:0}}`;
 // The code page says by itself when the code came: it asks every 3 seconds for 30 minutes, and goes to the lines.
-const MINE_SCRIPT = `<script>(function(){var s=document.querySelector('[data-mine-wait]');if(!s||!window.fetch)return;var n=0;
+const ELSEWHERE = 'That room belongs to somebody else. Type it in your own room.';
+const MINE_SCRIPT = `<script>(function(){var ELSEWHERE=${JSON.stringify(ELSEWHERE)},s=document.querySelector('[data-mine-wait]');if(!s||!window.fetch)return;var n=0;
 function ask(){fetch(s.getAttribute('data-mine-wait'),{credentials:'same-origin',cache:'no-store'}).then(function(r){return r.json()}).then(function(j){
-if(j.state==='proven'){s.textContent='Proven: the name is yours. Opening your lines…';location.assign(s.getAttribute('data-mine-go'))}
-else if(j.state!=='waiting'){s.textContent='The code ran out. Get a new one.'}else if(++n<600)setTimeout(ask,3000)},function(){if(++n<600)setTimeout(ask,6000)})}
+if(j.state==='proven'){s.textContent=j.go?'Proven: the channel is yours. Opening it…':'Proven: the name is yours. Opening your lines…';location.assign(j.go||s.getAttribute('data-mine-go'))}
+else if(j.state==='elsewhere'){s.textContent=ELSEWHERE;if(++n<600)setTimeout(ask,3000)}else if(j.state!=='waiting'){s.textContent='The code ran out. Get a new one.'}else if(++n<600)setTimeout(ask,3000)},function(){if(++n<600)setTimeout(ask,6000)})}
 setTimeout(ask,3000)})()</script>`;
 const { isAdmin } = require('../auth/permissions');
 
@@ -289,6 +293,8 @@ function createLogRoutes({ config, terms = null }) {
             archive.messages({ ...(everywhere ? {} : scopeOpts), ...dayBounds(day), order: 'asc', limit: DAY_PAGE_ROWS, limitMax: DAY_PAGE_ROWS, cursor: one(req.query.cursor) || undefined }),
             nearDays(everywhere ? {} : scopeOpts, day),
         ]);
+        // An outside channel with no public line on any day is not a page: one nobody spoke in and one taken out alike.
+        if (scopeOpts.relayChannel != null && !page.messages.length && !near.prev && !near.next) return notFound(req, res, 'That channel');
         const comments = page.messages.slice(0, 50).map((m) => ({
             '@type': 'Comment', text: m.text, datePublished: isoOf(m.timestamp),
             url: `${site}/logs/m/${m.ref}`,
@@ -319,7 +325,10 @@ function createLogRoutes({ config, terms = null }) {
                 + (everywhere && page.messages.length ? `<h2 class="ov-logs-every">Every public chat this day</h2>` : '')
                 + `<p class="ov-logs-sub">Oldest first. ${zoneNote(tz)}</p>`
                 + list.html
-                + dayNav(base, day, page.nextCursor, tz),
+                + dayNav(base, day, page.nextCursor, tz)
+                // A quiet way in for the channel's owner, where a room code can prove it (config.logsMine.rooms).
+                + (scopeOpts.relayChannel != null && PROVABLE.has(scopeOpts.platform) && mineOpen && config.logsMine.rooms
+                    ? `<p class="ov-logs-sub"><a href="${esc(`/logs/mine?${new URLSearchParams({ kind: 'room', platform: scopeOpts.platform, room: scopeOpts.relayChannel })}`)}">Is this your channel?</a></p>` : ''),
         });
     }
 
@@ -682,16 +691,27 @@ function createLogRoutes({ config, terms = null }) {
     const minePath = (pf, name) => `/logs/mine/${pf}/${encodeURIComponent(nameKeyOf(name))}`;
     // A person's own page (their names, their lines, their AI notes) is not a public page: nothing keeps it, not even this browser.
     const mineSend = (req, res, o) => send(req, res, { actor: req.mineActor, robots: 'noindex, nofollow', path: '/logs/mine', styles: [MINE_CSS], title: 'Your lines in the log', description: 'Take your own lines out of the public chat log.', ...o, cache: 'no-store' });
+    // "Your channel": a room code proves a channel on an outside platform, and its owner takes the whole channel out of the
+    // public log (server/archive/room-claims.js, mine.setRoom). Behind config.logsMine.rooms (off: staff only); a channel
+    // already out can always be put back.
+    const rooms = require('./room-claims').createRoomClaims(require('../db/database'));
+    const roomFor = (actor, offSince = null) => !!(config.logsMine && config.logsMine.rooms) || staffOf(actor) || !!offSince;
+    const roomPath = (pf, ch) => `/logs/mine/room/${pf}/${encodeURIComponent(ch)}`;
+    const roomWait = (pf, name) => `/logs/mine/room?${new URLSearchParams({ platform: pf, name })}`;
     const askPerson = (ref) => ref ? chip(`/logs/m/${encodeURIComponent(ref)}#request-removal`, 'flag', 'Ask a person instead') : '';
     const issueLimit = rateLimit({ windowMs: 60 * 60 * 1000, max: 10, standardHeaders: true, legacyHeaders: false, message: 'Too many codes from this address, try again later' });
 
     router.get('/logs/mine', wrap(async (req, res) => {
         const owner = ownerOf(req, res), pf = String(req.query.platform || ''), name = nameOf(req.query.name) || '', ref = canonicalRef(req.query.ref);
         const held = owner ? await claims.listForSubject(owner) : [];
+        const chans = owner && roomFor(req.mineActor) ? await rooms.rooms(owner) : [];
+        const kind = roomFor(req.mineActor) ? `<fieldset class="ov-logs-pick wide"><legend>What is yours</legend>${[['name', 'My name'], ['room', 'My channel']].map(([v, t]) => `<label><input type="radio" name="kind" value="${v}"${(req.query.kind === 'room') === (v === 'room') ? ' checked' : ''}>${t}</label>`).join('')}</fieldset>` : '';
         return mineSend(req, res, {
             body: `<h1>Your lines in the log</h1><p class="ov-logs-sub">Prove a name is yours, then take your own lines out of the public log. You do not need an OpenVibe account.</p>`
-                + (held.length ? `<h2>${icon('user')} Your names</h2><ul class="ov-logs-rooms">${held.map((c) => `<li><a href="${esc(minePath(c.platform, c.name))}">${platformMark(c.platform)} ${esc(c.name)} <span>${c.verified ? 'Proven' : String(c.expires_at) > new Date().toISOString() ? 'Waiting for the code' : 'The code ran out'}</span></a></li>`).join('')}</ul><h2>${icon('plus')} Another name</h2>` : '')
-                + `<form class="ov-logs-form" method="post" action="/logs/mine">${ref ? `<input type="hidden" name="ref" value="${esc(ref.ref)}">` : ''}`
+                + (held.length ? `<h2>${icon('user')} Your names</h2><ul class="ov-logs-rooms">${held.map((c) => `<li><a href="${esc(minePath(c.platform, c.name))}">${platformMark(c.platform)} ${esc(c.name)} <span>${c.verified ? 'Proven' : String(c.expires_at) > new Date().toISOString() ? 'Waiting for the code' : 'The code ran out'}</span></a></li>`).join('')}</ul>` : '')
+                + (chans.length ? `<h2>${icon('hash')} Your channels</h2><ul class="ov-logs-rooms">${chans.map((c) => `<li><a href="${esc(roomPath(c.platform, c.channel))}">${platformMark(c.platform)} ${esc(c.channel_name || c.channel)} <span>Proven</span></a></li>`).join('')}</ul>` : '')
+                + (held.length || chans.length ? `<h2>${icon('plus')} Prove another</h2>` : '')
+                + `<form class="ov-logs-form" method="post" action="/logs/mine">${ref ? `<input type="hidden" name="ref" value="${esc(ref.ref)}">` : ''}${kind}`
                 + `<label class="f wide">Your name there <input type="text" name="name" value="${esc(name)}" maxlength="80" required autocomplete="off" autocapitalize="off" spellcheck="false"></label>`
                 + `<fieldset class="ov-logs-pick wide"><legend>Where you chat</legend>${PLACES.map(([v, t], i) => `<label><input type="radio" name="platform" value="${v}"${(pf ? pf === v : !i) ? ' checked' : ''}>${esc(t)}</label>`).join('')}</fieldset>`
                 + `<button type="submit">Get my code</button></form>`,
@@ -708,6 +728,16 @@ function createLogRoutes({ config, terms = null }) {
                 : 'Two people on YouTube can have the same name, so a code cannot tell them apart yet. Open the line and use Request removal, and a person will read it.');
         }
         if (!name || !pf) return plain(422, 'Type your name and pick where you chat', 'The name is the one people see beside your lines, up to 80 letters.');
+        if (b.kind === 'room' && roomFor(req.mineActor)) {
+            const code = await rooms.issue({ subjectId: ownerOf(req, res, true), platform: pf, name });
+            const wait = roomWait(pf, code.name);
+            return mineSend(req, res, {
+                body: `<h1>Type this code in your channel</h1><p class="ov-logs-sub">Type it in the chat of your own ${esc(PLATFORM_NAMES[pf])} channel, as <b>${esc(name)}</b>, in the next 30 minutes. ${esc(PLATFORM_NAMES[pf])} tells us whose channel it is, so that proves the channel is yours. For another channel, get another code. The line with the code never shows in the log.</p>`
+                    + `<p class="ov-mine-code">${esc(code.code)}</p>`
+                    + `<p class="ov-logs-note" role="status" aria-live="polite" data-mine-wait="${esc(`${wait}&json=1`)}" data-mine-go="${esc(wait)}">Waiting for your code…</p>`
+                    + `<div class="ov-logs-acts">${chip(wait, 'check', 'I typed it')}</div>` + MINE_SCRIPT,
+            });
+        }
         let out;
         try { out = await claims.issue({ subjectId: ownerOf(req, res, true), platform: pf, name }); } catch (err) {
             if (err && err.status === 409) return plain(409, 'Somebody else has this name', 'Another person already proved this name, or is proving it now. If it is yours, a person will look at it.');
@@ -728,6 +758,49 @@ function createLogRoutes({ config, terms = null }) {
         const pf = PROVABLE.has(String(req.query.platform)) ? String(req.query.platform) : null, name = nameOf(req.query.name);
         const owner = ownerOf(req, res);
         res.set('Cache-Control', 'no-store').json({ state: pf && name && owner ? await mine.state(owner, pf, name) : 'none' });
+    }));
+
+    // Where a room code is: ?json=1 for the code page's script, else a page that says it (proven: the channel's own page).
+    router.get('/logs/mine/room', wrap(async (req, res) => {
+        const pf = PROVABLE.has(String(req.query.platform)) ? String(req.query.platform) : null, name = nameOf(req.query.name), owner = ownerOf(req, res);
+        const st = pf && name && owner ? await rooms.state(owner, pf, name) : { state: 'none' };
+        const go = st.state === 'proven' ? roomPath(pf, st.channel) : null;
+        if (req.query.json) return res.set('Cache-Control', 'no-store').json({ state: st.state, ...(go ? { go } : {}) });
+        if (go) return res.redirect(303, go);
+        const again = `/logs/mine?${new URLSearchParams({ kind: 'room', platform: pf || '', name: name || '' })}`;
+        const words = { elsewhere: ELSEWHERE, waiting: 'Your code has not come yet. It can take a minute.' }[st.state] || 'The code ran out. Get a new one.';
+        return mineSend(req, res, { body: `<h1>Not proven yet</h1><p class="ov-logs-sub" role="status">${esc(words)}</p><div class="ov-logs-acts">${st.state === 'waiting' || st.state === 'elsewhere' ? chip(req.originalUrl, 'retry', 'Check again') : ''}${chip(again, 'arrow-right', 'Get a code')}</div>` });
+    }));
+    const roomOf = (req) => {
+        const pf = PROVABLE.has(req.params.platform) ? req.params.platform : null, ch = String(req.params.channel || '');
+        return pf && ch && ch.length <= 120 && !/[\x00-\x1f\x7f]/.test(ch) ? { pf, ch } : null;
+    };
+    router.get('/logs/mine/room/:platform/:channel', wrap(async (req, res) => {
+        const room = roomOf(req), owner = ownerOf(req, res);
+        const proof = room && owner ? await rooms.proofOf(owner, room.pf, room.ch) : null;
+        if (!proof) return notFound(req, res, 'That channel');
+        const offSince = await mine.roomOffSince(room.pf, room.ch), here = roomPath(room.pf, room.ch), shown = proof.channel_name || proof.channel;
+        const said = { off: 'Your channel is out of the public log.', on: 'Your channel is back in the public log.' }[req.query.done];
+        return mineSend(req, res, {
+            body: `<p class="ov-logs-eyebrow">${platformMark(room.pf)} ${esc(PLATFORM_NAMES[room.pf])}</p><h1>Your channel ${esc(shown)}</h1>`
+                + (said ? `<p class="ov-logs-note" role="status">${esc(said)}</p>` : '')
+                + `<p class="ov-logs-sub">${offSince ? `Out of the public log since ${esc(whenWords(offSince))} UTC.` : 'Every line in this channel is in the public log: yours and everybody else’s.'}</p>`
+                + `<h2>${icon('eye-off')} Out of the public log</h2><ul class="ov-logs-sub"><li>What goes: every line in this channel, everybody’s, old and new. They leave the log pages, the search and the API at once, and the AI reads them no more.</li>`
+                + `<li>What stays: the live chat does not change. The lines are kept, just not shown in public. Copies on other sites, or that people saved, cannot be called back.</li>`
+                + `<li>You can put it back any time. What was said while it was out stays out.</li></ul>`
+                + `<form class="ov-logs-form" method="post" action="${esc(here)}/log"><fieldset class="ov-logs-pick wide"><legend>This channel</legend>`
+                + [['on', 'In the public log'], ['off', 'Out of the public log']].map(([v, t]) => `<label><input type="radio" name="log" value="${v}"${(v === 'off') === !!offSince ? ' checked' : ''}>${t}</label>`).join('')
+                + `</fieldset><button type="submit">Save</button></form>`
+                + `<nav class="ov-logs-nav">${chip('/logs/mine', 'arrow-left', 'Yours')}</nav>`,
+        });
+    }));
+    router.post('/logs/mine/room/:platform/:channel/log', ours, wrap(async (req, res) => {
+        const room = roomOf(req), b = req.body && typeof req.body === 'object' ? req.body : {};
+        if (!room) return notFound(req, res, 'That channel');
+        const here = roomPath(room.pf, room.ch);
+        if ((b.log !== 'off' && b.log !== 'on') || !roomFor(req.mineActor, b.log === 'on' ? await mine.roomOffSince(room.pf, room.ch) : null)) return res.redirect(303, here);
+        const out = await mine.setRoom(ownerOf(req, res), room.pf, room.ch, b.log === 'on');
+        return res.redirect(303, out.ok ? `${here}?done=${b.log}` : here);
     }));
 
     router.get('/logs/mine/:platform/:name', wrap(async (req, res) => {
