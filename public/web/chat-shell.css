@@ -197,6 +197,11 @@ a.oc-voice-person:hover, a.oc-voice-person:focus-visible { color: var(--oc-text)
   /* A conversation (the middle column has a composer) takes the whole width and the bottom bar's place. */
   .oc-app:has(> .oc-col-main > :is(.oc-dock, .oc-compose)):not([data-oc-panel="side"]) { grid-template-columns: minmax(0, 1fr); }
   .oc-app:has(> .oc-col-main > :is(.oc-dock, .oc-compose)):not([data-oc-panel="side"]) > .oc-rail { display: none; }
+  /* A covered conversation (pages.js coveredBlock) has no composer, and is one all the same. */
+  .oc-app:has(#oc-covered):not([data-oc-panel="side"]) { grid-template-columns: minmax(0, 1fr); }
+  .oc-app:has(#oc-covered):not([data-oc-panel="side"]) > .oc-rail { display: none; }
+  html:has(.oc-app:not([data-oc-panel="side"]) #oc-covered) { --ovnav-appbar-h: 0px !important; }
+  html:has(.oc-app:not([data-oc-panel="side"]) #oc-covered) .ovnav-appbar { display: none !important; }
   /* A page that keeps the whole width on a phone (Activity): no server rail; the bottom bar is the way around. */
   .oc-app[data-oc-norail]:not([data-oc-panel="side"]) { grid-template-columns: minmax(0, 1fr); }
   .oc-app[data-oc-norail]:not([data-oc-panel="side"]) > .oc-rail { display: none; }
