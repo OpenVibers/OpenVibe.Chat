@@ -53,6 +53,19 @@ function senderKeyOf(platform, username) {
     return nameKeyOf(label && platformOf(label[1]) && platformOf(label[1]) === platformOf(platform) ? name.slice(label[0].length) : name);
 }
 
+// relaySender for a chat_messages row aliased t, in SQL: the platform word and the name key. The key is lowered by the
+// database's own character rules (the column's "C" would lower only A-Z), which may still differ from JavaScript's for a rare
+// letter or space, so this is close for any name with a character outside printable ASCII: a read that must find every line
+// of a name also takes those rows (unsure) and lets relaySender decide.
+function senderSql(t) {
+    const pf = (x) => `(CASE lower(btrim(${x})) ${Object.entries(PLATFORMS).map(([k, v]) => `WHEN '${k}' THEN '${v}'`).join(' ')} END)`;
+    const label = `substring(${t}.username from '^\\[([^\\]]{1,20})\\] ')`;
+    const platform = `COALESCE(${pf(`${t}.source_platform`)}, ${pf(label)})`;
+    const name = `(CASE WHEN ${pf(label)} = ${platform} THEN substr(${t}.username, length(${label}) + 4) ELSE ${t}.username END)`;
+    return { platform, key: `lower(regexp_replace(${name}, '^\\s+|\\s+$', '', 'g') COLLATE "default")`,
+        unsure: `(COALESCE(${t}.username, '') || COALESCE(${t}.source_platform, '')) !~ '^[ -~]*$'` };
+}
+
 function defaultCode() {
     let out = '';
     for (let i = 0; i < 4; i++) out += CODE_ALPHABET[crypto.randomInt(CODE_ALPHABET.length)];
@@ -149,4 +162,4 @@ function createRelayClaims(db, { now = () => Date.now(), makeCode = defaultCode 
     return { issue, match, codeMatchesVerified, listForSubject };
 }
 
-module.exports = { createRelayClaims, CLAIM_CODE_RE, CODE_TTL_MS, platformOf, nameKeyOf, relaySender, senderKeyOf };
+module.exports = { createRelayClaims, CLAIM_CODE_RE, CODE_TTL_MS, platformOf, nameKeyOf, relaySender, senderKeyOf, senderSql };

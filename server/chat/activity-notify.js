@@ -96,7 +96,9 @@ async function notificationOf(row) {
     const names = row.conversation_id ? await activity.dmLabels(row.user_id, [row.conversation_id]) : new Map();
     const place = activity.placeOf(row, names);
     const type = `chat.${row.kind}`;
-    const excerpt = WITH_EXCERPT.has(row.kind) && row.excerpt ? String(row.excerpt).slice(0, MAX_MESSAGE) : null;
+    // A direct message's words stay out while its reader hides what messages say (server/chat/dm-cover.js): who, not what.
+    const covered = !!row.conversation_id && (await require('./dm-cover').stateOf(row.user_id)).on;
+    const excerpt = WITH_EXCERPT.has(row.kind) && row.excerpt && !covered ? String(row.excerpt).slice(0, MAX_MESSAGE) : null;
     return {
         type,
         category: 'chat',                 // the person's Chat switch governs it, as it governs a direct message

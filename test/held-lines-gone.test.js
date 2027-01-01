@@ -141,7 +141,7 @@ t('a line the previous release deleted stays deleted, though it knew nothing of 
     require('../server/chat/history-store').invalidate();   // another process: this one's short page memo runs out
     assert.ok(!has(await history(bob), id) && !has(await room(bob), id), 'gone for its writer');
     assert.ok(!has(await history(admin), id) && !has(await room(streamer), id), 'and for who moderates');
-    assert.strictEqual((await act(admin, id, 'show')).status, 404, 'nobody brings it back');
+    assert.strictEqual((await act(streamer, id, 'show')).status, 404, 'nobody brings it back');
     assert.strictEqual(Number((await row(id)).is_deleted), 1);
     assert.strictEqual((await h.http('PATCH', `/api/chat/messages/${id}`, { token: bob.token, body: { message: 'edited' } })).status, 404, 'nor edits it');
     assert.strictEqual((await h.http('DELETE', `/api/chat/messages/${id}`, { token: bob.token })).status, 404);
