@@ -312,7 +312,8 @@ const RELAY_WS_CLASS = `[${RELAY_WS_CHARS}]`;
 const RELAY_FOLD_COLLATE = 'COLLATE "und-x-icu"';
 const relayTrim = (expr) => `btrim(${expr}, ${RELAY_WS_SQL})`;
 const relayFold = (expr) => `lower((${relayTrim(expr)}) ${RELAY_FOLD_COLLATE})`;
-const relayPlatform = (expr) => `CASE ${relayFold(expr)} WHEN 'twitch' THEN 'twitch' WHEN 'kick' THEN 'kick' WHEN 'youtube' THEN 'youtube' WHEN 'yt' THEN 'youtube' WHEN 'rs' THEN 'rs' WHEN 'robotstreamer' THEN 'rs' END`;
+// relay-visibility.js platformOf (Live's word, a newer Live's too) and taggedOf (a label in front of a name: listed only).
+const relayPlatform = (expr, unknown = false) => require('./platforms').sqlCanon(relayFold(expr), { unknown });
 
 /**
  * SQL predicate for hidden relay identities; failClosed masks every relay identity without reading
@@ -329,7 +330,7 @@ function relayIdentitySql(failClosed) {
     const colonMatch = `${relayName} ~ '^[A-Za-z]+:.+'`;
     const bracketPlatform = `CASE WHEN ${bracketMatch} THEN ${relayPlatform(bracketTag)} END`;
     const colonPlatform = `CASE WHEN ${colonMatch} THEN ${relayPlatform(colonTag)} END`;
-    const rowPlatformExpr = `COALESCE(${relayPlatform("COALESCE(cm.source_platform, '')")}, ${bracketPlatform}, ${colonPlatform})`;
+    const rowPlatformExpr = `COALESCE(${relayPlatform("COALESCE(cm.source_platform, '')", true)}, ${bracketPlatform}, ${colonPlatform})`;
     const bracketHandle = relayFold(`substring(${relayName} from '^\\[[A-Za-z]+\\](.*)$')`);
     const colonHandle = relayFold(`substring(${relayName} from '^[A-Za-z]+:(.*)$')`);
     const rowHandle = `CASE WHEN ${bracketPlatform} IS NOT NULL THEN ${bracketHandle} WHEN ${colonPlatform} IS NOT NULL THEN ${colonHandle} ELSE ${relayFold(relayName)} END`;
@@ -340,7 +341,7 @@ function relayIdentitySql(failClosed) {
     if (failClosed) return { platform: rowPlatformExpr, visible: `NOT (${rowPlatformExpr} IS NOT NULL)` };
     const ruleMatch = `EXISTS (SELECT 1 FROM hidden_relay_users h
         WHERE (h.channel_id IS NULL OR h.channel_id = ${scope})
-          AND ${relayPlatform('h.platform')} = ${rowPlatformExpr}
+          AND ${relayPlatform('h.platform', true)} = ${rowPlatformExpr}
           AND ${relayFold('h.external_username')} = ${rowHandle})`;
     return { platform: rowPlatformExpr, visible: `NOT (${rowPlatformExpr} IS NOT NULL AND (${unknownPolicy} OR ${ruleMatch}))` };
 }
@@ -760,7 +761,7 @@ async function viewerRealismCohorts(req) {
                   AND (CASE WHEN r.result IS JSON OBJECT THEN r.result::jsonb ->> 'channel_user_id' END) = p.owner_id::text)
             THEN 'bot'
             WHEN (COALESCE(v.source_platform, '') = '' AND (v.user_id IS NOT NULL OR NULLIF(btrim(v.anon_id), '') IS NOT NULL OR v.relay_platform IS NOT NULL)
-                OR v.relay_platform IS NOT NULL AND ${relayPlatform('v.source_platform')} IS NOT NULL)
+                OR v.relay_platform IS NOT NULL AND ${relayPlatform('v.source_platform', true)} IS NOT NULL)
               AND NOT EXISTS (SELECT 1 FROM jsonb_each(v.meta) kv
                 WHERE ${metaFlag(BOT_FLAG_KEYS)} OR
                   (kv.key IN ('bot_id', 'botId') AND NULLIF(btrim(kv.value #>> '{}'), '') IS NOT NULL) OR

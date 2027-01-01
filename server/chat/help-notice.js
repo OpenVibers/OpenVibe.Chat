@@ -38,7 +38,7 @@ const config = require('../config');
 const ctx = require('../live-context');
 const db = require('../db/database');
 const { isApiTokenUser } = require('../auth/auth');
-const { platformOf, relaySender, senderKeyOf } = require('../archive/claims');
+const { relaySender, senderKeyOf } = require('../archive/claims');
 const guestLabels = require('./guest-labels');
 
 const QUIET_MS = 10 * 60 * 1000;          // one notice per person per room in this time
@@ -48,7 +48,8 @@ const KEEP_MS = 7 * 24 * 3600 * 1000;     // a notice goes by itself after a wee
 const ID_RE = /^hn_[0-9]{1,15}_[0-9a-z]{1,12}_[0-9a-z]{1,8}$/;
 const MAX_PEOPLE = 5000;
 const TWICE_MS = 60 * 1000;               // a relayed message seen again (bridge and log, two listeners, a retry)
-const PLATFORMS = Object.freeze({ twitch: 'Twitch', kick: 'Kick', youtube: 'YouTube' });
+// Every platform Live relays (server/chat/platforms.js), and one a newer Live sends that is not listed yet.
+const platforms = require('./platforms');
 const SCOPE = 'moderation_read';          // the integration token scope that gets the event
 const HELP = Object.freeze({
     text: 'Help lines to pass on: findahelpline.com · US 988 · Australia 000 or 13 11 14 · 112',
@@ -97,8 +98,8 @@ function arrived(client, text, msg = null, at = Date.now()) {
  * the stream's owner's; the person is the platform and the name (Live's own "[Label] " off). → the hit for tell(), or null.
  */
 async function relayed({ platform, username, text, streamId = null, channelUserId = null, lineId = null, bot = false } = {}, at = Date.now()) {
-    const pf = platformOf(platform);
-    if (!pf || !PLATFORMS[pf] || bot || typeof text !== 'string' || !text.trim()) return null;
+    const pf = platforms.canon(platform, { unknown: true });
+    if (!pf || bot || typeof text !== 'string' || !text.trim()) return null;
     const name = relaySender(pf, username).name.trim().slice(0, 80), key = senderKeyOf(pf, username);
     if (!name || !key) return null;
     const owner = Number(channelUserId) || Number((streamId && (await ctx.getStreamById(Number(streamId)).catch(() => null)) || {}).user_id) || 0;
@@ -191,8 +192,8 @@ async function tell(server, hit) {
 
 /** Who wrote it: the name, a guest of the chat (anon), and the platform it came from (null: here). */
 function whoOf(name, anon, platform) {
-    const pf = PLATFORMS[platform] ? platform : null;
-    return { name, anon: !!anon, platform: pf, platform_name: pf ? PLATFORMS[pf] : null };
+    const pf = platform ? platforms.canon(platform, { unknown: true }) || null : null;
+    return { name, anon: !!anon, platform: pf, platform_name: pf ? platforms.nameOf(pf) : null };
 }
 
 const iso = (v) => (v == null ? null : new Date(v).toISOString());

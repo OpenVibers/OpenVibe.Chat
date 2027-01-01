@@ -1215,15 +1215,11 @@
   // page): a chip with a screen glyph and the channel, and a relayed "[Twitch] someone" as the platform's logo and the
   // person's name. The logos come from openvibe-shared/brands, loaded the first time one is needed.
   var WHERE_ICON = '<svg viewBox="0 0 24 24" width="12" height="12" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="5" width="19" height="13" rx="2.5"/><path d="M8 21h8"/><path d="m10 9.5 4.5 2.5-4.5 2.5z" fill="currentColor" stroke="none"/></svg>';
-  var PLATFORM_NAMES = { twitch: 'Twitch', kick: 'Kick', youtube: 'YouTube', tiktok: 'TikTok', x: 'X', facebook: 'Facebook', discord: 'Discord' };
-  var PLATFORM_ALIAS = { yt: 'youtube' };
-  var PLATFORM_MARK = { youtube: 'YT' };
-  var PLATFORM_RE = /^\[(twitch|kick|youtube|yt|tiktok|x|facebook|discord)\]\s*/i;
-  function platformSlug(raw) { var s = String(raw || '').toLowerCase(); return PLATFORM_ALIAS[s] || s; }
-  function platformOf(name) {
-    var m = PLATFORM_RE.exec(String(name || ''));
-    return m ? { slug: platformSlug(m[1]), rest: String(name).slice(m[0].length) } : null;
-  }
+  // Every platform, its spellings, name, mark and colour: the one list (public/web/relay-platforms.js, loaded before this).
+  var PLATFORMS = window.OVRelayPlatforms || { canon: function () { return ''; }, get: function () { return null; }, tagOf: function () { return null; } };
+  function platformSlug(raw) { return PLATFORMS.canon(raw, { unknown: true }); }
+  function platformOf(name) { return PLATFORMS.tagOf(name); }
+  function platformInfo(slug) { return PLATFORMS.get(slug) || { id: slug, name: slug, mark: String(slug || '').slice(0, 2).toUpperCase(), colour: '' }; }
   var brandsWait = null;
   function withBrands(fn) {
     if (window.OVBrands) return fn(window.OVBrands);
@@ -1236,9 +1232,10 @@
     if (brandsWait) brandsWait.push(fn);
   }
   function platformBadge(slug) {
-    var title = 'From ' + (PLATFORM_NAMES[slug] || slug);
-    var b = el('span', 'oc-plat', PLATFORM_MARK[slug] || (PLATFORM_NAMES[slug] || slug).charAt(0));
+    var p = platformInfo(slug), title = 'From ' + p.name;
+    var b = el('span', 'oc-plat', p.mark);
     b.title = title;
+    if (p.colour) b.style.setProperty('--pc', p.colour);
     withBrands(function (B) {
       var info = B && B.get(slug);
       if (!info) return;
@@ -1471,7 +1468,7 @@
     var handle = m.core_username || (m.user_id ? m.username : null);
     var name = m.display_name || m.username || m.anon_id || 'someone';
     var sp = platformSlug(m.source_platform);
-    var plat = (PLATFORM_NAMES[sp] ? { slug: sp, rest: name } : null) || platformOf(name) || platformOf(m.username);
+    var plat = (sp ? { slug: sp, rest: name } : null) || platformOf(name) || platformOf(m.username);
     if (plat && platformOf(name)) name = platformOf(name).rest || 'someone';
     var isRelay = !handle && !!plat;
     if (isRelay) {
@@ -1481,7 +1478,7 @@
       if (tagged && tagged.slug === plat.slug) raw = tagged.rest.trim();
       else {
         var label = /^([a-z]+):(.+)$/i.exec(raw);
-        if (label && platformSlug(label[1]) === plat.slug) raw = label[2].trim();
+        if (label && PLATFORMS.canon(label[1]) === plat.slug) raw = label[2].trim();
       }
       if (raw) li.dataset.authorRelay = relayKey(plat.slug, raw);
     }
@@ -3278,7 +3275,7 @@
       av.appendChild(platformBadge(plat));
       var id = el('div', 'oc-pcard-id');
       id.appendChild(el('span', 'oc-pcard-name', shown));
-      id.appendChild(el('span', 'oc-pcard-handle', PLATFORM_NAMES[plat] || plat));
+      id.appendChild(el('span', 'oc-pcard-handle', platformInfo(plat).name));
       var x = el('button', 'oc-pcard-x'); x.type = 'button'; x.setAttribute('aria-label', 'Close'); x.addEventListener('click', close);
       head.append(av, id, x);
       card.appendChild(head);

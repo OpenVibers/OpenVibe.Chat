@@ -3,12 +3,13 @@
 const db = require('../db/database');
 const ctx = require('../live-context');
 
-const platforms = new Map([
-    ['twitch', 'twitch'], ['kick', 'kick'], ['youtube', 'youtube'], ['yt', 'youtube'],
-    ['rs', 'rs'], ['robotstreamer', 'rs'],
-]);
+const platforms = require('./platforms');
+
 const fold = (value) => String(value || '').trim().toLowerCase();
-const platformOf = (value) => platforms.get(fold(value)) || '';
+// The platform a line came from (server/chat/platforms.js): Live's own word may be one a newer Live sends that is not
+// listed yet; a "[Label] " or "label:" in front of a name counts only when it is a listed spelling.
+const platformOf = (value) => platforms.canon(value, { unknown: true });
+const taggedOf = (value) => platforms.canon(value);
 const idOf = (value) => {
     const n = Number(value);
     return Number.isSafeInteger(n) && n > 0 ? n : null;
@@ -20,7 +21,7 @@ function identity(row) {
     let username = String(row.username || '').trim();
     const prefix = /^\[([a-z]+)\]\s*(.+)$/i.exec(username) || /^([a-z]+):(.+)$/i.exec(username);
     if (prefix) {
-        const tagged = platformOf(prefix[1]);
+        const tagged = taggedOf(prefix[1]);
         if (tagged) { platform ||= tagged; username = prefix[2]; }
     }
     return platform ? `${platform}:${fold(username)}` : null;

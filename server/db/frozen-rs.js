@@ -144,4 +144,4 @@ function start(database, { intervalMs = 60_000, log = console } = {}) {
 }
 function stop() { if (timer) clearInterval(timer); timer = null; }
 
-module.exports = { run, chatStep, keyedStep, start, stop, gone, BATCH, WINDOW };
+module.exports = { run, chatStep, keyedStep, start, stop, gone, NAMES, BATCH, WINDOW };

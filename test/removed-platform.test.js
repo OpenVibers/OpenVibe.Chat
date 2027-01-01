@@ -92,13 +92,19 @@ t('its old addresses, its filter and a moved line answer 410 with a plain page t
 });
 
 t('the pages and the API Chat serves never name it; Kick and Twitch keep their place', async () => {
+    // A platform is offered in the log's filters and in speech once the log has a line of it (server/chat/platforms.js).
+    for (const platform of ['kick', 'twitch', 'youtube']) {
+        const r = await post('moderation', { action: 'relay-log', platform, channel: 'stays', username: 'Runner', message: `${platform} line stays`, stream_id: streamId });
+        assert.strictEqual(r.body.changes, 1);
+    }
+    require('../server/chat/platforms').seen.reset();   // the list of platforms with a line is kept a minute
     const signedIn = { cookie: `ov_token=${viewer.token}` };
     const day = new Date().toISOString().slice(0, 10);
     const pages = [
         ['/logs'], ['/logs/search?q=orchid'], ['/logs/mine'], ['/logs/mine?kind=room'], [`/logs/relay/kick/${day}`], ['/logs/u/Runner?platform=kick'],
         ['/logs/suggest?q=orchid'], ['/logs/sitemap.xml'], ['/api/v1/archive/status'], ['/api/v1/archive/search?q=orchid'],
         ['/api/v1/archive/messages?scope=relay&platform=kick'], ['/api/v1/archive/people/Runner'], [`/logs/m/c${kickLine}`],
-        ['/'], ['/settings', signedIn], ['/web/chat.js'], ['/web/chat.css'], ['/web/chat-shell.js'],
+        ['/'], ['/settings', signedIn], ['/web/chat.js'], ['/web/relay-platforms.js'], ['/web/chat.css'], ['/web/chat-shell.js'],
     ];
     for (const [path, headers] of pages) {
         const r = await get(path, headers);
@@ -111,6 +117,6 @@ t('the pages and the API Chat serves never name it; Kick and Twitch keep their p
     assert.ok(/value="kick" checked/.test(mine), 'Kick is the first place a name can be proven');
     const settings = (await get('/settings', signedIn)).text;
     assert.ok(settings.includes('name="tts_src_kick"') && settings.includes('name="tts_src_twitch"'), 'speech keeps the other sources');
-    const chatJs = (await get('/web/chat.js')).text;
-    assert.ok(chatJs.includes("kick: 'Kick'") && chatJs.includes("twitch: 'Twitch'"));
+    const list = (await get('/web/relay-platforms.js')).text;
+    assert.ok(list.includes("p('kick', 'Kick'") && list.includes("p('twitch', 'Twitch'"), 'the browser reads the one list');
 });
