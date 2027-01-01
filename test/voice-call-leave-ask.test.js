@@ -148,6 +148,24 @@ if (process.env.OV_SKIP_BROWSER === '1' || !b.findChrome()) {
             await wait(`!${asking}`, `${at}: Escape closes the question`);
             assert.ok(await page.evaluate(`location.pathname === '/s/${slug}/general' && ${inCall} && voiceProbe.open[0].readyState === 1`), `${at}: Escape keeps the call`);
 
+            // A click that comes right after the question closes, before its close event has run, asks again (CI
+            // 12-31/01-01: that click was taken by the closed question and did nothing). Stay and the click in one task.
+            await showSide(width);
+            await hit(link('random'), 'the random text channel');
+            await wait(asking, `${at}: asks before the quick click`);
+            assert.ok(await page.evaluate(`(() => {
+                const old = document.querySelector('dialog.oc-call-leave-ask[open]');
+                [...old.querySelectorAll('button')].find((x) => x.textContent === 'Stay in the call').click();
+                if (old.open) return false;
+                ${link('random')}.click();
+                const now = document.querySelector('dialog.oc-call-leave-ask[open]');
+                return !!now && now !== old;
+            })()`), `${at}: a click just after Stay asks again`);
+            await wait(`document.querySelectorAll('.oc-call-leave-ask').length === 1 && document.activeElement && document.activeElement.textContent === 'Stay in the call'`, `${at}: the new question keeps the focus`);
+            await key('Escape', 'Escape', 27);
+            await wait(`!${asking}`, `${at}: Escape closes the new question`);
+            assert.ok(await page.evaluate(`location.pathname === '/s/${slug}/general' && ${inCall}`), `${at}: the quick click keeps the call`);
+
             if (theme === 'paper') {
                 // The call ends by itself while asking: the question goes with it, and the page stays.
                 await showSide(width);

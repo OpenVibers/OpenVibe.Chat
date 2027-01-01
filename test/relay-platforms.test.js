@@ -84,6 +84,18 @@ t('the SQL folds a platform word exactly as the list does', async () => {
     assert.deepStrictEqual([...spelled.s], ['youtube', 'yt']);
 });
 
+t('the SQL names the word once (twice for a new one), so the log and its stream stay quick to read', async () => {
+    // The archive nests this a dozen times over a long fold (server/archive/chat-eligibility.js); each copy is parsed and
+    // planned again on every read of /logs and every tick of each of the 64 messages/stream connections.
+    const copies = (unknown) => platforms.sqlCanon('lower(btrim(w))', { unknown }).split('lower(btrim(w))').length - 1;
+    assert.strictEqual(copies(false), 1);
+    assert.strictEqual(copies(true), 2);
+    for (const unknown of [false, true]) assert.ok(!/\bWHEN\b/.test(platforms.sqlCanon('w', { unknown })), 'the list is constants, not a WHEN for each spelling');
+    const { archiveChatPlace } = require('../server/archive/chat-eligibility');
+    const place = archiveChatPlace('cm');
+    assert.ok(place.length < 36000, `the public line rule is ${place.length} characters of SQL`);
+});
+
 t('no check constraint or index names platforms one by one', async () => {
     const defs = [
         ...(await db.all("SELECT pg_get_constraintdef(oid) AS d FROM pg_constraint WHERE contype = 'c'")),
