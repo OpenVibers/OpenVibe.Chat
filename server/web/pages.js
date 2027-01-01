@@ -1512,7 +1512,7 @@ ${key ? `<form class="oc-inline oc-danger-row" method="post" action="/settings/a
     const roomRoutes = require('../rooms/routes');
     const roomsOrError = (fn) => async (req, res, next) => {
         try { return await fn(req, res, next); } catch (err) {
-            if (err instanceof rooms.RoomError || err instanceof require('../rooms/memory').MemoryError) return res.redirect(303, `${req.roomBack || '/rooms'}?error=${encodeURIComponent(err.message)}`);
+            if (err instanceof rooms.RoomError || err instanceof require('../rooms/memory').MemoryError) return res.redirect(303, `${req.roomBack || '/rooms'}${(req.roomBack || '').includes('?') ? '&' : '?'}error=${encodeURIComponent(err.message)}`);
             return next(err);
         }
     };
@@ -1861,7 +1861,9 @@ ${composer}${work ? `</div>${queuePanel(room, can, me, work)}</div>` : ''}`,
         const room = await rooms.bySlug(req.params.slug);
         if (!room || !(await rooms.access(room, actor.user)).read) return res.redirect(303, '/rooms');
         const back = String((req.body && req.body.back) || '');
-        req.roomBack = /^\/(r|s)\/[a-z0-9-]+(\/[a-z0-9-]+)?$/.test(back) ? back : `/r/${room.slug}`;
+        // A room, a server channel, or a server channel's text pane (a page that keeps a strip call): the picture lands
+        // where it was sent from.
+        req.roomBack = /^\/(r|s)\/[a-z0-9-]+(\/[a-z0-9-]+)?$|^\/s\/[a-z0-9-]+\/[a-z0-9-]+\?text-pane=1$/.test(back) ? back : `/r/${room.slug}`;
         const f = req.file;
         await roomRoutes.postPicture(room, actor.user, { token: actor.token, buffer: f ? f.buffer : null, contentType: f ? f.mimetype : '', caption: req.body && req.body.caption, ip: req.ip });
         res.redirect(303, `${req.roomBack}#oc-compose`);
