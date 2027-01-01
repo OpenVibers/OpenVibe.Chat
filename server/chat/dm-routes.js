@@ -659,11 +659,29 @@ router.patch('/conversations/:id/messages/:msgId', sendLimit, async (req, res) =
     } catch (err) { return res.status(err.status || 500).json({ error: err.status ? err.message : 'Failed to edit message' }); }
 });
 
+// Earlier versions of a DM line, for staff. A staff member outside the conversation reading them is reading someone
+// else's private messages: recorded as a moderation action first (moderation_actions → chat.moderation.action → the
+// network audit log), and refused when it cannot be recorded. A staff member in it reads them as a participant, so a
+// conversation covered for them (server/chat/dm-cover.js) has no versions either.
 router.get('/conversations/:id/messages/:msgId/edits', async (req, res) => {
     if (!['admin', 'global_mod'].includes(req.user.role)) return res.status(403).json({ error: 'Moderators only' });
-    const row = await database.get('SELECT edit_history FROM dm_messages WHERE id = ? AND conversation_id = ?', [Number(req.params.msgId), Number(req.params.id)]);
+    const convId = Number(req.params.id), msgId = Number(req.params.msgId);
+    if (!Number.isSafeInteger(convId) || !Number.isSafeInteger(msgId)) return res.status(404).json({ error: 'No such message' });
+    const row = await database.get('SELECT sender_id, edit_history FROM dm_messages WHERE id = ? AND conversation_id = ?', [msgId, convId]);
     if (!row) return res.status(404).json({ error: 'No such message' });
-    return res.set('Cache-Control', 'private, no-store').json({ versions: row.edit_history || [] });
+    res.set('Cache-Control', 'private, no-store');
+    if (await dm.isParticipant(convId, req.user.id)) {
+        if (await require('./dm-cover').coveredFor(req.user.id, convId)) return res.json({ versions: [], covered: true });
+    } else {
+        try {
+            await database.logModerationAction({ scope_type: 'dm', scope_id: convId, actor_user_id: req.user.id, target_user_id: Number(row.sender_id) || null,
+                action_type: 'dm_edit_history_view', details: { conversation_id: convId, message_id: msgId } });
+        } catch (err) {
+            console.warn('[DM] edit history audit failed:', err.message);
+            return res.status(503).json({ error: 'Could not record this read; try again' });
+        }
+    }
+    return res.json({ versions: row.edit_history || [] });
 });
 
 module.exports = router;

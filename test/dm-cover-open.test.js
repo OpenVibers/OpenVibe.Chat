@@ -92,6 +92,7 @@ t('Show this conversation: shown until covered again, or until the stream ends',
     const html = await page(`/messages/${conv}`, ann);
     assert.ok(html.includes(WORDS) && html.includes('5522'), 'shown: the conversation is there');
     assert.match(html, /action="\/messages\/\d+\/cover"><button type="submit" class="oc-icon-btn" aria-label="Cover this conversation"/);
+    assert.match(html, /aria-label="Cover this conversation" title="Cover this conversation"><svg class="oc-i"[^>]*><path /, 'the cover-again button draws its eye-off');
     assert.ok((await api('GET', `/api/dm/conversations/${conv}/messages`, ann)).body.messages.length >= 2);
     assert.ok((await page('/messages', ann)).indexOf('blue pot') < 0, 'the list stays covered: only the conversation was shown');
     // Nothing read for five minutes while shown (the stream may have ended and started again unseen): covered again.
@@ -172,6 +173,25 @@ t('live on Twitch: covered within the minute, the answer kept 60 s, standing ten
     assert.strictEqual(await h.ctx.liveElsewhere(carl.id, now + 14 * 60_000), true, 'YouTube cannot say: its true stands');
     h.live.liveNow.set(carl.subject_id, { youtube: false });
     assert.strictEqual(await h.ctx.liveElsewhere(carl.id, now + 15 * 60_000), false, 'YouTube says off: off');
+});
+
+t('a moderator in a covered conversation reads no earlier versions of its lines either', async () => {
+    const dana = h.addUser('dana', { role: 'global_mod', subject: ids.newId('user') });
+    await h.ctx.upsertUser(h.live.users.get(dana.id)); h.netModules.subjects.add(dana.subject_id);
+    const made = await api('POST', '/api/dm/conversations', bob, { user_ids: [dana.id] });
+    const danaConv = made.body.conversation.id;
+    const id = (await api('POST', `/api/dm/conversations/${danaConv}/messages`, bob, { message: 'draft 8811' })).body.message.id;
+    assert.strictEqual((await api('PATCH', `/api/dm/conversations/${danaConv}/messages/${id}`, bob, { message: 'final 9922' })).status, 200);
+    const edits = `/api/dm/conversations/${danaConv}/messages/${id}/edits`;
+    const audited = async () => (await h.db.all("SELECT 1 FROM moderation_actions WHERE action_type = 'dm_edit_history_view' AND actor_user_id = ?", [dana.id])).length;
+    assert.ok(JSON.stringify((await api('GET', edits, dana)).body).includes('draft 8811'), 'uncovered: a participant reads them');
+    assert.ok(await cover.setMode(dana.id, 'always'));
+    const r = await api('GET', edits, dana);
+    assert.strictEqual(r.status, 200);
+    assert.deepStrictEqual(r.body, { versions: [], covered: true });
+    assert.strictEqual(r.headers.get('cache-control'), 'private, no-store');
+    assert.strictEqual(await audited(), 0, 'a participant\'s own read is not a staff read of someone else\'s chat');
+    await cover.setMode(dana.id, 'never');
 });
 
 t.run();
