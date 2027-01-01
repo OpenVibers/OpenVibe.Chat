@@ -54,8 +54,17 @@ if (process.env.OV_SKIP_BROWSER === '1' || !b.findChrome()) {
         // A browser dialog (beforeunload) would hold the navigation: count it and let it go, so the test says so.
         browser.on(page.sessionId, 'Page.javascriptDialogOpening', () => { dialogs++; page.send('Page.handleJavaScriptDialog', { accept: true }).catch(() => {}); });
 
+        // The wait runs inside the page; a link that opens another page replaces that page under it (Chrome answers
+        // "Inspected target navigated or closed"), so the wait asks the new page again within the same 8.5 s.
         async function wait(expr, label) {
-            if (!await fast.waitFor(page, expr, { timeout: 8500 })) {
+            const end = Date.now() + 8500;
+            let met = false;
+            for (;;) {
+                try { met = await fast.waitFor(page, expr, { timeout: Math.max(0, end - Date.now()) }); break; } catch (e) {
+                    if (!/navigated or closed|context was destroyed|Cannot find context/i.test(e.message) || Date.now() >= end) throw e;
+                }
+            }
+            if (!met) {
                 assert.fail(label + ': ' + JSON.stringify(await page.evaluate('({path: location.pathname, status: document.getElementById("oc-call-status")?.textContent, ask: !!document.querySelector(".oc-call-leave-ask"), sockets: window.voiceProbe?.sockets})')));
             }
         }

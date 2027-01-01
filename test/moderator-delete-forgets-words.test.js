@@ -117,7 +117,7 @@ t('a delete that lands while the AI is answering wins over the answer', async ()
 });
 
 t('a forget that fails fails the delete: the line stays, and a retry deletes it and forgets it', async () => {
-    const line = await chat({ username: '[RS] StuckFan', message: 'stuck line about the moon base 77', is_global: 1, source_platform: 'rs' });
+    const line = await chat({ username: '[Twitch] StuckFan', message: 'stuck line about the moon base 77', is_global: 1, source_platform: 'twitch' });
     await quoted('global', 0, 'global', 'stuck line about the moon base 77', 'kites');
     const real = forgetWords.lines;
     forgetWords.lines = async () => { throw new Error('summaries unreachable'); };

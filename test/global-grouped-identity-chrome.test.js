@@ -24,7 +24,7 @@ const at = (id) => new Date(Date.UTC(2026, 11, 18, 9, id)).toISOString();
 const msg = (id, fields) => ({ id, type: 'chat', timestamp: at(id), message: 'Line ' + id, ...fields });
 const a = { user_id: 11, subject: ALICE, username: 'one', display_name: 'Same name', avatar_url: media };
 const other = { user_id: 12, subject: BOB, username: 'two', display_name: 'Same name' };
-const relay = { username: '[RobotStreamer] FieldGuide', display_name: 'Visible alias', source_platform: 'rs' };
+const relay = { username: '[Twitch] FieldGuide', display_name: 'Visible alias', source_platform: 'twitch' };
 const SSR = [
     msg(1, { ...a, ...stream }),
     msg(2, { ...other, ...stream }),
@@ -33,7 +33,7 @@ const SSR = [
     msg(5, { username: 'Visitor', is_global: true }),
     msg(6, { username: 'Visitor', is_global: true }),
     msg(7, { ...relay, ...room }),
-    msg(8, { ...relay, ...room, username: '[RS] FIELDGUIDE', display_name: 'Different visible alias' }),
+    msg(8, { ...relay, ...room, username: '[Twitch] FIELDGUIDE', display_name: 'Different visible alias' }),
 ];
 const LIVE = [
     msg(9, { ...relay, ...channel, source_stream_id: 915, source_stream_title: 'Renamed after load', display_name: 'Third alias' }),

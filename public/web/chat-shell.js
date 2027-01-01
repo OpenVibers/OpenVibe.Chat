@@ -477,7 +477,7 @@
           feed.insertBefore(dv, li);
         }
         if (!room && !isNotice && name) prevWhere = wk;
-        // The platform a relayed line came from (RS, Kick, Twitch…) sits at the end of the name line (the owner, 12-18).
+        // The platform a relayed line came from (Kick, Twitch, YouTube…) sits at the end of the name line (the owner, 12-18).
         var plat = name && name.querySelector('.oc-plat');
         if (plat) { plat.classList.add('is-end'); li.insertBefore(plat, name.nextSibling); }
         // An announcement's time joins its card's kicker ("Live now · 09:12"): no header line of its own.
@@ -486,7 +486,9 @@
           if (kick && !kick.querySelector('.oc-ev-at')) { var ka = document.createElement('span'); ka.className = 'oc-ev-at'; ka.textContent = time.textContent; kick.appendChild(ka); }
         }
         var gap = prev && at && prev.at ? at - prev.at : NaN;
-        var cont = !!(who && sameDay && prev.room === room && prev.who === who && prev.where === wk && gap >= 0 && gap < 5 * 60000);
+        // The newest line of a folded room run stands alone on screen: it always shows who wrote it (global-room-feed.js).
+        var cont = !!(who && sameDay && prev.room === room && prev.who === who && prev.where === wk && gap >= 0 && gap < 5 * 60000)
+          && !li.hasAttribute('data-room-top');
         li.classList.toggle('is-cont', cont); li.classList.toggle('is-first', !cont);
         if (!cont && name) {
           // The first letter or digit of the name (a decoration in front of it drew "?"), and the person's picture over it
@@ -513,9 +515,11 @@
       });
       if (atEnd) feed.scrollTop = feed.scrollHeight;
       grouping = false;
+      feed.dispatchEvent(new Event('oc-grouped'));
     };
     group();
     regroups.push(group);
+    feed.addEventListener('oc-regroup', group);
     if (window.MutationObserver) new MutationObserver(function (list) {
       if (grouping) return;
       var touched = list.some(function (m) { return Array.prototype.some.call(m.addedNodes, function (n) { return n.nodeType === 1 && n.matches('.oc-msg, .oc-global-room'); }) || Array.prototype.some.call(m.removedNodes, function (n) { return n.nodeType === 1 && n.matches('.oc-msg, .oc-global-room'); }); });

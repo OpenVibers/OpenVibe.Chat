@@ -28,7 +28,11 @@ a retry, is matched against the code that verified it. A suppressed line or soun
 broadcast, logged nor played and answers `{ok:true,suppressed:true}` (no `id`, no `first_chat`), the
 same on a retry with the same key; a suppressed `relay-log` writes no row (`changes: 0`). A caller must treat `suppressed` as "not accepted": no follow-ups
 (AI viewers, PowerChat, a welcome) for that message. Live's `[Label] ` prefix is taken off only when
-it is that platform's own label (`Twitch`, `Kick`, `YT`, `RS`), once; a raw name is never stripped.
+it is that platform's own label (`Twitch`, `Kick`, `YT`), once; a raw name is never stripped.
+
+A line, a relayed sound or a `relay-record`, `relay-log`, `relay-hide` or `relay-unhide` from a platform Chat no longer
+relays (an older Live may still send one) is taken and dropped the same way: `{ok:true,suppressed:true}` for a line or a
+sound, `changes: 0` for a relay action, nothing saved, shown, logged or played, and no error.
 
 Live's reads of Chat's tables, in place of the read mirror retired on 2026-10-05 (`server/chat/internal-reads.js`, plan
 T3 J4b N1–N5, contracts in `openvibe-contracts` 0.95.0). Unknown or malformed parameters are 400;

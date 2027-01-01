@@ -70,8 +70,8 @@ t('boot', async () => {
     await rm([9004, 9204, 9101, SA, 'assistantsecret part', T(9), 0]);
     await rm([9005, 9205, 9101, SA, 'archivedsecret part', T(10), 0]);
     await rm([9006, 9206, 9101, SA, 'channelorchid visible', T(11), 0]);
-    await db.logRelayMessage({ platform: 'rs', channel: '9747', channelName: 'Desktop', username: 'LogFan', message: 'relayorchid visible', sentAt: `${DAY}T10:20:00Z` });
-    await db.logRelayMessage({ platform: 'rs', channel: '9747', channelName: 'Desktop', username: 'LogFan', message: 'relayorchid future', sentAt: `${FUTURE_DAY}T10:20:00Z` });
+    await db.logRelayMessage({ platform: 'twitch', channel: '9747', channelName: 'Desktop', username: 'LogFan', message: 'relayorchid visible', sentAt: `${DAY}T10:20:00Z` });
+    await db.logRelayMessage({ platform: 'twitch', channel: '9747', channelName: 'Desktop', username: 'LogFan', message: 'relayorchid future', sentAt: `${FUTURE_DAY}T10:20:00Z` });
     // A renamed account: snapshot name is the OLD username; the stable subject must win the link.
     const SD = 'usr_' + 'D'.repeat(26);
     await db.run('INSERT INTO ctx_users (id, username, display_name, subject_id) VALUES (9104, ?, ?, ?)', ['zedrenamed', 'Zed Renamed', SD]);
@@ -286,9 +286,9 @@ t('sitemap: only days with visible messages; index and robots point at it', asyn
     assert.ok(!sm.text.includes(`/logs/global/${OPTOUT_DAY}`), 'an opted-out-only day inside the window is not listed');
     assert.ok(sm.text.includes(`${SITE}/logs/rooms/orchid-room/${DAY}`), 'a public standalone room day is listed');
     assert.ok(sm.text.includes(`${SITE}/logs/rooms/chan-lab/general-chan/${DAY}`), 'a public server channel day is listed by server and channel slug');
-    assert.ok(sm.text.includes(`${SITE}/logs/relay/rs/${DAY}`), 'a relay day with visible messages is listed');
+    assert.ok(sm.text.includes(`${SITE}/logs/relay/twitch/${DAY}`), 'a relay day with visible messages is listed');
     assert.ok(!sm.text.includes(`/logs/global/${FUTURE_DAY}`), 'a next-day record is outside the window');
-    assert.ok(!sm.text.includes(`/logs/relay/rs/${FUTURE_DAY}`), 'a next-day relay record is outside the window');
+    assert.ok(!sm.text.includes(`/logs/relay/twitch/${FUTURE_DAY}`), 'a next-day relay record is outside the window');
     for (const hidden of ['orchid-private', 'staff', 'vibe-private', 'arch-lab/arch-general', 'chan-lab/chan-internal-slug']) {
         assert.ok(!sm.text.includes(`/logs/rooms/${hidden}/`), `${hidden} is not a public day page`);
     }
