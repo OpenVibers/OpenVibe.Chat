@@ -138,7 +138,7 @@ const EXPORTS = [
     // The public archive: their opt-out, and the relayed names they claimed (never the code's hash).
     ['archive_opt_out.json', `SELECT opted_out_at FROM archive_opt_outs WHERE subject_id = ANY(@s) LIMIT ${LIMIT}`],
     ['relay_name_claims.json', `SELECT platform, name_key, created_at, expires_at, verified_at, notes, notes_since FROM relay_name_claims WHERE subject_id = ANY(@s) ORDER BY id DESC LIMIT ${LIMIT}`],
-    // The channels they proved with a room code (migration 0169), never the code's hash.
+    // The channels they proved with a room code (migration 0172), never the code's hash.
     ['relay_room_claims.json', `SELECT platform, name_key, channel, channel_name, created_at, expires_at, proven_at, replaced_at FROM relay_room_claims WHERE subject_id = ANY(@s) ORDER BY id DESC LIMIT ${LIMIT}`],
     // What they wrote in a service's ticket conversation (server/chat/internal-tickets.js; author 'user:<subject>').
     ['ticket_messages.json', `SELECT c.ticket_id, c.service, m.author_kind, m.body, m.created_at FROM ticket_messages m JOIN ticket_conversations c ON c.id = m.conversation_id WHERE m.author = ANY(@authors) ORDER BY m.id DESC LIMIT ${LIMIT}`],
@@ -365,7 +365,7 @@ const COVERAGE = Object.freeze({
         // Their archive opt-out and relayed-name claims: exported, and kept on deletion (erase() reports them as
         // retained), because erasing them would put what is left of them back in the archive and into AI training.
         ...by(['subject_id'], 'archive_opt_outs', 'relay_name_claims'),
-        // Their room codes and proven channels (migration 0169): exported and erased.
+        // Their room codes and proven channels (migration 0172): exported and erased.
         ...by(['subject_id'], 'relay_room_claims'),
         // What they wrote in a service's ticket conversation (author 'user:<subject>'): exported and erased.
         ...by(['author'], 'ticket_messages'),

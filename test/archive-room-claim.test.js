@@ -37,6 +37,9 @@ const code = async (name, kind = 'room', jar = null, http = false) => {
     return { jar: `ov_logs_key=${key}`, code: out.code };
 };
 const state = async (who, name) => JSON.parse((await go('GET', `/logs/mine/room?platform=rs&name=${encodeURIComponent(name)}&json=1`, { jar: who.jar })).text);
+// The wait page leaves a few seconds for the copy that says whose room it is (room-claims.js SETTLE_MS): here they pass.
+const settle = (name) => h.db.run('UPDATE relay_room_claims SET elsewhere_at = ? WHERE name_key = ? AND elsewhere_at IS NOT NULL',
+    [new Date(Date.now() - require('../server/archive/room-claims').SETTLE_MS - 1000).toISOString(), name.toLowerCase()]);
 const logged = async (text) => Number((await h.db.get("SELECT COUNT(*) AS n FROM relay_log WHERE message LIKE '%' || ? || '%'", [text])).n)
     + Number((await h.db.get("SELECT COUNT(*) AS n FROM chat_messages WHERE message LIKE '%' || ? || '%'", [text])).n);
 
@@ -74,6 +77,8 @@ t('proof by the owner: typed in their own room as themselves; the line is not lo
 t('right name, wrong room: the page says so in one line and goes on waiting; then the own room proves it', async () => {
     const a = await code('OwnerTwo');
     await log('OwnerTwo', a.code, { channel: '5555' });
+    assert.deepStrictEqual(await state(a, 'OwnerTwo'), { state: 'waiting' }, 'the copy that says whose room it is may still be on its way');
+    await settle('OwnerTwo');
     assert.deepStrictEqual(await state(a, 'OwnerTwo'), { state: 'elsewhere' });
     const wait = (await go('GET', '/logs/mine/room?platform=rs&name=OwnerTwo', { jar: a.jar })).text;
     assert.ok(wait.includes('That room belongs to somebody else. Type it in your own room.'));
@@ -81,6 +86,14 @@ t('right name, wrong room: the page says so in one line and goes on waiting; the
     await log('OwnerTwo', a.code, { channel: '6666', owns: true });
     assert.deepStrictEqual(await state(a, 'OwnerTwo'), { state: 'proven', go: '/logs/mine/room/rs/6666' });
     assert.strictEqual((await go('GET', '/logs/mine/room/rs/5555', { jar: a.jar })).status, 404, 'the other room is not theirs');
+});
+
+t('a copy that names no room (a sound command) says nothing about whose it is; the page warns of a code somebody else made', async () => {
+    const a = await code('OwnerNine', 'room', null, true);
+    assert.ok(a.page.includes('Type only a code you got on this page yourself.'));
+    await sound('OwnerNine', [a.code]);
+    await settle('OwnerNine');
+    assert.deepStrictEqual(await state(a, 'OwnerNine'), { state: 'waiting' });
 });
 
 t('right room, wrong name: nothing is proven', async () => {
@@ -96,6 +109,7 @@ t('the field missing on every copy: never proven', async () => {
     await log('OwnerFour', a.code, { channel: '7100', stream: 81 });
     await copy('OwnerFour', a.code, { stream: 81 });
     await sound('OwnerFour', [a.code]);
+    await settle('OwnerFour');
     assert.deepStrictEqual(await state(a, 'OwnerFour'), { state: 'elsewhere' });
     assert.strictEqual(await logged(a.code), 0);
 });

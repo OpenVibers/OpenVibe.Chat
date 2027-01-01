@@ -17,7 +17,7 @@ const LOG_OFF_SETTLE_MIN = 15;
 // back on (Live retries a send for about nine minutes), so for a copy the time off ends LOG_OFF_SETTLE_MIN minutes later.
 const offDuring = (ts, settle = '') => `(ov_ts(${ts}) >= ov_ts(nf.off_at) AND (nf.on_at IS NULL OR ov_ts(${ts}) < ov_ts(nf.on_at)${settle}))`;
 
-// "Take the whole channel out" (/logs/mine, migration 0169): a relay log line `l` of a channel that is out now, or that was
+// "Take the whole channel out" (/logs/mine, migration 0172): a relay log line `l` of a channel that is out now, or that was
 // said or logged while it was out, is in no public read. The one rule for the log (archive.js LOG_ON), the bridge's chat
 // copies of its lines (archiveChatPlace below) and the AI's reads (database.js _CHAT_AI_NOT_FORGOTTEN).
 const roomOn = (l) => `NOT EXISTS (SELECT 1 FROM archive_room_offs nf WHERE nf.platform = ${l}.platform AND nf.channel = ${l}.external_channel
