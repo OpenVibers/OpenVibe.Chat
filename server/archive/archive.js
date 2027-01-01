@@ -1,6 +1,6 @@
 'use strict';
 
-const { archiveChatKept, archiveChatPlace, relaySourcePlatform, offDuring, LOG_OFF_SETTLE_MIN } = require('./chat-eligibility');
+const { archiveChatKept, archiveChatPlace, relaySourcePlatform, offDuring, roomOn, LOG_OFF_SETTLE_MIN } = require('./chat-eligibility');
 const { archivePageQuery, archiveDaysQuery, readArchiveNeighbours } = require('./page-query');
 /**
  * The public chat archive (plan-public-chat-1218, piece 1): the one layer every
@@ -231,9 +231,9 @@ function createChatArchive(db, { pageQuery = archivePageQuery, daysQuery = archi
             rl.message AS text, NULL::bigint AS reply_to_id, NULL AS edited_at,
             rl.external_channel AS _relay_channel, rl.external_channel_name AS _relay_channel_name, NULL AS _channel, NULL AS _ctx_color, NULL AS _channel_display`;
     const LOG_FROM = 'relay_log rl';
-    // A relay log row whose name's log was not off when it was sent or logged.
+    // A relay log row whose name's log was not off when it was sent or logged, of a channel that is not out (roomOn).
     const LOG_ON = `NOT EXISTS (SELECT 1 FROM archive_name_offs nf WHERE nf.platform = rl.platform AND nf.name_key = COALESCE(rl.sender_key, rl.username_key)
-            AND (${offDuring('rl.sent_at')} OR ${offDuring('rl.logged_at')}))`;
+            AND (${offDuring('rl.sent_at')} OR ${offDuring('rl.logged_at')})) AND ${roomOn('rl')}`;
     const LOG_KEPT = 'rl.archive_removed_at IS NULL';
     const LOG_PLACE = `rl.platform IN ('rs', 'twitch', 'kick', 'youtube') AND ${LOG_ON}`;
     const LOG_PUBLIC = `${LOG_KEPT} AND ${LOG_PLACE}`;

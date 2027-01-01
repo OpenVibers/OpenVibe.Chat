@@ -17,6 +17,17 @@ const LOG_OFF_SETTLE_MIN = 15;
 // back on (Live retries a send for about nine minutes), so for a copy the time off ends LOG_OFF_SETTLE_MIN minutes later.
 const offDuring = (ts, settle = '') => `(ov_ts(${ts}) >= ov_ts(nf.off_at) AND (nf.on_at IS NULL OR ov_ts(${ts}) < ov_ts(nf.on_at)${settle}))`;
 
+// "Take the whole channel out" (/logs/mine, migration 0172): a relay log line `l` of a channel that is out now, or that was
+// said or logged while it was out, is in no public read. The one rule for the log (archive.js LOG_ON), the bridge's chat
+// copies of its lines (archiveChatPlace below) and the AI's reads (database.js _CHAT_AI_NOT_FORGOTTEN).
+const roomOn = (l) => `NOT EXISTS (SELECT 1 FROM archive_room_offs nf WHERE nf.platform = ${l}.platform AND nf.channel = ${l}.external_channel
+    AND (nf.on_at IS NULL OR ${offDuring(`${l}.sent_at`)} OR ${offDuring(`${l}.logged_at`)}))`;
+// A chat copy of a relayed line (forget-words COPY_OF_LOG_LINE: same platform, name and text within a day) whose log line is
+// of a channel that is out.
+const copyOfRoomOut = (alias) => `${alias}.user_id IS NULL AND ${alias}.source_platform IS NOT NULL AND EXISTS (SELECT 1 FROM archive_room_offs ro
+    JOIN relay_log l ON l.platform = ro.platform AND l.external_channel = ro.channel
+    WHERE ${require('../ai/forget-words').COPY_OF_LOG_LINE.replace(/\bcm\./g, `${alias}.`)} AND NOT ${roomOn('l')})`;
+
 const relaySourcePlatform = (alias) => platform(`coalesce(${alias}.source_platform, '')`);
 
 const ctxSubjectOf = (alias) => `(SELECT u.subject_id FROM ctx_users u WHERE u.id = ${alias}.user_id)`;
@@ -51,11 +62,12 @@ function archiveChatPlace(alias, contextSubject = ctxSubjectOf(alias), scope = `
               AND lower(${trim('hr.external_username')}) = lower(${trim(relayHandle)}))
         AND (${relayPlatform} IS NULL OR (${alias}.stream_id IS NULL AND ${alias}.channel_user_id IS NULL) OR ${relayChannel} IS NOT NULL)
         AND (${alias}.user_id IS NOT NULL OR NOT EXISTS (SELECT 1 FROM archive_name_offs nf
-            WHERE nf.platform = ${relayPlatform} AND nf.name_key = ${relayKey} AND ${offDuring(`${alias}.timestamp`, ` + interval '${LOG_OFF_SETTLE_MIN} minutes'`)}))`;
+            WHERE nf.platform = ${relayPlatform} AND nf.name_key = ${relayKey} AND ${offDuring(`${alias}.timestamp`, ` + interval '${LOG_OFF_SETTLE_MIN} minutes'`)}))
+        AND NOT (${copyOfRoomOut(alias)})`;
 }
 
 function publicArchiveChat(alias, contextSubject = ctxSubjectOf(alias)) {
     return `${archiveChatKept(alias, contextSubject)} AND ${archiveChatPlace(alias, contextSubject)}`;
 }
 
-module.exports = { publicArchiveChat, archiveChatKept, archiveChatPlace, relaySourcePlatform, offDuring, LOG_OFF_SETTLE_MIN };
+module.exports = { publicArchiveChat, archiveChatKept, archiveChatPlace, relaySourcePlatform, offDuring, roomOn, LOG_OFF_SETTLE_MIN };
