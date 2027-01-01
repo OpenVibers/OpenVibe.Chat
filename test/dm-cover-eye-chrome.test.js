@@ -28,7 +28,7 @@ const WORDS = 'the gate code is 88231';
         const port = await fast.freePort();
         const browserP = b.launch({ tmpDir: tmp });
         fast.cacheSharedMinify();
-        const bootP = boot({ env: { PORT: String(port), ALLOWED_ORIGINS: `http://127.0.0.1:${port}` } });
+        const bootP = boot({ env: { PORT: String(port), ALLOWED_ORIGINS: `http://127.0.0.1:${port}`, CHAT_WEB_URL: `http://127.0.0.1:${port}` } });
         const started = await fast.bootWithBrowser(browserP, bootP, async (br) => {
             const page = await fast.openPage(br, null, { width: 390, height: 800, initScript: fast.fastClockScript() });
             return { page, warm: await fast.warmPage(page) };
@@ -70,6 +70,13 @@ const WORDS = 'the gate code is 88231';
         await live(true);
         assert.ok(await has(`!!document.getElementById('oc-covered') && !(${words})`), 'live: the open conversation covered itself, without a reload by anyone');
         assert.ok(await has(`document.getElementById('oc-covered').textContent.includes('Show this conversation')`));
+        // At 390 px the conversation itself is on the screen, not the list: a covered one can be opened on a phone.
+        const inView = `(() => { const e = document.querySelector('#oc-covered button'); if (!e) return false; const r = e.getBoundingClientRect(); const at = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2); return r.width > 0 && !!at && e.contains(at); })()`;
+        assert.ok(await has(inView), 'the button to show it is seen and can be pressed on a phone');
+        assert.strictEqual(await p.evaluate(`document.querySelector('[data-oc-app]').getAttribute('data-oc-panel')`), 'main', 'the phone stays in the conversation');
+        await p.evaluate(`document.querySelector('#oc-covered button').click(); 1`);
+        assert.ok(await has(`!document.getElementById('oc-covered') && ${words}`), 'pressed: the conversation is shown');
+        cover.setShown(ann.id, conv, false);
 
         // The list: bars where the lines were, and the eye.
         assert.strictEqual(await p.goto(`${h.base}/messages`, { maxMs: 30000 }), true);

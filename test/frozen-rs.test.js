@@ -88,4 +88,21 @@ t('a second run moves nothing; a line still being written is left for the next o
     assert.strictEqual(await count('frozen_rs.chat_messages'), 3, 'nothing moved twice');
 });
 
+t('a label with no space after it, or a colon, is the platform too: the ingress drops it and the mover takes it', async () => {
+    for (const name of ['[RS]Walker', '[robotstreamer]Walker', 'rs:Walker', ' [Rs] Walker']) assert.strictEqual(frozen.gone(null, name), true, name);
+    for (const name of ['[Kick]Runner', 'Rsvp', 'rs', 'anon12']) assert.strictEqual(frozen.gone(null, name), false, name);
+    assert.strictEqual(frozen.gone(null, '[RS]Walker', viewer.id), false, 'a signed-in person is never a relayed line');
+    assert.strictEqual(frozen.gone('youtube', 'rs: a name there'), false, 'a line that names its source is that platform\'s');
+    const moved = [await line({ username: '[RS]Walker', message: 'no space' }), await line({ username: 'rs:Walker', message: 'a colon' }),
+        await line({ username: ' [robotstreamer]Walker', message: 'long name' })];
+    const kept = [await line({ username: '[Kick]Runner', message: 'kick, no space' }), await line({ user_id: viewer.id, username: viewer.username, message: 'rs: a word' }),
+        await line({ username: 'rs:Fan', message: 'a YouTube name', platform: 'youtube' })];
+    await db.run("INSERT INTO stream_first_chats (chatter_key, channel_user_id) VALUES ('ext:[RS]Walker', ?), ('ext:[Kick]Runner', ?)", [A.id, A.id]);
+    assert.strictEqual(await frozen.run(db, { now: () => Date.now() + 2 * 60e3 }), moved.length + 1);
+    for (const id of moved) assert.strictEqual(await count('frozen_rs.chat_messages', 'id = ?', [id]), 1, `line ${id} moved`);
+    for (const id of kept) assert.strictEqual(await count('chat_messages', 'id = ?', [id]), 1, `line ${id} stays`);
+    assert.strictEqual(await count('stream_first_chats', "chatter_key = 'ext:[RS]Walker'"), 0);
+    assert.strictEqual(await count('stream_first_chats', "chatter_key = 'ext:[Kick]Runner'"), 1);
+});
+
 t.run(() => h && h.close());

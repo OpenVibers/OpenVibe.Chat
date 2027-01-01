@@ -97,7 +97,9 @@ kind, the type, the poster, the playback, the length, the size) beside the messa
 The schema `frozen_rs` keeps the rows of a platform whose support was removed (migration 0178), moved there by
 [server/db/frozen-rs.js](server/db/frozen-rs.js) a batch at a time after the start; nothing reads it, and the runtime role
 may only insert into it. Each moved line's ref goes to `archive_gone_refs` (migration 0179), so its page answers 410, and
-an older Live's lines of that platform are taken and dropped at the ingress (`frozen-rs.gone`).
+an older Live's lines of that platform are taken and dropped at the ingress (`frozen-rs.gone`). Until the mover has taken a
+line of it, no read shows it (`frozen-rs.lineSql` in the log's eligibility and Live's reads, `gone` in relay-visibility):
+the platform has no id any more, so a hidden name of it would match nothing.
 
 ## Auth and the WebSocket rules
 

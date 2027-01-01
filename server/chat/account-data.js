@@ -110,7 +110,7 @@ const EXPORTS = [
     ['dm_view_preferences.json', `SELECT conversation_id, view, updated_at FROM dm_view_preferences WHERE user_id = ANY(@ids) ORDER BY updated_at DESC LIMIT ${LIMIT}`],
     ['dm_link_preview_settings.json', `SELECT enabled, updated_at FROM dm_link_preview_settings WHERE user_id = ANY(@ids) LIMIT ${LIMIT}`],
     ['dm_cover_settings.json', `SELECT mode, updated_at FROM dm_cover_settings WHERE user_id = ANY(@ids) LIMIT ${LIMIT}`],
-    // One chat everywhere (migration 0181): their streams' switch, and "Keep mine on OpenVibe".
+    // One chat everywhere (migration 0182): their streams' switch, and "Keep mine on OpenVibe".
     ['one_chat_settings.json', `SELECT enabled, anons, updated_at FROM one_chat_settings WHERE channel_user_id = ANY(@ids) LIMIT ${LIMIT}`],
     ['one_chat_keep_mine.json', `SELECT since FROM one_chat_keep_home WHERE user_id = ANY(@ids) LIMIT ${LIMIT}`],
     ['inboxes_owned.json', `SELECT * FROM inboxes WHERE owner_subject = ANY(@s) OR owner_id = ANY(@ids) ORDER BY created_at DESC LIMIT ${LIMIT}`],
@@ -363,7 +363,7 @@ const COVERAGE = Object.freeze({
         ...by(['subject_id'], 'chat_ai_summaries', 'chat_timeline_events'),
         // Where the profile job last found nothing of theirs it may use (migration 0155): exported and erased.
         ...by(['user_id'], 'chat_ai_user_checks'),
-        // One chat everywhere (migration 0181): a streamer's switch, and a person's "Keep mine on OpenVibe".
+        // One chat everywhere (migration 0182): a streamer's switch, and a person's "Keep mine on OpenVibe".
         ...by(['channel_user_id'], 'one_chat_settings'),
         ...by(['user_id'], 'one_chat_keep_home'),
         // The servers, room memory, feeds and support inboxes they own or wrote: exported and erased.

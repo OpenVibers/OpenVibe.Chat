@@ -66,6 +66,17 @@ h1 { font-size: 1.6rem; line-height: 1.25; margin: .3em 0 .2em; }
 .oc-translation svg { flex: none; margin-top: .25em; color: var(--oc-accent); }
 html:not([data-ov-motion="off"]) .oc-translation { animation: oc-tr-in .3s cubic-bezier(.2, 1, .3, 1); }
 @keyframes oc-tr-in { from { opacity: 0; transform: translateY(calc(-4px * var(--ov-move, 1))); } }
+/* "Show chat in my language" (chat.js inMyLang): the translation in the words' place, the original one press away on the
+   mark after it (a 44 px target on touch without making the line taller). Live's translation box is not drawn beside it. */
+.oc-lang-btn[aria-pressed="true"] { color: var(--oc-accent); background: var(--oc-panel-2); border-color: var(--oc-line); }
+.oc-text-tr { white-space: pre-wrap; overflow-wrap: anywhere; }
+.oc-msg > .oc-text[hidden], .oc-text-tr[hidden], .oc-in-my-lang > .oc-translation { display: none !important; }
+html:not([data-ov-motion="off"]) .oc-text-tr:not([hidden]) { animation: oc-lang-in .35s ease-out; }
+html[data-ov-motion="calm"] .oc-text-tr:not([hidden]) { animation-duration: .2s; }
+@keyframes oc-lang-in { from { opacity: .35; } }
+.oc-lang-flip { position: relative; display: inline-grid; place-items: center; width: 20px; height: 20px; margin: 0 0 0 4px; padding: 0; vertical-align: -3px; border: 0; border-radius: 6px; background: transparent; color: var(--oc-muted); cursor: pointer; }
+.oc-lang-flip::after { content: ""; position: absolute; left: 50%; top: 50%; width: 44px; height: 44px; margin: -22px 0 0 -22px; }
+.oc-lang-flip:hover, .oc-lang-flip[aria-pressed="true"] { color: var(--oc-accent); }
 /* A line the global room holds back: only admins have it on their page (chat.js markHeld). */
 .oc-msg.oc-held { background: color-mix(in srgb, var(--danger, #ef4444) 13%, transparent); box-shadow: inset 3px 0 0 var(--danger, #ef4444); }
 .oc-msg.oc-held:hover { background: color-mix(in srgb, var(--danger, #ef4444) 18%, transparent); }
@@ -1516,7 +1527,7 @@ html[data-ov-motion="off"] .oc-toast { animation: none; }
 /* Where it was sent from sits at the line's right end, after the time (12-13, the owner: "@ tags should go to right"). */
 :is(.oc-feed.is-grouped, .oc-feed.is-grouped :where(.oc-global-room-lines)) > .oc-msg.is-first > .oc-where { order: 3; margin-left: auto; font-size: .75rem; }
 :is(.oc-feed.is-grouped, .oc-feed.is-grouped :where(.oc-global-room-lines)) > .oc-msg.is-first > .oc-time { order: 2; font-size: .75rem; color: var(--oc-muted); }
-:is(.oc-feed.is-grouped, .oc-feed.is-grouped :where(.oc-global-room-lines)) > .oc-msg.is-first > .oc-text { order: 4; flex: 1 0 100%; }
+:is(.oc-feed.is-grouped, .oc-feed.is-grouped :where(.oc-global-room-lines)) > .oc-msg.is-first > :is(.oc-text, .oc-text-tr) { order: 4; flex: 1 0 100%; }
 /* Under the words, in this order: the translation, the bar of a held line (admins only). */
 :is(.oc-feed.is-grouped, .oc-feed.is-grouped :where(.oc-global-room-lines)) > .oc-msg.is-first > .oc-translation { order: 4; }
 :is(.oc-feed.is-grouped, .oc-feed.is-grouped :where(.oc-global-room-lines)) > .oc-msg.is-first > .oc-held-bar { order: 9; flex: 1 0 100%; }
@@ -1654,7 +1665,7 @@ summary.oc-global-ai-fold-toggle { list-style-position: inside; padding-block: 1
 .oc-global-room[data-room-fold] { display: flex; flex-direction: column; }
 .oc-global-room[data-room-fold] > .oc-global-room-lines { position: relative; }
 .oc-global-room[data-room-fold] > .oc-global-room-disclosure:not([open]) { order: 1; }
-.oc-global-room[data-room-fold]:not([data-expanded]) > .oc-global-room-lines > [data-room-top] > .oc-text { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; line-clamp: 3; overflow: hidden; }
+.oc-global-room[data-room-fold]:not([data-expanded]) > .oc-global-room-lines > [data-room-top] > :is(.oc-text, .oc-text-tr):not([hidden]) { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; line-clamp: 3; overflow: hidden; }
 .oc-global-room-lines > .oc-msg[data-room-top] { z-index: 1; }
 /* The line that was on top, going back into the stack while the new one comes up (global-room-feed.js move). */
 .oc-global-room .oc-global-room-lines > .oc-msg[data-room-leaving] { position: absolute; inset: 0 0 auto; z-index: 0; pointer-events: none; }

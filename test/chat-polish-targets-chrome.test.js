@@ -13,7 +13,7 @@ if (process.env.OV_SKIP_BROWSER === '1' || !b.findChrome()) {
 }
 const { renderPage } = require('../server/web/layout');
 const { insightBlock } = require('../server/web/insight-block');
-const { globalTitle, globalToolbar, globalNavigation } = require('../server/web/global-toolbar');
+const { globalTitle, globalToolbar, globalNavigation, langButton } = require('../server/web/global-toolbar');
 const globalRooms = require('../server/web/global-room-feed');
 const shellView = require('../server/web/shell');
 const { BUILTIN_THEMES } = require('openvibe-shared/builtin-themes');
@@ -29,7 +29,8 @@ const guestTemplate = pages.match(/<div class="oc-room-title[^"]*"><h2 id="oc-h"
 assert.ok(guestTemplate, 'public Global header source');
 const guest = guestTemplate[0].replace('$' + '{globalTitle()}', () => globalTitle())
     .replace('$' + '{insightHtml}', () => insightBlock(insight))
-    .replace('$' + '{filters}', () => (globalRooms.mark ? globalRooms.filterHtml() : ''));
+    .replace('$' + '{filters}', () => (globalRooms.mark ? globalRooms.filterHtml() : ''))
+    .replace('$' + '{langButton()}', () => langButton())
 assert.ok(!/\$\{/.test(guest), 'every slot of the public Global header is filled');
 const keys = ['#oc-find', '#oc-here', '.oc-insight summary'];
 const keyEvent = async (page, key, code) => {

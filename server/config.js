@@ -71,6 +71,13 @@ module.exports = {
     // OpenVibe.Food (server/rooms/food-context.js): a household's pantry and plan for a room's AI member, read
     // server-side with Chat's service token. The loopback address in production.
     food: { internalUrl: strip(process.env.CHAT_FOOD_INTERNAL_URL || 'http://127.0.0.1:4970') },
+    // "Show chat in my language" (server/chat/reader-translate.js): off until CHAT_READER_TRANSLATION=1. A line's words go to a
+    // model only in the chat of a streamer who turned it on (reader_translation), at most perStream new ones for each stream
+    // (a channel off stream: each UTC day), the cheap model first; Global's own lines get globalPerDay a UTC day (0: none).
+    readerTranslation: { enabled: process.env.CHAT_READER_TRANSLATION === '1',
+        perStream: Math.max(0, int(process.env.CHAT_READER_TRANSLATIONS_PER_STREAM, 2000)),
+        globalPerDay: Math.max(0, int(process.env.CHAT_READER_TRANSLATIONS_GLOBAL_PER_DAY, 0)),
+        cheapModel: process.env.CHAT_READER_TRANSLATION_MODEL || 'openvibe/cheapest' },
     // Support inboxes (server/inbox/inbox.js): Vibe answers at most this many visitors' messages per inbox a UTC day.
     // ...and tells the inbox's people when a visitor waits for one of them (server/inbox/notify.js; 0 turns it off).
     // A verified visitor's token is derived with CHAT_INBOX_IDENTITY_KEY (else Chat's OAuth secret): rotating it moves

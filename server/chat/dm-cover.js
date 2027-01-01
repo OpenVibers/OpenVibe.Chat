@@ -16,8 +16,8 @@
  * conversation goes five minutes unread (each on its own time; kept in this process only: a restart covers it again,
  * never the other way).
  *
- * Live means live on OpenVibe: Chat's copy of Live's streams (ctx_streams, kept by server/live-context.js), read on
- * every list, so a page that polls its list covers within its next poll without a reload; or live on Twitch, Kick or
+ * Live means live on OpenVibe: Chat's copy of Live's streams (ctx_streams, kept by server/live-context.js), at most two
+ * seconds old and read on every list, so a page that polls its list covers within its next poll without a reload; or live on Twitch, Kick or
  * YouTube with a linked account (live-context.liveElsewhere: Live's GET /internal/live-now, kept a minute). It stays
  * covered for five minutes after the stream ends (ctx_streams.ended_at, or the last time this process saw the person
  * live), so a short cut of the stream uncovers nothing.
@@ -54,7 +54,11 @@ async function setMode(userId, mode) {
 async function liveOn(userId, now = Date.now()) {
     const id = Number(userId) || 0;
     if (!(id > 0)) return false;
-    const rows = await db.all('SELECT is_live, ended_at FROM ctx_streams WHERE user_id = ? ORDER BY id DESC LIMIT 5', [id]).catch(() => []);
+    const read = () => db.all('SELECT is_live, ended_at FROM ctx_streams WHERE user_id = ? ORDER BY id DESC LIMIT 5', [id]).catch(() => []);
+    let rows = await read();
+    // Not live as far as Chat knows: Live is asked first (at most every two seconds for everybody), so a stream that began
+    // a moment ago covers at once and not after Chat's next pass.
+    if (!rows.some((r) => Number(r.is_live) === 1)) { await require('../live-context').freshActive().catch(() => {}); rows = await read(); }
     const elsewhere = () => require('../live-context').liveElsewhere(id, now).catch(() => false);
     if (rows.some((r) => Number(r.is_live) === 1) || await elsewhere()) { seenLive.set(id, now); return true; }
     const ended = Math.max(seenLive.get(id) || 0, ...rows.map((r) => msOf(r.ended_at)).filter(Number.isFinite));

@@ -11,8 +11,8 @@ const brands = require('openvibe-shared/brands');
 const glyphs = require('openvibe-shared/glyphs');
 const { esc } = require('../web/layout');
 
-const PLATFORM_NAMES = { youtube: 'YouTube', kick: 'Kick', twitch: 'Twitch' };
-const platformName = (slug) => PLATFORM_NAMES[String(slug || '').toLowerCase()] || String(slug || '');
+const platforms = require('../chat/platforms');
+const platformName = (slug) => platforms.nameOf(slug);
 
 const CSS = `.ov-logs{--l:color-mix(in srgb,currentColor 13%,transparent);--soft:color-mix(in srgb,currentColor 6%,transparent);--dim:color-mix(in srgb,currentColor 66%,transparent);max-width:46rem;margin:0 auto;padding:1.25rem 1rem 3rem}
 .ov-logs a{text-decoration:none}
@@ -224,10 +224,10 @@ const icon = (name) => glyphs.svg(name, { size: 16 });
 
 /** Where a line came from: the platform's logo, or the first letters of its name. */
 function platformMark(slug) {
-    const s = String(slug || '').toLowerCase();
-    if (!s) return '';
-    const b = brands.get(s), name = platformName(s);
-    return `<span class="ov-logs-plat"${b ? ` style="--pc:${b.hex}"` : ''} title="${esc(name)}">${b ? brands.svg(s, { size: 12, title: name }) : esc(name.slice(0, 2))}</span>`;
+    const p = platforms.get(slug);
+    if (!p) return '';
+    const b = brands.get(p.id), hex = b ? b.hex : p.colour;
+    return `<span class="ov-logs-plat"${hex ? ` style="--pc:${hex}"` : ''} title="${esc(p.name)}">${b ? brands.svg(p.id, { size: 12, title: p.name }) : esc(p.mark)}</span>`;
 }
 
 // A person's page. /logs/u/<name>.md is the Markdown form of /logs/u/<name> (server/web/agent-pages.js), so a name that
@@ -359,12 +359,18 @@ function messageList(rows, { q = '', tz = null, place = null, target = null, tex
     return `<ul class="ov-logs-list">${out}</ul>`;
 }
 
-/** Where a line was said, as the chips offer it: OpenVibe itself (no relayed line) and each platform it relays. */
-const WHERE = [['', 'Everywhere'], ['openvibe', 'OpenVibe'], ...['twitch', 'kick', 'youtube'].map((p) => [p, PLATFORM_NAMES[p]])];
+/** What a ?platform= names: 'openvibe' (no relayed line), a platform's id (a newer Live's too), or '' (everywhere). */
+const whereOf = (v) => (platforms.fold(v) === 'openvibe' ? 'openvibe' : platforms.canon(v, { unknown: true }));
+/** Where a line was said, as the chips offer it: everywhere, OpenVibe itself, and each platform the log has a line of
+ *  (`seen`, server/chat/platforms.js seen()); the one chosen stays offered. */
+const whereChoices = (seen = [], chosen = '') => {
+    const pick = whereOf(chosen), ids = [...new Set([...seen, ...(pick && pick !== 'openvibe' ? [pick] : [])])];
+    return [['', 'Everywhere'], ['openvibe', 'OpenVibe'], ...ids.map((p) => [p, platformName(p)])];
+};
 /** The platforms as chips to press (radio inputs, so the form works without JavaScript). */
-function platformPick(chosen = null) {
-    const one = (value, label) => `<label><input type="radio" name="platform" value="${value}"${(chosen || '') === value ? ' checked' : ''}>${esc(label)}</label>`;
-    return `<fieldset class="ov-logs-pick wide"><legend>Where</legend>${WHERE.map(([v, label]) => one(v, label)).join('')}</fieldset>`;
+function platformPick(chosen = null, seen = []) {
+    const one = (value, label) => `<label><input type="radio" name="platform" value="${esc(value)}"${whereOf(chosen || '') === value ? ' checked' : ''}>${esc(label)}</label>`;
+    return `<fieldset class="ov-logs-pick wide"><legend>Where</legend>${whereChoices(seen, chosen || '').map(([v, label]) => one(v, label)).join('')}</fieldset>`;
 }
 
 const zoneNote = (tz) => `<span data-zone>Times are ${esc(tz || 'UTC')}.</span>`;
@@ -388,6 +394,6 @@ var c=r.querySelector('[data-copy]');if(c&&navigator.clipboard){c.hidden=false;c
 })()</script>`;
 
 module.exports = {
-    CSS, SCRIPT, PLATFORM_NAMES, platformName, isoOf, clockOf, dayTitle, dayChip, whenWords, exactWords, tzQuery, icon,
-    platformMark, personPath, authorHref, authorLabel, placeOf, placeHtml, messageList, platformPick, zoneNote, bars, linkedTexts, WHERE, START_CSS, MORE_SCRIPT, DAY_SCRIPT, daySections,
+    CSS, SCRIPT, platformName, isoOf, clockOf, dayTitle, dayChip, whenWords, exactWords, tzQuery, icon,
+    platformMark, personPath, authorHref, authorLabel, placeOf, placeHtml, messageList, platformPick, zoneNote, bars, linkedTexts, whereOf, whereChoices, START_CSS, MORE_SCRIPT, DAY_SCRIPT, daySections,
 };
