@@ -22,8 +22,8 @@ test.before(async () => {
     await log({ platform: 'twitch', channel: '9747', channelName: 'Desktop', username: 'LoudViewer', message: 'second public line', sentAt: '2026-12-18T05:46:00Z', hidden: true });
     await log({ platform: 'twitch', channel: '1200', channelName: 'Other robot', username: 'QuietViewer', message: 'a line on another robot', sentAt: '2026-12-18T05:47:00Z' });
     await log({ platform: 'twitch', channel: 'somechannel', username: 'TwitchPerson', message: 'hello from twitch', sentAt: '2026-12-18T05:48:00Z' });
-    // refused: unknown platform, empty text, no name
-    await log({ platform: 'myspace', username: 'x', message: 'nope' });
+    // refused: a platform word that is no id (an id a newer Live sends is kept: test/relay-platforms.test.js), empty text, no name
+    await log({ platform: 'my space!', username: 'x', message: 'nope' });
     await log({ platform: 'twitch', username: 'x', message: '   ' });
     await log({ platform: 'twitch', username: '[Twitch] ', message: 'no name' });
 });
@@ -33,7 +33,7 @@ test('a hidden or banned relay sender is still logged; a second listener does no
     assert.deepEqual(rows.map((r) => r.message), ['first public line', 'second public line']);
     assert.equal(rows[0].username, 'LoudViewer', 'the platform tag is not part of the name');
     assert.equal(rows[0].hidden_on_openvibe, true);
-    assert.equal(Number((await db.get('SELECT COUNT(*) AS n FROM relay_log')).n), 4, 'unknown platforms, empty text and nameless rows are refused');
+    assert.equal(Number((await db.get('SELECT COUNT(*) AS n FROM relay_log')).n), 4, 'malformed platforms, empty text and nameless rows are refused');
 });
 
 test('the person page reads the log, banned or not, by platform', async () => {

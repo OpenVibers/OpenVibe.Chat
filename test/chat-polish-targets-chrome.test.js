@@ -33,7 +33,8 @@ assert.ok(guestTemplate, 'public Global header source');
 const guest = guestTemplate[0].replace('$' + '{globalTitle()}', () => globalTitle())
     .replace('$' + '{langButton()}', () => langButton())
     .replace('$' + '{insightHtml}', () => insightBlock(insight))
-    .replace('$' + '{filters}', () => (globalRooms.mark ? globalRooms.filterHtml() : ''));
+    .replace('$' + '{filters}', () => (globalRooms.mark ? globalRooms.filterHtml() : ''))
+    .replace('$' + '{langButton()}', () => langButton())
 assert.ok(!/\$\{/.test(guest), 'every slot of the public Global header is filled');
 assert.ok(guest.includes('id="oc-lang"'), 'the public Global header has the my-language button when the switch is on');
 const keys = ['#oc-find', '#oc-lang', '#oc-here', '.oc-insight summary'];

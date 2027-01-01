@@ -32,7 +32,7 @@ const COPIES = `FROM chat_messages cm
       AND ${forgetWords.COPY_OF_LOG_LINE}`;
 // The name's relay_users rows (each spelling of its platform, as database.js forgetRelayNotes takes them).
 const NAME_ROWS = `SELECT ru.id FROM relay_users ru WHERE ru.username = l.username_key
-    AND ru.platform IN (l.platform, CASE l.platform WHEN 'rs' THEN 'robotstreamer' WHEN 'youtube' THEN 'yt' END)`;
+    AND ru.platform = ANY(${require('../chat/platforms').sqlSpellings('l.platform')})`;
 // A chat copy of log line `l` that a summary may have read: it reached Chat no later than the log line (in its second
 // too), so it was readable until then, and the Global, its channel's summary or the notes of the name that said it have
 // read up to it. The notes read the name's chat copies (chat-ai.js _refreshRelayUser, database.js getRelayChatMessagesForAi)
@@ -58,7 +58,7 @@ async function summarised(database, late) {
     for (const k of [...new Set(late.map((r) => `${r.platform}\n${r.username_key}`))].sort()) {
         const [pf, key] = k.split('\n');
         nameRows.set(k, (await database.all(`SELECT id FROM relay_users WHERE username = ?
-            AND platform IN (?, CASE CAST(? AS text) WHEN 'rs' THEN 'robotstreamer' WHEN 'youtube' THEN 'yt' END) ORDER BY id FOR UPDATE`, [key, pf, pf])).map((r) => Number(r.id)));
+            AND platform = ANY(?::text[]) ORDER BY id FOR UPDATE`, [key, require('../chat/platforms').spellings(pf)])).map((r) => Number(r.id)));
     }
     const channels = await database.all(`SELECT DISTINCT cm.channel_user_id AS channel FROM relay_log l JOIN LATERAL (SELECT cm.channel_user_id ${COPIES}) cm ON true
         WHERE l.id = ANY(?) AND cm.channel_user_id IS NOT NULL`, [ids]);

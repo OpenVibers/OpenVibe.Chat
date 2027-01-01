@@ -3,24 +3,28 @@
 const db = require('../db/database');
 const ctx = require('../live-context');
 
-const platforms = new Map([
-    ['twitch', 'twitch'], ['kick', 'kick'], ['youtube', 'youtube'], ['yt', 'youtube'],
-    ['rs', 'rs'], ['robotstreamer', 'rs'],
-]);
+const platforms = require('./platforms');
+
 const fold = (value) => String(value || '').trim().toLowerCase();
-const platformOf = (value) => platforms.get(fold(value)) || '';
+// The platform a line came from (server/chat/platforms.js): Live's own word may be one a newer Live sends that is not
+// listed yet; a "[Label] " or "label:" in front of a name counts only when it is a listed spelling.
+const platformOf = (value) => platforms.canon(value, { unknown: true });
+const taggedOf = (value) => platforms.canon(value);
 const idOf = (value) => {
     const n = Number(value);
     return Number.isSafeInteger(n) && n > 0 ? n : null;
 };
 const marks = (ids) => ids.map(() => '?').join(', ');
+// A line of the platform whose support was removed has no platform here (platforms.js canon() is ''), so identity() would read
+// it as OpenVibe's own and pass every hidden name: it is shown to nobody until the mover takes it (server/db/frozen-rs.js).
+const shown = (rows) => rows.filter((r) => !(r && require('../db/frozen-rs').gone(r.source_platform, r.username, r.user_id)));
 function identity(row) {
     if (!row) return null;
     let platform = platformOf(row.source_platform);
     let username = String(row.username || '').trim();
     const prefix = /^\[([a-z]+)\]\s*(.+)$/i.exec(username) || /^([a-z]+):(.+)$/i.exec(username);
     if (prefix) {
-        const tagged = platformOf(prefix[1]);
+        const tagged = taggedOf(prefix[1]);
         if (tagged) { platform ||= tagged; username = prefix[2]; }
     }
     return platform ? `${platform}:${fold(username)}` : null;
@@ -47,6 +51,7 @@ async function scopesFor(rows, identities) {
 
 /** Apply the same identity folding and scope rules to a DB snapshot without another await. */
 function filterSnapshot(rows, channelId, rules) {
+    rows = shown(rows);
     const scope = idOf(channelId) || undefined;
     return filterWithRules(rows, rows.map(identity), rows.map(() => scope), rules);
 }
@@ -66,6 +71,7 @@ function filterWithRules(rows, identities, scopes, rules) {
 
 /** Recheck even cached pages. Batch mixed-room lookups; never let an unknown policy expose relay text. */
 async function filter(rows, { stream, ownerId, scoped = false } = {}) {
+    rows = shown(rows);
     const identities = rows.map(identity);
     if (!identities.some(Boolean)) return rows;
     try {
