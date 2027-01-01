@@ -112,15 +112,20 @@
 
   // ── The panels: the side column on the left, the people on the right, the conversation between them ──
   // Global's own navigation (#oc-global-nav in the side column) starts closed on a computer and a phone. The server
-  // renders its sidebar opener (#oc-global-nav-toggle), so it works without JavaScript (the link loads /?panel=side)
+  // renders its fallback sidebar opener (#oc-global-nav-toggle), so it works without JavaScript (the link loads /?panel=side)
   // and in older embeds or hosts with no navbar. Progressive enhancement hides that in-frame opener only after a
   // working host/navbar button is confirmed: the shared navbar's leading page slot (OpenVibeNavbar.lead) on direct
   // openvibe.chat, or the embedding host's { type: 'ov-chat-sidebar-host', active: true } after it has mounted its own
   // navbar trigger. Chat tells the host whether the Global sidebar is available and open (ov-chat-sidebar) and its
   // slot asks the frame to toggle it (ov-chat-sidebar-toggle); only the embedding parent can answer.
+  // With the Shared menu available, use the real Menu button beside Global instead, with no Chat drawer/lead.
   var globalSide = app.querySelector(':scope > .oc-side > #oc-global-nav');
   var hasGlobalNav = !!globalSide;
   var globalNavToggle = document.querySelector('.oc-global-nav-toggle');
+  var globalMenuToggle = document.querySelector('.oc-global-menu-toggle');
+  var globalSideCol = hasGlobalNav && globalSide.parentNode;
+  var globalMain = hasGlobalNav && app.querySelector(':scope > .oc-col-main');
+  var sharedMenu = false, menuPending = false, hostMenuAsked = false, directMenuFailed = false;
   var globalRail = hasGlobalNav && app.querySelector('.oc-rail-global.is-active');
   var sidebarLead = null;
   var directLeadConfirmed = false;
@@ -129,21 +134,22 @@
   function sidebarOpen() { return app.getAttribute('data-oc-panel') === 'side'; }
   function syncSidebarToggle() {
     if (!globalNavToggle) return;
-    if (hasGlobalNav && (hostSidebarActive || directLeadConfirmed)) globalNavToggle.setAttribute('hidden', '');
+    if (hasGlobalNav && (sharedMenu || hostSidebarActive || directLeadConfirmed)) globalNavToggle.setAttribute('hidden', '');
     else globalNavToggle.removeAttribute('hidden');
   }
   function updateSidebarLead() {
-    if (!hasGlobalNav) return;
+    if (!hasGlobalNav || sharedMenu) return;
     var open = sidebarOpen();
     if (globalNavToggle) globalNavToggle.setAttribute('aria-expanded', String(open));
     if (sidebarBridge) sidebarBridge.sidebar({ available: true, open: open });
     if (sidebarLead) sidebarLead.set({ expanded: open });
   }
   function toggleGlobalSidebar() {
+    if (sharedMenu) return;
     panel(sidebarOpen() ? 'main' : 'side');
   }
   function directLeadUsable() {
-    if (sidebarBridge || !hasGlobalNav || !sidebarLead) return false;
+    if (sharedMenu || sidebarBridge || !hasGlobalNav || !sidebarLead) return false;
     var lead = document.getElementById('ovnav-lead');
     if (!lead || lead.ownerDocument !== document || !lead.getClientRects().length) return false;
     var nav = window.OpenVibeNavbar;
@@ -155,7 +161,7 @@
     return !style || (style.display !== 'none' && style.visibility !== 'hidden');
   }
   function confirmDirectLead(n) {
-    if (sidebarBridge || !hasGlobalNav || !sidebarLead) return;
+    if (sharedMenu || sidebarBridge || !hasGlobalNav || !sidebarLead) return;
     if (directLeadUsable()) {
       directLeadConfirmed = true;
       syncSidebarToggle();
@@ -165,12 +171,13 @@
     if ((n || 0) < 40) setTimeout(function () { confirmDirectLead((n || 0) + 1); }, 125);
   }
   function takeSidebarLead(n) {
-    if (!hasGlobalNav || sidebarBridge) return;
+    if (sharedMenu || directMenuFailed || !hasGlobalNav || sidebarBridge) return;
     var nav = window.OpenVibeNavbar;
     if (!nav || typeof nav.lead !== 'function' || !nav.getElement || !nav.getElement()) {
       if ((n || 0) < 40) setTimeout(function () { takeSidebarLead((n || 0) + 1); }, 125);
       return;
     }
+    if (directMenuAvailable()) { setSharedMenu(true); return; }
     try {
       sidebarLead = nav.lead({
         icon: 'sidebar', label: 'Chat navigation', controls: 'oc-global-nav',
@@ -180,9 +187,64 @@
     confirmDirectLead(0);
   }
   function applyHostSidebar(state) {
+    if (sharedMenu) return;
     hostSidebarActive = !!(state && state.active);
     syncSidebarToggle();
   }
+  function directMenuAvailable() {
+    var nav = window.OpenVibeNavbar;
+    return !!(!sidebarBridge && !directMenuFailed && nav && typeof nav.hasMenu === 'function' &&
+      typeof nav.toggleMenu === 'function' && nav.hasMenu());
+  }
+  function setSharedMenu(on, openFallback) {
+    if (!hasGlobalNav || !globalMenuToggle || sharedMenu === on) return;
+    var active = document.activeElement;
+    if (on) {
+      var moveFocus = active === globalNavToggle || (globalSideCol && globalSideCol.contains(active)) ||
+        (sidebarOpen() && active === globalRail) || (sidebarLead && active === document.getElementById('ovnav-lead'));
+      if (sidebarOpen()) panel('main');
+      sharedMenu = true;
+      hostSidebarActive = false;
+      directLeadConfirmed = false;
+      if (sidebarLead) { sidebarLead.remove(); sidebarLead = null; }
+      if (sidebarBridge) sidebarBridge.sidebar({ available: false, open: false });
+      // The shared menu is the only panel in this mode. Keep the same feed
+      // (and retain the fallback node in memory in case the menu can't load).
+      globalSideCol.remove();
+      globalMenuToggle.hidden = false;
+      syncSidebarToggle();
+      if (moveFocus) globalMenuToggle.focus({ preventScroll: true });
+    } else {
+      sharedMenu = false;
+      app.insertBefore(globalSideCol, globalMain);
+      globalMenuToggle.hidden = true;
+      syncSidebarToggle();
+      updateSidebarLead();
+      if (openFallback) panel('side');
+      else if (active === globalMenuToggle && globalNavToggle.getClientRects().length) globalNavToggle.focus({ preventScroll: true });
+    }
+  }
+  function watchDirectMenu(n) {
+    if (sharedMenu || directMenuFailed || sidebarBridge || !hasGlobalNav) return;
+    if (directMenuAvailable()) { setSharedMenu(true); return; }
+    // Navbar init comes at DOMContentLoaded; its menu may be drawn later.
+    if ((n || 0) < 40) setTimeout(function () { watchDirectMenu((n || 0) + 1); }, 125);
+  }
+  if (globalMenuToggle) globalMenuToggle.addEventListener('click', function () {
+    if (!sharedMenu || menuPending) return;
+    if (sidebarBridge) {
+      hostMenuAsked = true;
+      if (!sidebarBridge.menu()) { hostMenuAsked = false; setSharedMenu(false, true); }
+      return;
+    }
+    menuPending = true;
+    var answer;
+    try { answer = directMenuAvailable() ? window.OpenVibeNavbar.toggleMenu() : false; } catch (err) { answer = false; }
+    Promise.resolve(answer).then(function (ok) { return ok === true; }, function () { return false; }).then(function (ok) {
+      menuPending = false;
+      if (!ok) { directMenuFailed = true; setSharedMenu(false, true); }
+    });
+  });
   function focusGlobalSidebar() {
     if (!hasGlobalNav) return;
     var target = globalRail && globalRail.getClientRects().length ? globalRail : null;
@@ -201,6 +263,7 @@
   var channelNav = app.querySelector('.oc-channel-nav');
   var channelReturn = channelNav && app.querySelector('.oc-channel-return');
   function panel(name) {
+    if (sharedMenu && hasGlobalNav && name === 'side') return;
     var was = app.getAttribute('data-oc-panel');
     app.setAttribute('data-oc-panel', name);
     if (hasGlobalNav) {
@@ -233,10 +296,29 @@
   if (sidebarBridge) {
     if (typeof sidebarBridge.onSidebarToggle === 'function') sidebarBridge.onSidebarToggle(toggleGlobalSidebar);
     if (typeof sidebarBridge.onSidebarHost === 'function') sidebarBridge.onSidebarHost(applyHostSidebar);
+    if (typeof sidebarBridge.onMenuHost === 'function') sidebarBridge.onMenuHost(function (on) {
+      var failed = !on && hostMenuAsked;
+      if (!on) hostMenuAsked = false;
+      setSharedMenu(on, failed);
+    });
     if (hasGlobalNav) updateSidebarLead();
     else sidebarBridge.sidebar({ available: false, open: false });
   } else if (hasGlobalNav) {
-    takeSidebarLead(0);
+    // The direct navbar is initialized at DOMContentLoaded, which a later deferred script can delay.
+    // Keep the fallback available meanwhile; start the bounded retries just once, when the navbar can mount.
+    var directStarted = false;
+    var startDirectNavigation = function () {
+      if (directStarted) return;
+      directStarted = true;
+      watchDirectMenu(0);
+      takeSidebarLead(0);
+    };
+    if (document.readyState === 'complete') startDirectNavigation();
+    else {
+      document.addEventListener('DOMContentLoaded', startDirectNavigation, { once: true });
+      // Also cover an interactive document whose DOMContentLoaded has already fired.
+      window.addEventListener('load', startDirectNavigation, { once: true });
+    }
   }
   syncSidebarToggle();
 
