@@ -3,7 +3,9 @@
  * "Show chat in my language" (server/chat/reader-translate.js, POST /api/chat/translations): a public line of any platform
  * in the reader's language, kept once for each language; names, links and emotes never go to the model and come back as
  * they were; short common lines and chat words without a model; a model only where the streamer turned it on, within the
- * stream's budget, the cheap model first. Off unless CHAT_READER_TRANSLATION=1. OpenVibe.AI is a fake here.
+ * stream's budget, the cheap model first. Never a line Global holds back; a kept translation only while the streamer's
+ * switch is on. The same answer for a service (POST /internal/chat/translations, chat.translation.read: OpenRestream).
+ * Off unless CHAT_READER_TRANSLATION=1. OpenVibe.AI is a fake here.
  */
 const assert = require('assert');
 const fs = require('fs');
@@ -103,6 +105,52 @@ t('an answer that lost a name goes to the standard model; an edited line is aske
     assert.deepStrictEqual(await ask([lost]), {});
     await db.run('DELETE FROM chat_messages WHERE id = ?', [lost]);
     assert.strictEqual((await db.all('SELECT 1 FROM chat_line_translations WHERE message_id = ?', [lost])).length, 0, 'its translations go with it');
+});
+
+const PARTIDA = '[English] Qué partida PogChamp, mira https://ex.am/ple @ann';
+const keptLine = async () => Number((await db.get("SELECT id FROM chat_messages WHERE message LIKE 'Qué partida%'")).id);
+const internal = (body, token = h.serviceToken(['chat.translation.read'], { sub: 'svc:openrestream' })) =>
+    h.http('POST', '/internal/chat/translations', { token, body });
+
+t('a line Global holds back is not translated for anybody who asks by its id', async () => {
+    const line = await keptLine();
+    const merci = await say('Merci !!', { stream: streamA, owner: host.id });
+    assert.deepStrictEqual(await ask([line, merci]), { [line]: PARTIDA, [merci]: 'Thanks!!' });
+    await db.run("UPDATE chat_messages SET held = 'word' WHERE id IN (?, ?)", [line, merci]);
+    assert.deepStrictEqual(await ask([line, merci]), {}, 'neither the kept one nor the phrasebook');
+    assert.deepStrictEqual((await internal({ lang: 'en', ids: [line, merci] })).body.translations, [], 'nor for a service');
+    // What somebody who moderates let through is a public line again.
+    await db.run("UPDATE chat_messages SET held = 'ok' WHERE id IN (?, ?)", [line, merci]);
+    assert.deepStrictEqual(await ask([line, merci]), { [line]: PARTIDA, [merci]: 'Thanks!!' });
+    assert.strictEqual(calls.length, 5, 'no model was asked');
+});
+
+t('a kept translation is answered only while the streamer\'s switch is on', async () => {
+    const line = await keptLine();
+    const off = await h.http('PUT', `/api/chat/channels/${chanA}/moderation`, { token: host.token, body: { reader_translation: false } });
+    assert.strictEqual(Number(off.body.settings.reader_translation), 0, off.text);
+    assert.deepStrictEqual(await ask([line]), {});
+    assert.deepStrictEqual((await internal({ lang: 'en', ids: [line] })).body.translations, []);
+    const hola = await say('Hola!', { stream: streamA, owner: host.id });
+    assert.deepStrictEqual(await ask([hola]), { [hola]: 'Hi!' }, 'the phrasebook needs no switch');
+    await h.http('PUT', `/api/chat/channels/${chanA}/moderation`, { token: host.token, body: { reader_translation: true } });
+    assert.deepStrictEqual(await ask([line]), { [line]: PARTIDA }, 'on again: the kept one, nothing paid again');
+    assert.strictEqual(calls.length, 5);
+});
+
+t('POST /internal/chat/translations: a service token with chat.translation.read, the same answer', async () => {
+    const line = await keptLine();
+    const got = await internal({ lang: 'en-GB', ids: [line] });
+    assert.strictEqual(got.status, 200, got.text);
+    assert.deepStrictEqual(got.body, { ok: true, lang: 'en', translations: [{ id: line, text: PARTIDA }] });
+    assert.strictEqual(got.headers.get('cache-control'), 'private, no-store');
+    assert.strictEqual((await internal({ lang: 'en', ids: [line] }, null)).status, 401);
+    assert.strictEqual((await internal({ lang: 'en', ids: [line] }, h.serviceToken(['chat.messages.read']))).status, 403);
+    for (const body of [{ lang: 'en' }, { lang: 'xx', ids: [line] }, { lang: 'en', ids: [] }, { lang: 'en', ids: ['1'] },
+        { lang: 'en', ids: Array.from({ length: 51 }, (_, i) => i + 1) }, { lang: 'en', ids: [line], stream_id: 1 }]) {
+        assert.strictEqual((await internal(body)).status, 400, JSON.stringify(body).slice(0, 60));
+    }
+    assert.strictEqual(calls.length, 5);
 });
 
 t('a line in an unlisted stream is not read out; the stream\'s budget holds', async () => {
