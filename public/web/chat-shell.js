@@ -304,8 +304,21 @@
     if (hasGlobalNav) updateSidebarLead();
     else sidebarBridge.sidebar({ available: false, open: false });
   } else if (hasGlobalNav) {
-    watchDirectMenu(0);
-    takeSidebarLead(0);
+    // The direct navbar is initialized at DOMContentLoaded, which a later deferred script can delay.
+    // Keep the fallback available meanwhile; start the bounded retries just once, when the navbar can mount.
+    var directStarted = false;
+    var startDirectNavigation = function () {
+      if (directStarted) return;
+      directStarted = true;
+      watchDirectMenu(0);
+      takeSidebarLead(0);
+    };
+    if (document.readyState === 'complete') startDirectNavigation();
+    else {
+      document.addEventListener('DOMContentLoaded', startDirectNavigation, { once: true });
+      // Also cover an interactive document whose DOMContentLoaded has already fired.
+      window.addEventListener('load', startDirectNavigation, { once: true });
+    }
   }
   syncSidebarToggle();
 

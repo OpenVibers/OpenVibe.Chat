@@ -58,6 +58,7 @@ const historyStore = require('../chat/history-store');
 const aiTraining = require('../archive/ai-training');
 const { noTraining } = require('openvibe-shared/agent-layer');
 const dm = require('../chat/dm');
+const { previewOf: coverPreview, modeOf: coverModeOf, setMode: setCoverMode } = require('../chat/dm-cover');
 const dmCallConfirm = require('./dm-call-confirm');
 const prefs = require('../prefs/chat-preferences');
 const prefStores = require('../prefs/stores');
@@ -610,7 +611,7 @@ ${about ? `<p>${esc(about)}</p>
                 const others = participants[i].filter((p) => p.id !== me.id);
                 return {
                     id: c.id, title: c.name || others.map((p) => p.display_name || p.username).join(', ') || 'Just you',
-                    preview: c.last_message ? String(c.last_message).slice(0, 120) : 'No messages yet',
+                    preview: coverPreview(c),
                     unread: Number(c.unread_count) || 0, presence: others.length === 1 ? others[0].presence : null,
                     avatarUrl: others.length === 1 ? others[0].avatar_url : '', who: others.length === 1 ? others[0] : null,
                 };
@@ -740,7 +741,7 @@ ${foldBlock({ id: 'more', head: '<h2 id="oc-h-more">More on OpenVibe</h2>', html
             const others = participants[i].filter((p) => p.id !== me.id);
             return {
                 id: c.id, title: c.name || others.map((p) => p.display_name || p.username).join(', ') || 'Just you',
-                preview: c.last_message ? String(c.last_message).slice(0, 120) : 'No messages yet', at: c.last_message_at,
+                preview: coverPreview(c), at: c.last_message_at,
                 unread: Number(c.unread_count) || 0, presence: others.length === 1 ? others[0].presence : null,
                 avatarUrl: others.length === 1 ? others[0].avatar_url : '', who: others.length === 1 ? others[0] : null,
             };
@@ -806,7 +807,7 @@ ${foldBlock({ id: 'more', head: '<h2 id="oc-h-more">More on OpenVibe</h2>', html
             const others = participants[i].filter((p) => p.id !== me.id);
             const title = c.name || others.map((p) => p.display_name || p.username).join(', ') || 'Just you';
             const personPresence = others.length === 1 ? others[0].presence : null;
-            return convRow({ href: `/messages/${c.id}`, title, preview: c.last_message ? String(c.last_message).slice(0, 120) : 'No messages yet', at: c.last_message_at, unread: Number(c.unread_count) || 0, personPresence, avatarUrl: others.length === 1 ? others[0].avatar_url : '', who: others.length === 1 ? others[0] : null });
+            return convRow({ href: `/messages/${c.id}`, title, preview: coverPreview(c), at: c.last_message_at, unread: Number(c.unread_count) || 0, personPresence, avatarUrl: others.length === 1 ? others[0].avatar_url : '', who: others.length === 1 ? others[0] : null });
         });
         const recentPeople = [...new Map(participants.flat().filter((person) => person.id !== me.id).map((person) => [person.id, person])).values()].slice(0, 6);
         const recentPicker = recentPeople.map((person) => `<li><form method="post" action="/messages/new"><input type="hidden" name="subject_id" value="${isSubject(person.subject_id) ? person.subject_id : ''}"><button type="submit">${ui.initials(person.display_name || person.username, person.presence, { avatarUrl: person.avatar_url })}<span><span${nameAttr(person, person.username)}>${esc(person.display_name || person.username)}</span>${person.username ? ` <small>@${esc(person.username)}</small>` : ''}</span></button></form></li>`).join('');
@@ -826,7 +827,7 @@ ${foldBlock({ id: 'more', head: '<h2 id="oc-h-more">More on OpenVibe</h2>', html
             const others = participants[i].filter((p) => p.id !== me.id);
             const title = c.name || others.map((p) => p.display_name || p.username).join(', ') || 'Just you';
             return {
-                id: c.id, title, preview: c.last_message ? String(c.last_message).slice(0, 120) : 'No messages yet',
+                id: c.id, title, preview: coverPreview(c),
                 unread: Number(c.unread_count) || 0, presence: others.length === 1 ? others[0].presence : null,
                 avatarUrl: others.length === 1 ? others[0].avatar_url : '', who: others.length === 1 ? others[0] : null,
             };
@@ -1116,7 +1117,7 @@ ${dmCallConfirm.render(other, { dismiss: clean })}<ol class="oc-feed oc-room-fee
             const others = parts[i].filter((p) => p.id !== me.id);
             const name = c.name || others.map((p) => p.display_name || p.username).join(', ') || 'Just you';
             return {
-                id: c.id, title: name, preview: c.last_message ? String(c.last_message).slice(0, 120) : 'No messages yet',
+                id: c.id, title: name, preview: coverPreview(c),
                 unread: Number(c.unread_count) || 0, presence: others.length === 1 ? others[0].presence : null,
                 avatarUrl: others.length === 1 ? others[0].avatar_url : '', current: Number(c.id) === Number(id), who: others.length === 1 ? others[0] : null,
             };
@@ -1239,6 +1240,8 @@ ${composer}`,
         const shownStores = Object.entries({ preferences: p, dm: dmSet, presence: pres, tts }).filter(([, v]) => v).map(([k]) => k).join(' ');
         const unavailableRow = (label) => `<div class="oc-set-row"><span class="oc-set-text">${label}<small>We could not load these right now, so they stay as they were. Try again in a minute.</small></span><span class="oc-set-actions"><span class="oc-pill" aria-disabled="true">Unavailable</span></span></div>`;
         const dmPreviews = await require('../chat/dm-preview-settings').enabledFor(actor.user.id);
+        const coverMode = await coverModeOf(actor.user.id);
+        const covers = [['live', 'While I am live'], ['always', 'Always'], ['never', 'Never']].map(([v, label]) => `<label class="oc-seg-opt"><input type="radio" name="dm_cover" value="${v}"${v === coverMode ? ' checked' : ''}><span>${label}</span></label>`).join('');
         // Archive visibility state, isolated: a lookup failure (or a subjectless account,
         // which has no opt-out identity) shows the control as unavailable — never as on,
         // and never takes the rest of Settings down with it.
@@ -1292,6 +1295,7 @@ ${[['one_to_one','One-to-one chats','bubbles'],['ai','Chats with Vibe','bubbles'
 ${dmSet ? `<label class="oc-set-row"><span class="oc-set-text">Who can start one with you</span><select name="new_conversations"><option value="everyone"${dmSet.new_conversations !== 'nobody' ? ' selected' : ''}>Everyone</option><option value="nobody"${dmSet.new_conversations === 'nobody' ? ' selected' : ''}>Nobody</option></select></label>
 ${box('group_invites', 'People can add me to groups', dmSet.group_invites !== false)}
 ${box('previews', 'Message text in notifications', dmSet.previews !== false)}` : unavailableRow('Who can start one with you, group invites and message text in notifications')}
+<div class="oc-set-row"><span class="oc-set-text" id="oc-cover-l">Hide what messages say<small id="oc-cover-d">On a stream nobody reads along.</small></span><span class="oc-seg" role="radiogroup" aria-labelledby="oc-cover-l" aria-describedby="oc-cover-d">${covers}</span></div>
 ${box('dm_link_previews', 'Link previews in direct messages', dmPreviews, 'Only when everyone in the conversation has them on')}
 ${pres ? box('show_in_user_list', 'My name in chat user lists', pres.show_in_user_list !== false, 'Off: you are counted, not named') : unavailableRow('My name in chat user lists')}
 </section>
@@ -1433,6 +1437,8 @@ ${key ? `<form class="oc-inline oc-danger-row" method="post" action="/settings/a
         const sid = actor.user.subject_id;
         try {
             await require('../chat/dm-preview-settings').setEnabled(actor.user.id, on('dm_link_previews'));
+            // A form without the choice (a page opened before it existed) leaves it as it was.
+            if (typeof b.dm_cover === 'string') await setCoverMode(actor.user.id, b.dm_cover);
             if (shown.has('preferences')) await prefs.update(sid, patch);
             // The view defaults are Chat's own (server/chat/view-defaults.js): the Network module has no field for
             // them yet, and a refused patch would lose the whole save.
