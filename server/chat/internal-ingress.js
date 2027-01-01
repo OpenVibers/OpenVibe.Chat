@@ -175,7 +175,11 @@ async function writeMessage(b, req) {
         const sender = relaySender(b.source_platform, b.username);
         if (await isClaimProof(sender.platform, sender.name, b.message, { via: 'chat', stream: b.stream_id, owns: b.owns_channel })) return { suppressed: true };
         // The same platform line from Live's relay and from OpenRestream (relay-twins.js): the second copy is left out.
-        if ((b.message_type || 'chat') === 'chat' && twins.second({ kind: 'line', streamId: b.stream_id, platform: b.source_platform, username: b.username, text: b.message, from: req.principal.sub, id: b.key })) return { suppressed: true };
+        if ((b.message_type || 'chat') === 'chat') {
+            const first = twins.second({ kind: 'line', streamId: b.stream_id, platform: b.source_platform, username: b.username, text: b.message, from: req.principal.sub, id: b.key });
+            // Only OpenRestream's half is told which message it is: it keeps the platform's id for a later deletion.
+            if (first) return req.principal.sub === 'openre' ? { suppressed: true, twin_of: await twins.messageOf(first) } : { suppressed: true };
+        }
     }
     if (b.stream_id && !await ctx.ensureStream(b.stream_id)) missing('Stream not found');
     const saved = await db.saveChatMessage({
@@ -184,6 +188,7 @@ async function writeMessage(b, req) {
         is_filtered: b.frame?.filtered === true ? 1 : 0,
     });
     const id = Number(saved.lastInsertRowid);
+    if (b.source_platform) twins.saved(b.key, id);
     const channelUserId = b.channel_user_id || (b.stream_id ? (await ctx.getStreamById(b.stream_id))?.user_id : null) || null;
     // first_chat (chat.send-result 1.2.0): the save records the welcome in the resolved
     // channel, so its answer already says whether this line used it up.

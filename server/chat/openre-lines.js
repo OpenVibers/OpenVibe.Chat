@@ -90,9 +90,11 @@ async function message(chatServer, p, now) {
         message_type: 'chat', is_global: false, source_platform: p.platform, mirror: true, ...owns,
         frame: { role: 'external', profile_color: place.color, ...(picture ? { avatar_url: picture } : {}) },
         tts: { identity_key: `${p.platform}:${prefixed}` } });
+    // Live's copy came first: this one is left out, and the platform's id is kept for the line that stands, so a deletion finds it.
+    const message = saved.id || saved.twin_of;
+    if (message) await db.run(`INSERT INTO openre_lines (line_id, stream_id, platform, writer_id, writer_login, message_id, at) VALUES (?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT (line_id) DO NOTHING`, [`${p.platform}:${p.id}`.slice(0, 120), stream.id, p.platform, w.id || null, w.login ? String(w.login).toLowerCase() : null, message, now]);
     if (saved.suppressed || saved.refused || !saved.id) return 'left_out';
-    await db.run(`INSERT INTO openre_lines (line_id, stream_id, platform, writer_id, writer_login, message_id, at) VALUES (?, ?, ?, ?, ?, ?, ?)
-        ON CONFLICT (line_id) DO NOTHING`, [`${p.platform}:${p.id}`.slice(0, 120), stream.id, p.platform, w.id || null, w.login ? String(w.login).toLowerCase() : null, saved.id, now]);
     if (now - prunedAt > 3600_000) { prunedAt = now; await db.run('DELETE FROM openre_lines WHERE at < ?', [now - KEEP_MS]); }
     await apply(chatServer, 'moderation', { key: keyOf(p, 'record'), action: 'relay-record', platform: p.platform, username: name });
     if (saved.first_chat) {

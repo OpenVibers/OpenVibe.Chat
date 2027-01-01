@@ -168,6 +168,26 @@ t('the platform\'s deletions take the lines away: one line, and one writer\'s', 
     assert.strictEqual((await rows('keep me')).length, 1, 'another writer\'s line stays');
 });
 
+t('a line Live\'s relay brought first is deleted with the platform\'s, and the same words said again stay', async () => {
+    const eve = { name: 'Eve', login: 'eve', id: 'tw-5' }, del = (what) => deliver(envelope('openre.chat.deleted', { ...where, ids: [], writer: null, all: false, ...what }, { type: 'destination', id: DST }));
+    const fromLive = (k) => live('messages', { key: `live:line:eve:${k}`, stream_id: streamId, username: '[Twitch] Eve', message: 'live was first', source_platform: 'twitch', mirror: true });
+    assert.strictEqual((await fromLive(1)).status, 200);
+    const copy = line('live was first', eve);
+    assert.strictEqual((await deliver(copy)).body.outcome, 'left_out');
+    // The same words again, both ways: a second line, with its own pair.
+    assert.strictEqual((await fromLive(2)).status, 200);
+    const again = line('live was first', eve);
+    assert.strictEqual((await deliver(again)).body.outcome, 'left_out');
+    const [one, two] = (await rows('live was first')).map((r) => Number(r.id)).sort((x, y) => x - y);
+    assert.ok(one && two, 'two lines stand');
+    assert.strictEqual((await del({ ids: [copy.payload.id] })).body.outcome, 'deleted');
+    await room.next((m) => m.type === 'delete-messages' && m.ids.includes(one));
+    assert.deepStrictEqual((await rows('live was first')).map((r) => Number(r.id)), [two], 'only the deleted one left');
+    // One writer's: the other goes too, in the room and in Global.
+    assert.strictEqual((await del({ writer: { id: 'tw-5', login: 'eve' } })).body.outcome, 'deleted');
+    assert.strictEqual((await rows('live was first')).length, 0);
+});
+
 t('each chat\'s state is kept for /ready, and a stopped chat leaves it', async () => {
     const st = (state, error = null) => deliver(envelope('openre.chat.status', { ...where, state, error }, { type: 'destination', id: DST }));
     assert.strictEqual((await st('reconnecting', 'Twitch closed the connection.')).body.outcome, 'noted');
