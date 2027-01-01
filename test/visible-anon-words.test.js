@@ -46,6 +46,7 @@ t('web scripts name signed-out people anons, including counts and notices', () =
         for (const tok of tokens) {
             if (!['string', 'template'].includes(tok.type.label) || typeof tok.value !== 'string') continue;
             if (tok.value === 'guest.') continue; // The Network error-code prefix is a protocol identifier.
+            if (file === 'relay-platforms.js' && tok.value === 'guest') continue; // A stored source that is no platform: never shown.
             const words = visible(tok.value).replace(/[\w]+(?:[./-][\w]+)+/g, ' ');
             assert.doesNotMatch(words, oldWord, file + ' contains no old visible anon wording');
         }

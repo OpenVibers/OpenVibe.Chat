@@ -44,7 +44,7 @@ const LIVE = [
     msg(14, { ...other, ...channel, display_name: 'Same name' }),
     msg(15, { ...other, ...channel, stream_channel_name: 'Retitled offline channel' }),
 ];
-const FILES = new Set(['chat.js', 'chat-shell.js', 'chat-history.js', 'chat.css', 'chat-shell.css']);
+const FILES = new Set(['relay-platforms.js', 'chat.js', 'chat-shell.js', 'chat-history.js', 'chat.css', 'chat-shell.css']);
 function page(rows) {
     return `<!doctype html><html lang="en" data-theme="dark"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <link rel="stylesheet" href="/web/chat.css"><link rel="stylesheet" href="/web/chat-shell.css">
@@ -52,7 +52,7 @@ function page(rows) {
 <ol class="oc-feed" id="oc-feed" data-oc-global-feed><li id="oc-history-state" hidden></li>${rows.map(globalMessage).join('')}</ol>
 </main></div>
 <script>window.__OV_PAGE={chat:{view:"global",latest:${rows.length ? rows.at(-1).id : 0},historyMore:false,signedIn:false}};</script>
-<script src="/web/chat-history.js"></script><script src="/web/chat.js"></script><script src="/web/chat-shell.js"></script></html>`;
+<script src="/web/chat-history.js"></script><script src="/web/relay-platforms.js"></script><script src="/web/chat.js"></script><script src="/web/chat-shell.js"></script></html>`;
 }
 const server = http.createServer((req, res) => {
     const pathname = new URL(req.url, 'http://test').pathname;
