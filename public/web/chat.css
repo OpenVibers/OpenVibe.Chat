@@ -560,6 +560,9 @@ html[data-ov-motion="off"] .oc-tile, html[data-ov-motion="off"] .oc-call-sheet {
 .oc-room-title > .oc-insight { flex: none; }
 @media (width < 600px) {
   .oc-global-title-tail { display: none; }
+  /* A phone's title has room for "Global" and the dot; the word live went to a second line (still read out). */
+  .oc-global-public-toolbar .oc-live { font-size: 0; white-space: nowrap; }
+  .oc-global-public-toolbar .oc-live::first-letter { font-size: .8rem; }
 }
 @media (width < 900px) {
   /* Keep the native opener until the quiet line (dayStrip, data-oc-ticker) can open the overview. */
