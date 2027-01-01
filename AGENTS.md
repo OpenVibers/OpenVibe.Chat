@@ -94,7 +94,7 @@ migration. The moved tables keep Live's ids and columns plus Network subject col
 (`subject_id`, `sender_subject_id`, …). `docs/parity.md` records the parity method. The files a room
 message carries live in Media, not here: `room_message_attachments` keeps what Media answered (the
 kind, the type, the poster, the playback, the length, the size) beside the message.
-The schema `frozen_rs` keeps the rows of a platform whose support was removed (migration 0177), moved there by
+The schema `frozen_rs` keeps the rows of a platform whose support was removed (migration 0178), moved there by
 [server/db/frozen-rs.js](server/db/frozen-rs.js) a batch at a time after the start; nothing reads it, and the runtime role
 may only insert into it.
 

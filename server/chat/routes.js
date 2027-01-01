@@ -359,7 +359,7 @@ router.patch('/messages/:id', requireAuth, limits('chat.message.edit', { minute:
         const held = why || retract.length ? { why: why || 'word', user_id: req.user.id, anon_id: null } : null;
         if (held) await chatServer.takeOff([...retract, ...(why ? [id] : [])], held, room);
         if (why && room) await chatServer.broadcastToChannelRoom(message.channel_user_id, message.stream_id, frame, { held });
-        if (why) await chatServer.broadcastGlobal(frame, { held });
+        if (why) await chatServer.broadcastGlobal(frame, { held, room });   // a room's line stays its streamer's to decide
         else if (!shown) await chatServer.broadcastGlobal({ type: 'delete-messages', ids: [id] });
         else await chatServer.broadcastGlobal(frame);
         return res.json({ message });
@@ -731,7 +731,7 @@ router.get('/global/history', optionalAuth, async (req, res) => {
             ? await historyStore.delta('global', { afterId, limit, channelUsername, withLiveCards: true })
             : await historyStore.page('global', { limit, before, channelUsername });
         // What OpenVibe's global room shows of other rooms' lines (global-standard.js), then not the reader's blocked people.
-        // Racist lines are held back: their writer still finds their own, admins find them all, marked (held-lines.js).
+        // Held lines: their writer still finds their own, an admin the ones said in Global itself, marked (held-lines.js).
         const heldLines = require('./held-lines');
         const mine = await heldLines.forReader(out, heldLines.readerOf(req.user, chatServerIp(req)), { before, afterId, channelUsername });
         if (!req.user && mine.own) res.set('Cache-Control', 'private, no-store');
