@@ -15,6 +15,9 @@ const idOf = (value) => {
     return Number.isSafeInteger(n) && n > 0 ? n : null;
 };
 const marks = (ids) => ids.map(() => '?').join(', ');
+// A line of the platform whose support was removed has no platform here (platforms.js canon() is ''), so identity() would read
+// it as OpenVibe's own and pass every hidden name: it is shown to nobody until the mover takes it (server/db/frozen-rs.js).
+const shown = (rows) => rows.filter((r) => !(r && require('../db/frozen-rs').gone(r.source_platform, r.username, r.user_id)));
 function identity(row) {
     if (!row) return null;
     let platform = platformOf(row.source_platform);
@@ -48,6 +51,7 @@ async function scopesFor(rows, identities) {
 
 /** Apply the same identity folding and scope rules to a DB snapshot without another await. */
 function filterSnapshot(rows, channelId, rules) {
+    rows = shown(rows);
     const scope = idOf(channelId) || undefined;
     return filterWithRules(rows, rows.map(identity), rows.map(() => scope), rules);
 }
@@ -67,6 +71,7 @@ function filterWithRules(rows, identities, scopes, rules) {
 
 /** Recheck even cached pages. Batch mixed-room lookups; never let an unknown policy expose relay text. */
 async function filter(rows, { stream, ownerId, scoped = false } = {}) {
+    rows = shown(rows);
     const identities = rows.map(identity);
     if (!identities.some(Boolean)) return rows;
     try {

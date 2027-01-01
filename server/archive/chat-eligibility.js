@@ -80,7 +80,10 @@ function archiveChatPlace(alias, contextSubject = ctxSubjectOf(alias), scope = `
     // name_key is folded by JavaScript (nameKeyOf, logRelayMessage); username is COLLATE "C", whose lower() folds ASCII
     // only, so the chat copy's handle is folded with the ICU root collation (as server/chat/internal-reads.js does).
     const relayKey = `lower((${trim(relayHandle)}) COLLATE "und-x-icu")`;
+    // A line of the platform whose support was removed is no platform's line here (platforms.js canon() is '' for it), so
+    // the hidden-name test below would pass it as OpenVibe's own: it stays out until the mover takes it (frozen-rs.js).
     return `COALESCE(${alias}.is_filtered, 0) = 0 AND ${alias}.auto_delete_at IS NULL AND (${scope})
+        AND NOT ${require('../db/frozen-rs').lineSql(alias)}
         AND (${alias}.user_id IS NULL OR COALESCE(${alias}.subject_id, ${contextSubject}) IS NOT NULL)
         AND NOT EXISTS (SELECT 1 FROM hidden_relay_users hr
             WHERE (hr.channel_id IS NULL OR hr.channel_id = ${relayChannel})

@@ -338,12 +338,15 @@ function relayIdentitySql(failClosed) {
     const owner = 'COALESCE(CASE WHEN s.user_id > 0 THEN s.user_id END, CASE WHEN cm.channel_user_id > 0 THEN cm.channel_user_id END)';
     const scope = `COALESCE(${streamChannel}, CASE WHEN c.id > 0 THEN c.id END)`;
     const unknownPolicy = `(${scope} IS NULL AND (COALESCE(cm.stream_id, 0) > 0 OR ${owner} IS NOT NULL))`;
-    if (failClosed) return { platform: rowPlatformExpr, visible: `NOT (${rowPlatformExpr} IS NOT NULL)` };
+    // A line of the platform whose support was removed has no platform here (platforms.js canon() is ''), so it would read as
+    // OpenVibe's own and pass every hidden name: it is shown to nobody until the mover takes it (server/db/frozen-rs.js).
+    const goneLine = require('../db/frozen-rs').lineSql('cm');
+    if (failClosed) return { platform: rowPlatformExpr, visible: `NOT (${rowPlatformExpr} IS NOT NULL) AND NOT ${goneLine}` };
     const ruleMatch = `EXISTS (SELECT 1 FROM hidden_relay_users h
         WHERE (h.channel_id IS NULL OR h.channel_id = ${scope})
           AND ${relayPlatform('h.platform', true)} = ${rowPlatformExpr}
           AND ${relayFold('h.external_username')} = ${rowHandle})`;
-    return { platform: rowPlatformExpr, visible: `NOT (${rowPlatformExpr} IS NOT NULL AND (${unknownPolicy} OR ${ruleMatch}))` };
+    return { platform: rowPlatformExpr, visible: `NOT (${rowPlatformExpr} IS NOT NULL AND (${unknownPolicy} OR ${ruleMatch})) AND NOT ${goneLine}` };
 }
 
 const relayVisibilitySql = (failClosed = false) => relayIdentitySql(failClosed).visible;

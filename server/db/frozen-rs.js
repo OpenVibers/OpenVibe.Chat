@@ -25,13 +25,27 @@ const SETTLE_MS = 60_000;       // the cursor stays this far behind the newest l
 const CURSOR = 'frozen_rs.chat_after';
 
 const sqlTime = (ms) => new Date(ms).toISOString().slice(0, 19).replace('T', ' ');
-const LINE = `(lower(btrim(COALESCE(source_platform, ''))) IN ('rs', 'robotstreamer')
-    OR (user_id IS NULL AND (username ILIKE '[rs] %' OR username ILIKE '[robotstreamer] %')))`;
+// Live's label in front of a name with no account and no source: "[RS] Walker", "[RS]Walker" or "rs:Walker", the forms the
+// relay's identity read (server/chat/relay-visibility.js identity()) took for the platform before its support was removed.
+// A line that names its source is that platform's, whatever its name starts with.
+const WS = ' \t\n\v\f\r\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff';
+const LABEL = /^\s*(?:\[(?:rs|robotstreamer)\]|(?:rs|robotstreamer):)/i;
+const LABEL_SQL = `'^[${WS}]*(\\[(rs|robotstreamer)\\]|(rs|robotstreamer):)'`;
+/** SQL: a chat line of the platform (`alias`, a chat_messages row): its source, or Live's label on a line with no account.
+ *  The mover takes these (chatStep), and until it has, no read shows one: the public log (server/archive/chat-eligibility.js),
+ *  Live's reads (server/chat/internal-reads.js), and the live chat and its history (server/chat/relay-visibility.js, gone()). */
+const lineSql = (alias = '') => {
+    const a = alias ? `${alias}.` : '';
+    return `(lower(btrim(COALESCE(${a}source_platform, ''))) IN ('rs', 'robotstreamer')
+    OR (${a}user_id IS NULL AND btrim(COALESCE(${a}source_platform, '')) = '' AND COALESCE(${a}username, '') ~* ${LABEL_SQL}))`;
+};
+const LINE = lineSql();
 /** A line an older Live still sends from the platform (its source, or Live's label on a line with no account), as LINE
  *  picks it: the ingress takes it and drops it, without an error (server/chat/internal-ingress.js). */
 function gone(platform, username = '', userId = null) {
-    if (NAMES.includes(String(platform || '').trim().toLowerCase())) return true;
-    return userId == null && /^\[(?:rs|robotstreamer)\] /i.test(String(username || ''));
+    const source = String(platform || '').trim().toLowerCase();
+    if (NAMES.includes(source)) return true;
+    return !source && userId == null && LABEL.test(String(username || ''));
 }
 const PLATFORM = (col) => `lower(btrim(COALESCE(${col}, ''))) IN ('rs', 'robotstreamer')`;
 // What hangs on a name or a place rather than on a line: small tables, read whole a batch at a time.
@@ -42,7 +56,7 @@ const KEYED = [
     ['archive_name_offs', PLATFORM('platform')],
     ['archive_room_offs', PLATFORM('platform')],
     ['chat_help_notices', PLATFORM('writer_platform')],
-    ['stream_first_chats', "(chatter_key ILIKE 'ext:[rs] %' OR chatter_key ILIKE 'ext:[robotstreamer] %')"],
+    ['stream_first_chats', `chatter_key ~* '^ext:[${WS}]*\\[(rs|robotstreamer)\\]'`],
 ];
 
 // One mover at a time, whichever process: the cursor is read and moved on under it.
@@ -144,4 +158,4 @@ function start(database, { intervalMs = 60_000, log = console } = {}) {
 }
 function stop() { if (timer) clearInterval(timer); timer = null; }
 
-module.exports = { run, chatStep, keyedStep, start, stop, gone, NAMES, BATCH, WINDOW };
+module.exports = { run, chatStep, keyedStep, start, stop, gone, lineSql, NAMES, BATCH, WINDOW };
