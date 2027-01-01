@@ -188,6 +188,29 @@ t('off by default: no own channel on /logs/mine, and a press by its owner change
             headers: { origin: SITE, cookie, 'content-type': 'application/x-www-form-urlencoded' } });
         assert.strictEqual(r.status, 303);
         assert.strictEqual(Number((await h.db.get("SELECT COUNT(*) AS n FROM archive_room_offs WHERE platform = 'openvibe' AND channel = ?", [String(chB)])).n), 0);
+        // Off, nobody's visit asks Live for their channel: not somebody with none, not a slow Live.
+        const asked = () => h.live.requests.filter((p) => p.includes('/channels/by-user/')).length;
+        await (await fetch(`${base}/logs/mine`, { headers: { cookie: `ov_token=${viewer.token}` } })).text();   // signed in once
+        const before = asked(), hang = h.live.hang;
+        h.live.hang = true;
+        try {
+            for (const p of ['/logs/mine', `/logs/mine/room/openvibe/${chB}`]) {
+                const started = Date.now();
+                const res = await fetch(`${base}${p}`, { headers: { cookie: `ov_token=${viewer.token}` } });
+                assert.ok(res.status === 200 || res.status === 404, p);
+                await res.text();
+                assert.ok(Date.now() - started < 3000, `${p} does not wait on Live`);
+            }
+        } finally { h.live.hang = hang; }
+        assert.strictEqual(asked(), before, 'Live is not asked while the switch is off');
+        // A channel that is out is still listed from the local copy and can be put back, still without asking Live.
+        assert.match((await sw('off', other, chB)).loc, /done=off/);
+        assert.ok((await (await fetch(`${base}/logs/mine`, { headers: { cookie } })).text()).includes(`/logs/mine/room/openvibe/${chB}`));
+        const back = await fetch(`${base}/logs/mine/room/openvibe/${chB}/log`, { method: 'POST', redirect: 'manual', body: 'log=on',
+            headers: { origin: SITE, cookie, 'content-type': 'application/x-www-form-urlencoded' } });
+        assert.match(back.headers.get('location') || '', /done=on/);
+        assert.strictEqual(Number((await h.db.get("SELECT COUNT(*) AS n FROM archive_room_offs WHERE platform = 'openvibe' AND channel = ? AND on_at IS NULL", [String(chB)])).n), 0);
+        assert.strictEqual(asked(), before);
     } finally { server.close(); }
 });
 

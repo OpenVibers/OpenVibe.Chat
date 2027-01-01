@@ -703,10 +703,13 @@ function createLogRoutes({ config, terms = null }) {
     const roomWait = (pf, name) => `/logs/mine/room?${new URLSearchParams({ platform: pf, name })}`;
     // Your own OpenVibe.Live channel needs no code: the owner is the channel's user id in the live context
     // (server/live-context.js), the signed-in account's own Live id. Never a moderator, never a name that looks alike.
+    // Live is asked only while the switch is open to this person. Closed, only the local copy is read: a channel that is
+    // out was found there when it went out (mine.setOwnChannel), so it can still be put back, and no visit waits on Live.
     const ownChannelOf = async (actor) => {
         const user = actor && actor.kind === 'user' ? actor.user : null, uid = user ? Number(user.id) : 0;
         if (!Number.isSafeInteger(uid) || uid <= 0) return null;
-        const ch = await require('../live-context').ensureChannelForUser(uid).catch(() => null);
+        const ctx = require('../live-context');
+        const ch = await (roomFor(actor) ? ctx.ensureChannelForUser(uid) : ctx.getChannelByUserId(uid)).catch(() => null);
         return ch && Number(ch.user_id) === uid ? { id: String(ch.id), name: `@${user.username}` } : null;
     };
     const OWN_MARK = `<span class="ov-logs-plat" title="OpenVibe.Live">${require('openvibe-shared/glyphs').svg('live', { size: 12, title: 'OpenVibe.Live' })}</span>`;
