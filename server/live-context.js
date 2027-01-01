@@ -1114,12 +1114,34 @@ async function syncActiveStreams() {
     }
 }
 
+// One read of Live's active list at a time: the schedule's, and the one somebody waits for (freshActive).
+let _activeAt = 0, _activeRead = null;
+function readActive() {
+    if (!_activeRead) _activeRead = syncActiveStreams().then(() => { _activeAt = Date.now(); }).finally(() => { _activeRead = null; });
+    return _activeRead;
+}
+/**
+ * Who is live, at most `maxAgeMs` old, for an answer that must not be late (dm-cover: messages are covered from the first
+ * moment of a stream, not after the next pass). Everybody who asks at once shares one read, nobody waits longer than
+ * `waitMs`, and with Live away what is known stands.
+ */
+let _activeAsked = 0;
+async function freshActive(maxAgeMs = 2000, waitMs = 800) {
+    const now = Date.now();
+    if (!_activeRead && now - Math.max(_activeAt, _activeAsked) < maxAgeMs) return;
+    if (!_activeRead) _activeAsked = now;
+    const read = readActive().catch(() => {});
+    let timer;
+    await Promise.race([read, new Promise((r) => { timer = setTimeout(r, waitMs); })]);
+    clearTimeout(timer);
+}
+
 const SCHEDULE = [
     // [name, every ms, fn]
     ['users+', 30_000, async () => await syncTable('users', 'ctx_users', USER_COLS)],
     ['users*', 15 * 60_000, async () => await syncTable('users', 'ctx_users', USER_COLS, { full: true })],
     ['streams+', 10_000, async () => await syncTable('streams', 'ctx_streams', STREAM_COLS)],
-    ['streams~', 10_000, syncActiveStreams],
+    ['streams~', 10_000, readActive],
     ['streams*', 30 * 60_000, async () => await syncTable('streams', 'ctx_streams', STREAM_COLS, { full: true })],
     ['managed*', 5 * 60_000, async () => await syncTable('managed-streams', 'ctx_managed_streams', MS_COLS, { full: true })],
     ['channels*', 5 * 60_000, async () => await syncTable('channels', 'ctx_channels', CHANNEL_COLS, { full: true })],
@@ -1303,7 +1325,7 @@ module.exports = {
     authenticate, authAnswered, authFailureReason, upsertUser, refreshUser, reconcileUserNames, invalidateUser, subjectFor,
     getUserById, getUserByUsername, getUserBySubject, getUserByDisplayName, ensureUsers, ensureUserByUsername,
     // streams + channels
-    getStreamById, ensureStream, refreshStream, latestStreamIdForUser, getLiveStreamsByUserId, liveElsewhere, getStreamsByUserId, getManagedStreamsByUserId, liveStreamForSlot, listedSql, isStreamListed,
+    getStreamById, ensureStream, refreshStream, latestStreamIdForUser, getLiveStreamsByUserId, liveElsewhere, freshActive, getStreamsByUserId, getManagedStreamsByUserId, liveStreamForSlot, listedSql, isStreamListed,
     getChannelById, getChannelByUserId, ensureChannelForUser, createChannel,
     emoteSources, setChannelEmoteSources,
     // policy

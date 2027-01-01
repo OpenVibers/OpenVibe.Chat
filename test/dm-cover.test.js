@@ -148,4 +148,16 @@ t('Always: covered off air; Never: open while live', async () => {
     assert.strictEqual(await cover.modeOf(ann.id), 'always', 'an unknown choice changes nothing');
 });
 
+t('a stream that began a moment ago covers by itself, without the next pass over Live', async () => {
+    await saveCover(ann, 'live');
+    await goLive(false, { endedAgoMs: cover.AFTER_MS + 60_000 });
+    cover._seenLive.delete(ann.id);
+    assert.ok(!(await list(ann)).find((x) => x.id === conv).covered, 'off air: open');
+    Object.assign(h.live.streams.get(streamId), { is_live: 1, ended_at: null });   // Live knows; Chat made no pass since
+    const began = Date.now();
+    let covered = false;
+    while (!covered && Date.now() - began < 6000) { covered = !!(await list(ann)).find((x) => x.id === conv).covered; if (!covered) await new Promise((r) => setTimeout(r, 100)); }
+    assert.ok(covered && Date.now() - began < 4000, `covered within seconds (${Date.now() - began} ms)`);
+});
+
 t.run();
