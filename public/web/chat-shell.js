@@ -477,7 +477,7 @@
           feed.insertBefore(dv, li);
         }
         if (!room && !isNotice && name) prevWhere = wk;
-        // The platform a relayed line came from (RS, Kick, Twitch…) sits at the end of the name line (the owner, 12-18).
+        // The platform a relayed line came from (Kick, Twitch, YouTube…) sits at the end of the name line (the owner, 12-18).
         var plat = name && name.querySelector('.oc-plat');
         if (plat) { plat.classList.add('is-end'); li.insertBefore(plat, name.nextSibling); }
         // An announcement's time joins its card's kicker ("Live now · 09:12"): no header line of its own.

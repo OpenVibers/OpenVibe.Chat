@@ -96,7 +96,8 @@ message carries live in Media, not here: `room_message_attachments` keeps what M
 kind, the type, the poster, the playback, the length, the size) beside the message.
 The schema `frozen_rs` keeps the rows of a platform whose support was removed (migration 0175), moved there by
 [server/db/frozen-rs.js](server/db/frozen-rs.js) a batch at a time after the start; nothing reads it, and the runtime role
-may only insert into it.
+may only insert into it. Each moved line's ref goes to `archive_gone_refs` (migration 0176), so its page answers 410, and
+an older Live's lines of that platform are taken and dropped at the ingress (`frozen-rs.gone`).
 
 ## Auth and the WebSocket rules
 

@@ -945,7 +945,7 @@
   function badge(role) { var b = BADGES[role]; return b ? el('span', b[0], b[1]) : null; }
   function removeEmpty() { var e = feed && feed.querySelector('.oc-empty'); if (e) e.remove(); }
   // ── Global's personal relay hiding and new-lines pill (12-16, Task K) ──
-  // A relayed name ("[RS] someone") has no OpenVibe account. Hiding their lines is this browser's choice, kept per
+  // A relayed name ("[Kick] someone") has no OpenVibe account. Hiding their lines is this browser's choice, kept per
   // platform+name in localStorage; hidden lines collapse to a one-line "N hidden line(s)" row that expands on click.
   var HIDDEN_RELAY_KEY = 'ov-chat-hidden-relays';
   var hiddenRelays = null, relayToast = null, relayToastTimer = 0, newPillRow = null, newCount = 0;
@@ -1215,10 +1215,10 @@
   // page): a chip with a screen glyph and the channel, and a relayed "[Twitch] someone" as the platform's logo and the
   // person's name. The logos come from openvibe-shared/brands, loaded the first time one is needed.
   var WHERE_ICON = '<svg viewBox="0 0 24 24" width="12" height="12" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="5" width="19" height="13" rx="2.5"/><path d="M8 21h8"/><path d="m10 9.5 4.5 2.5-4.5 2.5z" fill="currentColor" stroke="none"/></svg>';
-  var PLATFORM_NAMES = { twitch: 'Twitch', kick: 'Kick', youtube: 'YouTube', tiktok: 'TikTok', x: 'X', facebook: 'Facebook', discord: 'Discord', rs: 'RobotStreamer' };
-  var PLATFORM_ALIAS = { yt: 'youtube', robotstreamer: 'rs' };
-  var PLATFORM_MARK = { rs: 'RS', youtube: 'YT' };
-  var PLATFORM_RE = /^\[(twitch|kick|youtube|yt|tiktok|x|facebook|discord|rs|robotstreamer)\]\s*/i;
+  var PLATFORM_NAMES = { twitch: 'Twitch', kick: 'Kick', youtube: 'YouTube', tiktok: 'TikTok', x: 'X', facebook: 'Facebook', discord: 'Discord' };
+  var PLATFORM_ALIAS = { yt: 'youtube' };
+  var PLATFORM_MARK = { youtube: 'YT' };
+  var PLATFORM_RE = /^\[(twitch|kick|youtube|yt|tiktok|x|facebook|discord)\]\s*/i;
   function platformSlug(raw) { var s = String(raw || '').toLowerCase(); return PLATFORM_ALIAS[s] || s; }
   function platformOf(name) {
     var m = PLATFORM_RE.exec(String(name || ''));
@@ -1979,7 +1979,7 @@
     }
     if (!asPage) setBox(false);
     // A line for Global's feed. Lines said in a stream's chat (people there, and the lines Live relays from Twitch,
-    // Kick and RobotStreamer) reach Global through the server's forwardToGlobal / forwardToGlobalByChannel: the same
+    // Kick and YouTube) reach Global through the server's forwardToGlobal / forwardToGlobalByChannel: the same
     // frame the stream's room got, still is_global: false, plus where it was said (stream_channel, source_*). The
     // server sends those only to a pure Global socket, so they belong here. Until 12-16 this read only is_global,
     // so every stream line was dropped: Maticus heard each one read aloud and saw none until a reload.

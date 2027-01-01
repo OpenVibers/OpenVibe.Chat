@@ -30,6 +30,8 @@
  *                                               back (server/archive/room-claims.js, mine.setRoom; config.logsMine.rooms, off = staff);
  *                                               /logs/mine/room/openvibe/:id is the signed-in owner's own OpenVibe.Live channel,
  *                                               no code (mine.setOwnChannel)
+ *   410 "This part of the log is gone"          the places, the ?platform= and the moved lines (archive_gone_refs) of a
+ *                                               platform whose support was removed (server/db/frozen-rs.js)
  *
  * Times render in UTC unless ?tz=<IANA zone> asks for the reader's zone (validated;
  * an unknown zone is ignored). The day a page covers stays the UTC day; only the clocks move.
@@ -62,11 +64,12 @@ const relayNotes = require('../ai/relay-notes');
 const { canonicalRef } = require('./removal');
 const aiTraining = require('./ai-training');
 const { noTraining } = require('openvibe-shared/agent-layer');
+const { gone } = require('../db/frozen-rs');
 const { createLinker } = require('openvibe-shared/ov-terms-linker');
 
 // Places a name can prove itself: the relay sees a code come from exactly that name there. YouTube names are not one
 // person's, and a guest name is anybody's, so those stay a request a person reads.
-const PROVABLE = new Set(['rs', 'kick', 'twitch']);
+const PROVABLE = new Set(['kick', 'twitch']);
 const MINE_CSS = `.ov-mine-code{font:700 clamp(1.6rem,8vw,2.4rem)/1.2 ui-monospace,monospace;letter-spacing:.04em;margin:.2rem 0 1rem;padding:.8rem 1rem;border:1px solid var(--l);border-radius:.8rem;background:var(--soft);overflow-wrap:anywhere;user-select:all}
 .ov-mine-pick{display:grid;grid-template-columns:2.75rem 4.4rem minmax(0,1fr);align-items:start;column-gap:.4rem;min-height:2.75rem;padding:.2rem .3rem;border-radius:.55rem;cursor:pointer;line-height:1.5}
 .ov-mine-pick:hover,.ov-mine-pick:has(:focus-visible){background:var(--soft)}
@@ -193,6 +196,18 @@ function createLogRoutes({ config, terms = null }) {
             return next();
         }, () => next('router')));
     }
+
+    // A platform whose support was removed: its old places (/logs/relay/<it>/…, /logs/<it>/…, its days and "Your lines"
+    // pages), its filter (?platform=) and its lines' own pages (archive_gone_refs) answer 410 with a plain page that names
+    // nothing. Its rows left every table the log reads (server/db/frozen-rs.js).
+    const GONE_PLACE = /^\/logs\/(?:days\/)?(?:relay\/|mine\/(?:room\/)?)?(?:rs|robotstreamer)(?:[/.]|$)/i;
+    const goneRef = async (ref) => { const c = canonicalRef(ref); return !!(c && await require('../db/database').get('SELECT 1 AS x FROM archive_gone_refs WHERE ref = ?', [c.ref])); };
+    const gonePart = (req, res) => send(req, res, {
+        status: 410, title: 'This part of the log is gone', path: '/logs', robots: 'noindex, follow', cache: 'no-store',
+        description: 'This part of the public chat log is gone.',
+        body: `<h1>This part of the log is gone</h1><p class="ov-logs-sub">It is no longer in the public chat log.</p><div class="ov-logs-acts">${chip('/logs', 'list', 'All chat logs')}</div>`,
+    });
+    router.use((req, res, next) => (LOG_AREA.test(req.path) && (GONE_PLACE.test(req.path) || gone(one(req.query.platform))) ? gonePart(req, res) : next()));
 
     // Registry term links (openvibe-shared/ov-terms-linker): only the prose of the messages on a public, indexed archive page
     // links (look.js linkedTexts: never a name, a place, inline code or a link label); the page never links OpenVibe.Chat
@@ -476,7 +491,7 @@ function createLogRoutes({ config, terms = null }) {
         const user = actor && actor.kind === 'user' ? actor.user : null;
         return originOpen || !!(user && !user.is_banned && require('../auth/permissions').can(user, 'staff.moderation.logs'));
     };
-    const gone = (req, res, actor) => send(req, res, {
+    const takenOut = (req, res, actor) => send(req, res, {
         actor, status: 404, title: 'Taken out of the log', path: req.path, robots: 'noindex, follow',
         description: 'This line was in the public chat log and was taken out.',
         body: `<h1>This line was taken out of the log</h1><p class="ov-logs-sub">It was public. Its writer or a moderator took it out, so the log no longer shows its words, who wrote it or when.</p><div class="ov-logs-acts"><a class="ov-logs-chip" href="/logs">${icon('list')} All chat logs</a></div>`,
@@ -507,7 +522,8 @@ function createLogRoutes({ config, terms = null }) {
         const found = await archive.message(req.params.ref, { context: 10, origin: true });
         if (!found) {
             const viewer = await viewerOf(req).catch(() => ({ kind: 'anonymous' }));
-            return originFor(viewer) && await archive.removed(req.params.ref) ? gone(req, res, viewer) : notFound(req, res, 'That message');
+            if (await goneRef(req.params.ref)) return gonePart(req, res);
+            return originFor(viewer) && await archive.removed(req.params.ref) ? takenOut(req, res, viewer) : notFound(req, res, 'That message');
         }
         const m = found.message;
         const where = m.source === 'room' ? 'room message' : m.scope === 'global' ? 'global chat message' : 'channel chat message';
@@ -680,7 +696,7 @@ function createLogRoutes({ config, terms = null }) {
         req.mineActor = actor;
         return next();
     }, () => next('router')));
-    const PLACES = [['rs', 'RobotStreamer'], ['kick', 'Kick'], ['twitch', 'Twitch'], ['youtube', 'YouTube'], ['guest', 'An anon name here']];
+    const PLACES = [['kick', 'Kick'], ['twitch', 'Twitch'], ['youtube', 'YouTube'], ['guest', 'An anon name here']];
     function ownerOf(req, res, mint = false) {
         const user = req.mineActor && req.mineActor.kind === 'user' ? req.mineActor.user : null;
         if (user && /^usr_/.test(String(user.subject_id || ''))) return user.subject_id;
@@ -744,7 +760,7 @@ function createLogRoutes({ config, terms = null }) {
         const name = nameOf(b.name), pf = PROVABLE.has(String(b.platform)) ? String(b.platform) : null, ref = canonicalRef(b.ref);
         const plain = (status, h1, words) => mineSend(req, res, { status, body: `<h1>${esc(h1)}</h1><p class="ov-logs-sub">${esc(words)}</p><div class="ov-logs-acts">${askPerson(ref && ref.ref)}${chip('/logs/mine', 'arrow-left', 'Back')}</div>` });
         if (b.kind === 'room' && roomFor(req.mineActor) && !pf) {
-            return plain(200, 'A channel there cannot be proven here', 'A code works in your own RobotStreamer, Kick or Twitch chat. Your own OpenVibe.Live channel needs none: sign in, and it is on this page.');
+            return plain(200, 'A channel there cannot be proven here', 'A code works in your own Kick or Twitch chat. Your own OpenVibe.Live channel needs none: sign in, and it is on this page.');
         }
         if (b.platform === 'guest' || b.platform === 'youtube') {
             return plain(200, 'This name cannot be proven here', b.platform === 'guest'

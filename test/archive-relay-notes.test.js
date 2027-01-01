@@ -18,7 +18,7 @@ const go = async (method, p, { form = null, jar = null } = {}) => {
         headers: { accept: 'text/html', ...(method === 'POST' ? { origin: SITE } : {}), ...(form ? { 'content-type': 'application/x-www-form-urlencoded' } : {}), ...(jar ? { cookie: jar } : {}) } });
     return { status: r.status, loc: r.headers.get('location') || '', setCookie: r.headers.get('set-cookie') || '', text: await r.text() };
 };
-const relayLog = (username, message, platform = 'rs', at = new Date(Date.now() - 3600e3).toISOString()) => h.http('POST', '/internal/chat/moderation', {
+const relayLog = (username, message, platform = 'twitch', at = new Date(Date.now() - 3600e3).toISOString()) => h.http('POST', '/internal/chat/moderation', {
     token: h.serviceToken(['chat.moderation.write']),
     body: { key: `log:${Math.random()}`, action: 'relay-log', platform, channel: '9747', channel_name: 'Desk Stream', username, message, sent_at: at } });
 // The stream chat copy of a relayed line: what the notes job reads.
@@ -41,7 +41,7 @@ const relayUser = async (platform, name, lines = 9) => {
 const reads = [];
 let onRead = null;
 
-t('boot: LoudFan is relayed from RobotStreamer, has notes, and proves the name', async () => {
+t('boot: LoudFan is relayed from Twitch, has notes, and proves the name', async () => {
     h = await boot({ env: { CHAT_WEB_URL: SITE, CHAT_ARCHIVE_PAGES: '1', CHAT_LOGS_MINE: '1' } });
     db = require('../server/db/database');
     chatAi = require('../server/ai/chat-ai');
@@ -53,80 +53,80 @@ t('boot: LoudFan is relayed from RobotStreamer, has notes, and proves the name',
         return rows;
     };
     for (const [i, words] of ['orchid one', 'orchid two', 'orchid three'].entries()) {
-        await relayLog('LoudFan', words, 'rs', new Date(Date.now() - (30 - i) * 60e3).toISOString());
-        await chatLine('RS', 'LoudFan', 'rs', words, minutesAgo(30 - i));
+        await relayLog('LoudFan', words, 'twitch', new Date(Date.now() - (30 - i) * 60e3).toISOString());
+        await chatLine('Twitch', 'LoudFan', 'twitch', words, minutesAgo(30 - i));
     }
     refs = (await db.all("SELECT id FROM relay_log WHERE username_key = 'loudfan' ORDER BY id")).map((r) => `l${r.id}`);
-    const ru = await relayUser('rs', 'LoudFan');
+    const ru = await relayUser('twitch', 'LoudFan');
     await notes(ru.id);
-    assert.strictEqual((await insight('rs', 'loudfan')).overview_alltime, 'notes about the name');
+    assert.strictEqual((await insight('twitch', 'loudfan')).overview_alltime, 'notes about the name');
 
-    const r = await go('POST', '/logs/mine', { form: { name: 'LoudFan', platform: 'rs' } });
+    const r = await go('POST', '/logs/mine', { form: { name: 'LoudFan', platform: 'twitch' } });
     const code = (/ov-claim-[A-Z2-9]{4}/.exec(r.text) || [])[0];
     cookie = (/ov_logs_key=[A-Za-z0-9_-]{43}/.exec(r.setCookie) || [])[0];
     assert.ok(code && cookie);
     await relayLog('LoudFan', `here is ${code}`);
-    assert.strictEqual(JSON.parse((await go('GET', '/logs/mine/state?platform=rs&name=LoudFan', { jar: cookie })).text).state, 'proven');
+    assert.strictEqual(JSON.parse((await go('GET', '/logs/mine/state?platform=twitch&name=LoudFan', { jar: cookie })).text).state, 'proven');
 });
 
 t('rows made before this change: a name with no removal gets its notes from all its lines, as before', async () => {
-    const ru = await db.getRelayUser('rs', 'loudfan');
+    const ru = await db.getRelayUser('twitch', 'loudfan');
     assert.strictEqual(ru.ai_notes_from, null);
     reads.length = 0;
     assert.strictEqual(await chatAi._refreshRelayUser(ru), true);
     assert.deepStrictEqual(reads.filter((m) => m.startsWith('orchid')).sort(), ['orchid one', 'orchid three', 'orchid two']);
-    assert.ok(await insight('rs', 'loudfan'));
+    assert.ok(await insight('twitch', 'loudfan'));
 });
 
 t('a failed forget is not a pass: the line stays in the log and the notes stay with it', async () => {
     const real = db.forgetRelayNotes;
     db.forgetRelayNotes = async () => { throw new Error('database away'); };
     try {
-        const r = await go('POST', '/logs/mine/rs/loudfan/remove', { jar: cookie, form: { ref: refs[0] } });
+        const r = await go('POST', '/logs/mine/twitch/loudfan/remove', { jar: cookie, form: { ref: refs[0] } });
         assert.ok(r.status >= 500, `answered ${r.status}`);
     } finally { db.forgetRelayNotes = real; }
     assert.strictEqual((await go('GET', `/logs/m/${refs[0]}`)).status, 200, 'the removal rolled back with it');
-    assert.ok(await insight('rs', 'loudfan'));
+    assert.ok(await insight('twitch', 'loudfan'));
 });
 
 t('one line out at /logs/mine: the notes about the name are gone at once', async () => {
-    assert.match((await go('POST', '/logs/mine/rs/loudfan/remove', { jar: cookie, form: { ref: refs[0] } })).loc, /done=out&n=1/);
-    assert.strictEqual(await insight('rs', 'loudfan'), null);
-    assert.strictEqual(await db.getChatAiSummary('relay', (await db.getRelayUser('rs', 'loudfan')).id, 'rolling'), null);
-    assert.ok((await db.getRelayUser('rs', 'loudfan')).ai_notes_from, 'the moment of the removal is kept');
+    assert.match((await go('POST', '/logs/mine/twitch/loudfan/remove', { jar: cookie, form: { ref: refs[0] } })).loc, /done=out&n=1/);
+    assert.strictEqual(await insight('twitch', 'loudfan'), null);
+    assert.strictEqual(await db.getChatAiSummary('relay', (await db.getRelayUser('twitch', 'loudfan')).id, 'rolling'), null);
+    assert.ok((await db.getRelayUser('twitch', 'loudfan')).ai_notes_from, 'the moment of the removal is kept');
 });
 
 t('the next pass makes no notes from lines said before the removal, and does not pick the name again', async () => {
     const lookbackIso = minutesAgo(7 * 24 * 60);
     assert.ok(!(await db.getRelayUsersNeedingChatAi({ lookbackIso, limit: 50 })).some((r) => r.username === 'loudfan'), 'no new lines, not a candidate');
     reads.length = 0;
-    assert.strictEqual(await chatAi._refreshRelayUser(await db.getRelayUser('rs', 'loudfan')), false);
+    assert.strictEqual(await chatAi._refreshRelayUser(await db.getRelayUser('twitch', 'loudfan')), false);
     assert.deepStrictEqual(reads.filter((m) => m.startsWith('orchid')), [], 'the old lines are never read again');
-    assert.strictEqual(await insight('rs', 'loudfan'), null);
+    assert.strictEqual(await insight('twitch', 'loudfan'), null);
 });
 
 t('a line said after the removal makes new notes from that line only', async () => {
-    const from = (await db.getRelayUser('rs', 'loudfan')).ai_notes_from;
+    const from = (await db.getRelayUser('twitch', 'loudfan')).ai_notes_from;
     const later = new Date(Date.parse(`${from.replace(' ', 'T')}Z`) + 2000).toISOString().replace('T', ' ').replace(/\.\d+Z$/, '');
-    await chatLine('RS', 'LoudFan', 'rs', 'tulip after', later);
-    await db.run("UPDATE relay_users SET last_seen = ? WHERE platform = 'rs' AND username = 'loudfan'", [later]);
+    await chatLine('Twitch', 'LoudFan', 'twitch', 'tulip after', later);
+    await db.run("UPDATE relay_users SET last_seen = ? WHERE platform = 'twitch' AND username = 'loudfan'", [later]);
     const ru = (await db.getRelayUsersNeedingChatAi({ lookbackIso: minutesAgo(7 * 24 * 60), limit: 50 })).find((r) => r.username === 'loudfan');
     assert.ok(ru, 'new activity since the removal makes it a candidate again');
     reads.length = 0;
     assert.strictEqual(await chatAi._refreshRelayUser(ru), true);
     assert.deepStrictEqual([...new Set(reads)], ['tulip after']);
-    const now = await insight('rs', 'loudfan');
+    const now = await insight('twitch', 'loudfan');
     assert.ok(now && !/orchid/.test(JSON.stringify(now)), 'nothing from the old notes or lines');
 });
 
 t('a removal while the job was reading: the notes it made from those lines are not kept', async () => {
     reads.length = 0;
     onRead = async () => {
-        assert.match((await go('POST', '/logs/mine/rs/loudfan/remove', { jar: cookie, form: { all: '1' } })).loc, /done=out/);
+        assert.match((await go('POST', '/logs/mine/twitch/loudfan/remove', { jar: cookie, form: { all: '1' } })).loc, /done=out/);
     };
-    assert.strictEqual(await chatAi._refreshRelayUser(await db.getRelayUser('rs', 'loudfan')), false);
+    assert.strictEqual(await chatAi._refreshRelayUser(await db.getRelayUser('twitch', 'loudfan')), false);
     assert.ok(reads.length, 'the job did read lines before the removal');
-    assert.strictEqual(await insight('rs', 'loudfan'), null);
+    assert.strictEqual(await insight('twitch', 'loudfan'), null);
 });
 
 t('a person deciding a removal request: a relay log line and a relayed chat line each take their name\'s notes', async () => {
@@ -250,16 +250,16 @@ t('a name that starts with a label: a decided removal takes its own notes, not t
 
 t('the same name taken out by its proven owner at /logs/mine: its own notes go, not those of the name without the label', async () => {
     const { createMine } = require('../server/archive/mine');
-    const zedBracket = await relayUser('rs', '[RS] Zed');
-    await notes(zedBracket.id, 'notes about [RS] Zed');
-    const zed = await relayUser('rs', 'Zed');
+    const zedBracket = await relayUser('twitch', '[Twitch] Zed');
+    await notes(zedBracket.id, 'notes about [Twitch] Zed');
+    const zed = await relayUser('twitch', 'Zed');
     await notes(zed.id, 'notes about Zed');
-    const c = (await chatLine('RS', '[RS] Zed', 'rs', 'zed line', minutesAgo(50))).lastInsertRowid;
+    const c = (await chatLine('Twitch', '[Twitch] Zed', 'twitch', 'zed line', minutesAgo(50))).lastInsertRowid;
     await db.run(`INSERT INTO relay_name_claims (platform, name_key, subject_id, code_hash, created_at, expires_at, verified_at)
-        VALUES ('rs', '[rs] zed', 'key:zed-owner', 'x', ?, ?, ?)`, [new Date().toISOString(), new Date(Date.now() + 60e3).toISOString(), new Date().toISOString()]);
+        VALUES ('twitch', '[twitch] zed', 'key:zed-owner', 'x', ?, ?, ?)`, [new Date().toISOString(), new Date(Date.now() + 60e3).toISOString(), new Date().toISOString()]);
     // The archive's answer for the chat copy, as archive.message gives it: Live's label, then the name's own.
-    const archive = { message: async (ref) => ({ message: { ref, author: { kind: 'relay', platform: 'rs', name: '[RS] [RS] Zed' } } }) };
-    const out = await createMine({ database: db, archive }).remove('key:zed-owner', 'rs', '[RS] Zed', { refs: [`c${c}`] });
+    const archive = { message: async (ref) => ({ message: { ref, author: { kind: 'relay', platform: 'twitch', name: '[Twitch] [Twitch] Zed' } } }) };
+    const out = await createMine({ database: db, archive }).remove('key:zed-owner', 'twitch', '[Twitch] Zed', { refs: [`c${c}`] });
     assert.deepStrictEqual([out.ok, out.count], [true, 1]);
     assert.strictEqual(await db.getChatAiSummary('relay', zedBracket.id, 'rolling'), null, 'the owner\'s notes are gone');
     assert.ok(await db.getChatAiSummary('relay', zed.id, 'rolling'), 'Zed keeps his notes');

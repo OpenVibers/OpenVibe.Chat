@@ -15,6 +15,8 @@ const streamEvents = require('./stream-events');
 const { createRelayClaims, CLAIM_CODE_RE, platformOf, relaySender } = require('../archive/claims');
 const relayClaims = createRelayClaims(db);
 const roomClaims = require('../archive/room-claims').createRoomClaims(db);
+// A line of a platform whose support was removed, from an older Live: answered as taken, kept nowhere, shown nowhere.
+const { gone } = require('../db/frozen-rs');
 
 const locks = new Map();
 const int = (v) => Number.isSafeInteger(v) && v > 0;
@@ -167,6 +169,7 @@ async function writeMessage(b) {
         if (!message) bad('Invalid message');
         return { id: Number(message.id), conversation_id: Number(conversationId), to_user_id: b.dm.to_user_id };
     }
+    if (gone(b.source_platform, b.username, b.user_id)) return { suppressed: true };
     if (b.source_platform) {
         const sender = relaySender(b.source_platform, b.username);
         if (await isClaimProof(sender.platform, sender.name, b.message, { via: 'chat', stream: b.stream_id, owns: b.owns_channel })) return { suppressed: true };
@@ -357,6 +360,7 @@ async function writeEvent(b) {
     // and Global. Decided here, inside the idempotent write, so a retry gets the same answer.
     if (b.frame && b.frame.type === 'channel-sound' && b.frame.relay) {
         const f = b.frame;
+        if (gone(f.relay.sourcePlatform, f.relay.username)) return { suppressed: true };
         const sender = relaySender(f.relay.sourcePlatform, f.relay.username);
         const text = [`!${f.command}`, ...(Array.isArray(f.args) ? f.args : [])].join(' ');
         return await isClaimProof(sender.platform, sender.name, text) ? { suppressed: true } : {};
@@ -475,6 +479,7 @@ function validateModeration(b) {
 }
 
 async function writeModeration(b) {
+    if (b.action.startsWith('relay-') && b.platform && gone(b.platform)) return { changes: 0, id: null };
     let rows = [];
     const deletedBy = b.deleted_by == null ? null : String(b.deleted_by);
     if (b.action === 'archive-removal-decide') {

@@ -27,6 +27,12 @@ const CURSOR = 'frozen_rs.chat_after';
 const sqlTime = (ms) => new Date(ms).toISOString().slice(0, 19).replace('T', ' ');
 const LINE = `(lower(btrim(COALESCE(source_platform, ''))) IN ('rs', 'robotstreamer')
     OR (user_id IS NULL AND (username ILIKE '[rs] %' OR username ILIKE '[robotstreamer] %')))`;
+/** A line an older Live still sends from the platform (its source, or Live's label on a line with no account), as LINE
+ *  picks it: the ingress takes it and drops it, without an error (server/chat/internal-ingress.js). */
+function gone(platform, username = '', userId = null) {
+    if (NAMES.includes(String(platform || '').trim().toLowerCase())) return true;
+    return userId == null && /^\[(?:rs|robotstreamer)\] /i.test(String(username || ''));
+}
 const PLATFORM = (col) => `lower(btrim(COALESCE(${col}, ''))) IN ('rs', 'robotstreamer')`;
 // What hangs on a name or a place rather than on a line: small tables, read whole a batch at a time.
 const KEYED = [
@@ -49,6 +55,10 @@ async function freeze(database, table, where, params = []) {
     return Number(r && r.n) || 0;
 }
 
+// A moved line's own address answers "gone" from now on (migration 0176): only its ref is kept.
+const goneRefs = (database, prefix, ids) => database.run(`INSERT INTO archive_gone_refs (ref)
+    SELECT CAST(? AS text) || i FROM unnest(CAST(? AS bigint[])) i ON CONFLICT DO NOTHING`, [prefix, ids]);
+
 // The moments made from the lines go first, whole: forgetting the words would take them out.
 async function chatLines(database, ids, unread) {
     await freeze(database, 'chat_timeline_events', "scope <> 'room' AND message_id = ANY(?)", [ids]);
@@ -57,6 +67,7 @@ async function chatLines(database, ids, unread) {
     await freeze(database, 'global_message_attachments', 'message_id = ANY(?)', [ids]);
     await freeze(database, 'channel_send_receipts', 'message_id = ANY(?)', [ids]);
     const n = await freeze(database, 'chat_messages', 'id = ANY(?)', [ids]);
+    await goneRefs(database, 'c', ids);
     await database.announceDeletedLines(ids);
     return n;
 }
@@ -88,7 +99,10 @@ async function keyedStep(database, { batch = BATCH } = {}) {
         if (lines.length) {
             const unread = lines.filter((r) => r.ai_forgotten_at == null).map((r) => Number(r.id));
             if (unread.length) await forgetWords.lines(database, { relay: unread });
-            return { moved: await freeze(database, 'relay_log', 'id = ANY(?)', [lines.map((r) => Number(r.id))]), more: true };
+            const ids = lines.map((r) => Number(r.id));
+            const moved = await freeze(database, 'relay_log', 'id = ANY(?)', [ids]);
+            await goneRefs(database, 'l', ids);
+            return { moved, more: true };
         }
         const names = (await database.all('SELECT id FROM relay_users WHERE platform = ANY(?) ORDER BY id LIMIT ? FOR UPDATE', [NAMES, batch])).map((r) => Number(r.id));
         if (names.length) {
@@ -130,4 +144,4 @@ function start(database, { intervalMs = 60_000, log = console } = {}) {
 }
 function stop() { if (timer) clearInterval(timer); timer = null; }
 
-module.exports = { run, chatStep, keyedStep, start, stop, BATCH, WINDOW };
+module.exports = { run, chatStep, keyedStep, start, stop, gone, BATCH, WINDOW };

@@ -11,7 +11,7 @@ const brands = require('openvibe-shared/brands');
 const glyphs = require('openvibe-shared/glyphs');
 const { esc } = require('../web/layout');
 
-const PLATFORM_NAMES = { youtube: 'YouTube', kick: 'Kick', twitch: 'Twitch', rs: 'RobotStreamer' };
+const PLATFORM_NAMES = { youtube: 'YouTube', kick: 'Kick', twitch: 'Twitch' };
 const platformName = (slug) => PLATFORM_NAMES[String(slug || '').toLowerCase()] || String(slug || '');
 
 const CSS = `.ov-logs{--l:color-mix(in srgb,currentColor 13%,transparent);--soft:color-mix(in srgb,currentColor 6%,transparent);--dim:color-mix(in srgb,currentColor 66%,transparent);max-width:46rem;margin:0 auto;padding:1.25rem 1rem 3rem}
@@ -213,12 +213,12 @@ const exactWords = (ts, tz = null) => fmt(isoOf(ts), tz, { month: 'long', day: '
 const tzQuery = (tz) => (tz ? `?tz=${encodeURIComponent(tz)}` : '');
 const icon = (name) => glyphs.svg(name, { size: 16 });
 
-/** Where a line came from: the platform's logo, or RS for RobotStreamer. */
+/** Where a line came from: the platform's logo, or the first letters of its name. */
 function platformMark(slug) {
     const s = String(slug || '').toLowerCase();
     if (!s) return '';
     const b = brands.get(s), name = platformName(s);
-    return `<span class="ov-logs-plat"${b ? ` style="--pc:${b.hex}"` : ''} title="${esc(name)}">${b ? brands.svg(s, { size: 12, title: name }) : esc(s === 'rs' ? 'RS' : name.slice(0, 2))}</span>`;
+    return `<span class="ov-logs-plat"${b ? ` style="--pc:${b.hex}"` : ''} title="${esc(name)}">${b ? brands.svg(s, { size: 12, title: name }) : esc(name.slice(0, 2))}</span>`;
 }
 
 // A person's page. /logs/u/<name>.md is the Markdown form of /logs/u/<name> (server/web/agent-pages.js), so a name that
@@ -351,7 +351,7 @@ function messageList(rows, { q = '', tz = null, place = null, target = null, tex
 }
 
 /** Where a line was said, as the chips offer it: OpenVibe itself (no relayed line) and each platform it relays. */
-const WHERE = [['', 'Everywhere'], ['openvibe', 'OpenVibe'], ...['rs', 'twitch', 'kick', 'youtube'].map((p) => [p, PLATFORM_NAMES[p]])];
+const WHERE = [['', 'Everywhere'], ['openvibe', 'OpenVibe'], ...['twitch', 'kick', 'youtube'].map((p) => [p, PLATFORM_NAMES[p]])];
 /** The platforms as chips to press (radio inputs, so the form works without JavaScript). */
 function platformPick(chosen = null) {
     const one = (value, label) => `<label><input type="radio" name="platform" value="${value}"${(chosen || '') === value ? ' checked' : ''}>${esc(label)}</label>`;

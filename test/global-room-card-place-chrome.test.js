@@ -13,7 +13,7 @@ const OWNER = 'usr_' + '3'.padStart(26, '0'), BOB = 'usr_' + '2'.padStart(26, '0
 const ts = new Date().toISOString();
 const room = { is_global: false, stream_id: 901, stream_channel: 'alex', stream_channel_name: 'Alex', stream_channel_subject: OWNER, channel_user_id: 3 };
 const bob = (id, message) => ({ id, user_id: 2, subject: BOB, username: 'bob', display_name: 'Bob', timestamp: ts, message, ...room });
-const relay = (id, name) => ({ id, user_id: null, username: '[RS] ' + name, display_name: '[RS] ' + name, source_platform: 'rs', timestamp: ts, message: 'from RS', ...room });
+const relay = (id, name) => ({ id, user_id: null, username: '[Kick] ' + name, display_name: '[Kick] ' + name, source_platform: 'kick', timestamp: ts, message: 'from Kick', ...room });
 // Two room cards: Alex's room (its lines 1-4), then a line of Global's own, so the second card is not the last row either.
 const rows = [bob(1, 'first'), relay(2, 'early'), relay(3, 'later'), bob(4, 'fourth'),
     { id: 5, user_id: 2, subject: BOB, username: 'bob', display_name: 'Bob', timestamp: ts, message: 'global', is_global: true }];

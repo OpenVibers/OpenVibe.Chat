@@ -165,7 +165,7 @@ t('a room whose streamer did not turn it on holds nothing, nor does Global: live
     await stranger.next((x) => x.type === 'chat_edited' && x.id === plain);
     assert.ok(has(await history(null, IP.stranger), `edited to ${word}`));
     // A relayed line, saved by a caller that judged nothing.
-    const relayed = await h.db.saveChatMessage({ channel_user_id: streamer.id, username: 'someone', message: `relayed ${word}`, source_platform: 'rs' });
+    const relayed = await h.db.saveChatMessage({ channel_user_id: streamer.id, username: 'someone', message: `relayed ${word}`, source_platform: 'kick' });
     assert.deepStrictEqual([(await row(Number(relayed.lastInsertRowid))).held, Number((await row(Number(relayed.lastInsertRowid))).is_deleted)], [null, 0]);
     // Said in Global itself, by a guest: there for everybody, nothing red.
     const inGlobal = await join(IP.guest);

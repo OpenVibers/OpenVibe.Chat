@@ -2,7 +2,7 @@
 /**
  * Relay name claims: issuance and proof-matching (plan-public-chat-1218 piece 6, steps 1-2).
  *
- * A relayed person (RobotStreamer, Kick, ...) has no OpenVibe account, so the archive needs proof a
+ * A relayed person (Kick, Twitch, ...) has no OpenVibe account, so the archive needs proof a
  * removal/opt-out request comes from whoever controls that name. The proof travels the same way their
  * chat does: signed in to OpenVibe they claim the name here and get a one-time code (`ov-claim-7K2Q`,
  * 30 minutes); posting it in any chat on that platform that OpenVibe relays is the proof — nobody else
@@ -18,7 +18,7 @@ const crypto = require('crypto');
 const CODE_TTL_MS = 30 * 60 * 1000;
 const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; // no easily-confused 0/O/1/I/L
 const CLAIM_CODE_RE = /\bov-claim-([a-z2-9]{4})\b/i;
-const PLATFORMS = { twitch: 'twitch', kick: 'kick', youtube: 'youtube', yt: 'youtube', rs: 'rs', robotstreamer: 'rs' };
+const PLATFORMS = { twitch: 'twitch', kick: 'kick', youtube: 'youtube', yt: 'youtube' };
 
 function claimError(status, code, message) {
     const err = new Error(message);
@@ -74,7 +74,7 @@ function createRelayClaims(db, { now = () => Date.now(), makeCode = defaultCode 
         const subject = String(subjectId || '');
         if (!subject) throw claimError(400, 'archive.claim_subject', 'A signed-in subject is required to claim a relayed name.');
         const pf = platformOf(platform);
-        if (!pf) throw claimError(422, 'archive.claim_platform', 'platform must be twitch, kick, youtube or robotstreamer.');
+        if (!pf) throw claimError(422, 'archive.claim_platform', 'platform must be twitch, kick or youtube.');
         const key = nameKeyOf(name);
         if (!key) throw claimError(422, 'archive.claim_name', 'The relayed name is required.');
         const at = iso(now());
