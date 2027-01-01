@@ -12,6 +12,7 @@ const expiry = require('./expiry');
 const helpNotice = require('./help-notice');
 const serviceAuth = require('../net/service-auth');
 const streamEvents = require('./stream-events');
+const twins = require('./relay-twins');
 const { createRelayClaims, CLAIM_CODE_RE, platformOf, relaySender } = require('../archive/claims');
 const relayClaims = createRelayClaims(db);
 const roomClaims = require('../archive/room-claims').createRoomClaims(db);
@@ -158,7 +159,7 @@ async function isClaimProof(platform, name, text, room = { via: 'sound' }) {
     return relayClaims.codeMatchesVerified(platform, name, text);
 }
 
-async function writeMessage(b) {
+async function writeMessage(b, req) {
     if (b.dm) {
         if (await dm.isBlockedEither(b.user_id, b.dm.to_user_id)) { const e = new Error('DM participants are blocked'); e.status = 403; throw e; }
         if (!await ctx.getUserById(b.user_id) || !await ctx.getUserById(b.dm.to_user_id)) { const e = new Error('DM participant not found'); e.status = 404; throw e; }
@@ -170,6 +171,8 @@ async function writeMessage(b) {
     if (b.source_platform) {
         const sender = relaySender(b.source_platform, b.username);
         if (await isClaimProof(sender.platform, sender.name, b.message, { via: 'chat', stream: b.stream_id, owns: b.owns_channel })) return { suppressed: true };
+        // The same platform line from Live's relay and from OpenRestream (relay-twins.js): the second copy is left out.
+        if ((b.message_type || 'chat') === 'chat' && twins.second({ kind: 'line', streamId: b.stream_id, platform: b.source_platform, username: b.username, text: b.message, from: req.principal.sub, id: b.key })) return { suppressed: true };
     }
     if (b.stream_id && !await ctx.ensureStream(b.stream_id)) missing('Stream not found');
     const saved = await db.saveChatMessage({
@@ -351,7 +354,7 @@ async function checkElementChannel(b) {
     if (!owner || !owner.username) missing('Channel not found');
     if (String(owner.username).toLowerCase() !== b.frame.channel.username.toLowerCase()) bad('Element state channel is not its target');
 }
-async function writeEvent(b) {
+async function writeEvent(b, req) {
     // A relayed "!sound args" is the same provider message as its archive log line: a claim proof in
     // the arguments would otherwise be stored in the announce's metadata and broadcast to the stream
     // and Global. Decided here, inside the idempotent write, so a retry gets the same answer.
@@ -359,7 +362,8 @@ async function writeEvent(b) {
         const f = b.frame;
         const sender = relaySender(f.relay.sourcePlatform, f.relay.username);
         const text = [`!${f.command}`, ...(Array.isArray(f.args) ? f.args : [])].join(' ');
-        return await isClaimProof(sender.platform, sender.name, text) ? { suppressed: true } : {};
+        if (await isClaimProof(sender.platform, sender.name, text)) return { suppressed: true };
+        return twins.second({ kind: 'line', streamId: f.streamId, platform: sender.platform, username: f.relay.username, text, from: req.principal.sub, id: b.key }) ? { suppressed: true } : {};
     }
     if (b.frame && b.frame.type === 'element-state') { await checkElementChannel(b); return {}; }
     if (!b.frame || b.frame.type !== 'stream-event') return {};
@@ -474,7 +478,7 @@ function validateModeration(b) {
     if (b.action === 'log' && (!str(b.action_type, 120) || (b.scope_type != null && !['site', 'channel', 'stream', 'room'].includes(b.scope_type)) || (b.scope_id != null && !(b.scope_type === 'room' ? str(b.scope_id, 120) : int(b.scope_id))) || (b.details != null && (!obj(b.details) || JSON.stringify(b.details).length > 8192)))) bad('Invalid moderation log');
 }
 
-async function writeModeration(b) {
+async function writeModeration(b, req) {
     let rows = [];
     const deletedBy = b.deleted_by == null ? null : String(b.deleted_by);
     if (b.action === 'archive-removal-decide') {
@@ -512,6 +516,7 @@ async function writeModeration(b) {
     else if (b.action === 'relay-unhide') result = b.id ? await db.unhideRelayUser(b.id) : await db.unhideRelayUserByIdentity(b.channel_id, b.platform, b.external_username);
     else if (b.action === 'relay-record') result = await db.recordRelayUser(b.platform, b.username);
     // 12-19: every public relay message is logged where it was sent, hidden or banned senders included (relay_log)
+    else if (b.action === 'relay-log' && twins.second({ kind: 'log', streamId: b.stream_id, platform: b.platform, username: b.username, text: b.message, from: req.principal.sub, id: b.key })) result = { changes: 0 };
     else if (b.action === 'relay-log') result = await isClaimProof(b.platform, b.username, b.message, { via: 'log', channel: b.channel, channelName: b.channel_name, stream: b.stream_id, owns: b.owns_channel }) ? { changes: 0 } : await db.logRelayMessage({ platform: b.platform, channel: b.channel, channelName: b.channel_name, username: b.username, message: b.message, avatarUrl: b.avatar_url, sentAt: b.sent_at, viaStreamId: b.stream_id, hidden: b.hidden === true });
     else if (b.action === 'tts-voice-override') result = b.params ? await db.setTtsVoiceOverride(b.identity_key, require('./tts-engine').clampVoiceParams(b.params), b.set_by) : await db.deleteTtsVoiceOverride(b.identity_key);
     else if (b.action === 'log') {
@@ -601,6 +606,21 @@ async function deliverInvalidate(chatServer, b) {
     if (b.bans) await ctx.invalidateBans();
 }
 
+// Chat's own callers (./openre-lines.js: OpenRestream's lines come as Events, not as requests) take the same validation,
+// write and delivery as a service's request. `principal` keeps their idempotency keys apart from every service's.
+const FAMILIES = {
+    messages: [validateMessage, writeMessage, deliverMessage],
+    events: [validateEvent, writeEvent, deliverEvent],
+    moderation: [validateModeration, writeModeration, deliverModeration],
+};
+async function applyAs(chatServer, principal, family, body) {
+    const [validate, write, deliver] = FAMILIES[family];
+    const req = { principal: { sub: principal } };
+    validate(body);
+    const { rows, ...result } = await once(req, family, body, () => write(body, req), (saved) => deliver(chatServer, body, saved));
+    return result;
+}
+
 function createInternalIngress({ chatServer }) {
     const r = express.Router();
     r.post('/messages', serviceAuth.guard('chat.message.send'), endpoint('messages', validateMessage, writeMessage, (b, result) => deliverMessage(chatServer, b, result)));
@@ -613,4 +633,4 @@ function createInternalIngress({ chatServer }) {
     return r;
 }
 
-module.exports = { createInternalIngress, EVENTS_BODY_LIMIT };
+module.exports = { createInternalIngress, applyAs, EVENTS_BODY_LIMIT };

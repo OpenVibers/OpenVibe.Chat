@@ -1,0 +1,159 @@
+'use strict';
+/**
+ * The lines of outside platforms from OpenRestream (server/chat/openre-lines.js, relay-twins.js; design "One system for
+ * every outside platform", step 4 CHATOR), delivered the way OpenVibe.Events delivers them (signature v2):
+ *
+ *   - a line goes where a line from Live's relay goes: the stream's room and Global, the public log, the name's record,
+ *     the welcome; once, also when Events delivers it again
+ *   - a line whose session is not known yet is asked again (500); an echo, a hidden name and the switch off are left out
+ *   - while Live's relay and OpenRestream both send the same line, it is one line and one log row, whichever comes first;
+ *     the same words said again are a new line
+ *   - the platform's deletions take the lines away; each chat's state is kept for /ready
+ */
+const assert = require('assert');
+const { ids } = require('openvibe-contracts');
+const { signDeliveryHeaders } = require('openvibe-sdk/events');
+const { boot, suite } = require('./helpers');
+
+const t = suite('openre-lines');
+const SECRET = 'o'.repeat(64);
+const STD = `std_${ids.ulid()}`;
+const SES = `ses_${ids.ulid()}`;
+const DST = `dst_${ids.ulid()}`;
+let h, streamer, viewer, streamId, channelId, room, globalRoom, config;
+let seq = 0;
+let n = 0;
+
+function deliver(event) {
+    const raw = JSON.stringify({ event, seq: ++seq });
+    return h.http('POST', '/internal/events', { raw, headers: { 'Content-Type': 'application/json', 'X-OpenVibe-Event-Id': event.event_id, ...signDeliveryHeaders(raw, SECRET) } });
+}
+const envelope = (type, payload, subject) => ({ event_id: ids.newId('event'), event_type: type, version: 1, source: 'openre',
+    actor: { type: 'service', id: 'openre' }, timestamp: new Date().toISOString(), priority: 'low', visibility: 'internal', subject, payload });
+const where = { session_id: SES, stream_id: STD, destination_id: DST, platform: 'twitch', room: 'alicechan' };
+/** openre.chat.message as OpenRestream's server/chat/relay.js writes it. */
+function line(text, writer = {}, extra = {}) {
+    const id = `line-${++n}`;
+    return envelope('openre.chat.message', { ...where, id, text, emotes: [], reply_to: null, born_at: new Date().toISOString(), echo: false,
+        writer: { id: 'tw-1', login: 'alice', name: 'Alice', color: null, picture: 'https://static-cdn.example/alice.png', owner: false, badges: [], ...writer }, ...extra },
+    { type: 'chat_line', id: `twitch:${id}` });
+}
+const rows = async (text) => await h.db.all('SELECT * FROM chat_messages WHERE message = ? AND is_deleted = 0', [text]);
+const logged = async (text) => await h.db.all('SELECT * FROM relay_log WHERE message = ?', [text]);
+const live = (family, body) => h.http('POST', `/internal/chat/${family}`, { body, token: h.serviceToken([family === 'messages' ? 'chat.message.send' : 'chat.moderation.write']) });
+
+t('boot with the lines of OpenRestream switched on', async () => {
+    h = await boot({ env: { CHAT_EVENTS_SECRET: SECRET, CHAT_OPENRE_LINES: 'on' } });
+    config = require('../server/config');
+    streamer = h.addUser('orstreamer', { role: 'streamer' });
+    viewer = h.addUser('orviewer');
+    channelId = h.addChannel(streamer.id);
+    streamId = h.addStream(streamer.id, channelId, { managed: { id: 77, slug: 'main', title: 'Main' } });
+    await h.ctx.sync();
+    room = await h.ws({ token: viewer.token, stream: streamId });
+    room.sendJson({ type: 'join', streamId, token: viewer.token });
+    await room.next((m) => m.type === 'auth');
+    globalRoom = await h.ws();
+    globalRoom.sendJson({ type: 'join' });
+    await globalRoom.next((m) => m.type === 'auth');
+});
+
+t('boot subscribes to OpenRestream only while the switch is on', async () => {
+    const subs = require('../server/events/subscriptions');
+    assert.deepStrictEqual(subs.topicsFor(config).slice(-2), ['openre.session.*', 'openre.chat.*']);
+    assert.deepStrictEqual(subs.topicsFor({ events: { openreLines: false } }), subs.TOPICS);
+    assert.ok(!subs.TOPICS.some((x) => x.startsWith('openre.')));
+});
+
+t('a line before its session is asked again; then it goes where a line from Live goes, once', async () => {
+    const ev = line('hello from twitch');
+    assert.strictEqual((await deliver(ev)).status, 500, 'the room is not known yet: Events delivers it again');
+    const session = await deliver(envelope('openre.session.started', { session_id: SES, stream_id: STD, owner: { type: 'user', id: 'usr_01J9ANN0000000000000000AAA' },
+        external_refs: [{ service: 'live', type: 'managed_stream', id: '77', label: null }] }, { type: 'ingest_session', id: SES, revision: 1 }));
+    assert.strictEqual(session.body.outcome, 'noted', session.text);
+    const r = await deliver(ev);
+    assert.strictEqual(r.status, 200, r.text);
+    assert.strictEqual(r.body.outcome, 'shown');
+    const frame = await room.next((m) => m.type === 'chat' && m.message === 'hello from twitch');
+    assert.strictEqual(frame.username, '[Twitch] Alice');
+    assert.strictEqual(frame.role, 'external');
+    assert.strictEqual(frame.source_platform, 'twitch');
+    assert.strictEqual(frame.avatar_url, 'https://static-cdn.example/alice.png', 'with the writer\'s picture');
+    assert.strictEqual(frame.stream_id, streamId);
+    await globalRoom.next((m) => m.type === 'chat' && m.message === 'hello from twitch');
+    await room.next((m) => m.type === 'system' && m.message === 'Welcome Alice from Twitch! 👋');
+    const log = await logged('hello from twitch');
+    assert.strictEqual(log.length, 1);
+    assert.strictEqual(log[0].platform, 'twitch');
+    assert.strictEqual(log[0].external_channel, 'alicechan');
+    assert.strictEqual(Number(log[0].via_stream_id), streamId);
+    assert.ok(await h.db.getRelayUser('twitch', 'Alice'), 'the name is recorded for its notes');
+    assert.strictEqual((await deliver(ev)).status, 200);
+    await h.sleep(200);
+    assert.strictEqual((await rows('hello from twitch')).length, 1, 'a redelivery is the same line');
+    assert.strictEqual((await logged('hello from twitch')).length, 1);
+    assert.strictEqual(room.all.filter((m) => m.type === 'chat' && m.message === 'hello from twitch').length, 1);
+});
+
+t('an echo, a hidden name and the switch off are left out; a hidden name is still logged', async () => {
+    assert.strictEqual((await deliver(line('our own copy', {}, { echo: true }))).body.outcome, 'ignored:echo');
+    await h.db.hideRelayUser({ channelId, platform: 'twitch', externalUsername: 'Mallory', action: 'hide', reason: 'test', createdBy: streamer.id });
+    assert.strictEqual((await deliver(line('hidden words', { name: 'Mallory', login: 'mallory' }))).body.outcome, 'hidden');
+    assert.strictEqual((await rows('hidden words')).length, 0);
+    assert.strictEqual((await logged('hidden words'))[0].hidden_on_openvibe, true);
+    config.events.openreLines = false;
+    try {
+        assert.strictEqual((await deliver(line('while off'))).body.outcome, 'ignored:off');
+        assert.strictEqual((await live('messages', { key: 'live:off:1', stream_id: streamId, username: '[Twitch] Bob', message: 'twice while off', source_platform: 'twitch', mirror: true })).status, 200);
+        assert.strictEqual((await live('messages', { key: 'live:off:2', stream_id: streamId, username: '[Twitch] Bob', message: 'twice while off', source_platform: 'twitch', mirror: true })).status, 200);
+        assert.strictEqual((await rows('twice while off')).length, 2, 'off, Live\'s relay works as before');
+    } finally { config.events.openreLines = true; }
+    assert.strictEqual((await rows('while off')).length, 0);
+    assert.strictEqual(room.all.filter((m) => ['our own copy', 'hidden words', 'while off'].includes(m.message)).length, 0);
+});
+
+t('the same line from Live\'s relay and from OpenRestream is one line, whichever comes first', async () => {
+    // Live first: its log copy and its line, then OpenRestream's copy of the same platform line.
+    const bob = { name: 'Bob', login: 'bob', id: 'tw-2' };
+    assert.strictEqual((await live('moderation', { key: 'live:log:1', action: 'relay-log', platform: 'twitch', channel: 'alicechan', channel_name: 'alicechan', username: 'Bob', message: 'both ways', stream_id: streamId, hidden: false })).status, 200);
+    assert.strictEqual((await live('messages', { key: 'live:line:1', stream_id: streamId, username: '[Twitch] Bob', message: 'both ways', source_platform: 'twitch', mirror: true })).status, 200);
+    // Born 10 s before Live's log copy: past the log's own 5 s window, so only relay-twins knows the pair.
+    assert.strictEqual((await deliver(line('both ways', bob, { born_at: new Date(Date.now() - 10_000).toISOString() }))).body.outcome, 'left_out');
+    assert.strictEqual((await rows('both ways')).length, 1);
+    assert.strictEqual((await logged('both ways')).length, 1);
+    // OpenRestream first, then Live's copy.
+    assert.strictEqual((await deliver(line('other way round', bob))).body.outcome, 'shown');
+    const late = await live('messages', { key: 'live:line:2', stream_id: streamId, username: '[Twitch] Bob', message: 'other way round', source_platform: 'twitch', mirror: true });
+    assert.strictEqual(late.status, 200, late.text);
+    assert.strictEqual(late.body.suppressed, true);
+    assert.strictEqual((await rows('other way round')).length, 1);
+    // The same words again, with no copy from Live waiting: a new line.
+    assert.strictEqual((await deliver(line('other way round', bob))).body.outcome, 'shown');
+    assert.strictEqual((await rows('other way round')).length, 2);
+});
+
+t('the platform\'s deletions take the lines away: one line, and one writer\'s', async () => {
+    const one = line('delete me', { name: 'Carol', login: 'carol', id: 'tw-3' });
+    const two = line('and me too', { name: 'Carol', login: 'carol', id: 'tw-3' });
+    const keep = line('keep me', { name: 'Dave', login: 'dave', id: 'tw-4' });
+    for (const e of [one, two, keep]) assert.strictEqual((await deliver(e)).body.outcome, 'shown');
+    const [first] = await rows('delete me');
+    const del = (what) => deliver(envelope('openre.chat.deleted', { ...where, ids: [], writer: null, all: false, ...what }, { type: 'destination', id: DST }));
+    assert.strictEqual((await del({ ids: [one.payload.id] })).body.outcome, 'deleted');
+    await room.next((m) => m.type === 'delete-messages' && m.ids.includes(Number(first.id)));
+    assert.strictEqual((await rows('delete me')).length, 0);
+    assert.strictEqual((await rows('and me too')).length, 1);
+    assert.strictEqual((await del({ writer: { id: 'tw-3', login: 'carol' } })).body.outcome, 'deleted');
+    assert.strictEqual((await rows('and me too')).length, 0);
+    assert.strictEqual((await rows('keep me')).length, 1, 'another writer\'s line stays');
+});
+
+t('each chat\'s state is kept for /ready, and a stopped chat leaves it', async () => {
+    const st = (state, error = null) => deliver(envelope('openre.chat.status', { ...where, state, error }, { type: 'destination', id: DST }));
+    assert.strictEqual((await st('reconnecting', 'Twitch closed the connection.')).body.outcome, 'noted');
+    assert.deepStrictEqual({ ...h.eventsConsumer.stats.openre_chats[DST], at: null }, { platform: 'twitch', room: 'alicechan', state: 'reconnecting', error: 'Twitch closed the connection.', at: null });
+    await st('stopped');
+    assert.strictEqual(h.eventsConsumer.stats.openre_chats[DST], undefined);
+});
+
+t('shutdown', async () => { await h.close(); });
