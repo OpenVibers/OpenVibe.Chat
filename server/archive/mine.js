@@ -193,10 +193,22 @@ function createMine({ database = require('../db/database'), archive, now = () =>
     async function setOwnChannel(userId, channelId, on) {
         const uid = Number(userId), cid = Number(channelId);
         if (!Number.isSafeInteger(uid) || uid <= 0 || !Number.isSafeInteger(cid) || cid <= 0) return { ok: false, error: 'claim' };
-        return switchRoom(OWN_CHANNELS, String(cid), on, async () => (await database.get('SELECT id FROM ctx_channels WHERE id = ? AND user_id = ? FOR UPDATE', [cid, uid]) ? 0 : null));
+        return switchRoom(OWN_CHANNELS, String(cid), on, async () => (await database.get('SELECT id FROM ctx_channels WHERE id = ? AND user_id = ? FOR UPDATE', [cid, uid]) ? 0 : null),
+            () => forgetChannelAi(uid));
     }
 
-    async function switchRoom(pf, ch, on, proofOf) {
+    // Out: what the AI made of the channel's lines goes at once, as it does for a channel on another platform (#1309): its
+    // summary (overview, memory, topics, the moments its next run is shown) and its timeline. Under the summary's lock
+    // (forget-words.js), so a summary the job began before the press and saves after it writes nothing (chat-ai.js
+    // _saveSummary reads the channel as out). Back in, its next run makes a new one from the lines it may read.
+    async function forgetChannelAi(channelUserId) {
+        await forgetWords.lock(database, 'channel', channelUserId);
+        await database.run(`UPDATE chat_ai_summaries SET overview = '', memory_json = '', timeline_json = '[]', topics_json = '[]', people = 0,
+            window_message_count = 0, last_message_id = 0 WHERE scope = 'channel' AND subject_id = ?`, [channelUserId]);
+        await database.run("DELETE FROM chat_timeline_events WHERE scope = 'channel' AND subject_id = ?", [channelUserId]);
+    }
+
+    async function switchRoom(pf, ch, on, proofOf, whenOut = async () => {}) {
         const out = await database.transaction(async () => {
             const claimId = await proofOf(pf, ch);
             if (claimId == null) return { ok: false, error: 'claim' };
@@ -204,6 +216,7 @@ function createMine({ database = require('../db/database'), archive, now = () =>
                 ? await database.run('UPDATE archive_room_offs SET on_at = ? WHERE platform = ? AND channel = ? AND on_at IS NULL', [iso(Math.ceil(now() / 1000) * 1000), pf, ch])
                 : await database.run(`INSERT INTO archive_room_offs (claim_id, platform, channel, off_at) VALUES (?, ?, ?, ?)
                     ON CONFLICT (platform, channel) WHERE on_at IS NULL DO NOTHING`, [claimId, pf, ch, iso(Math.floor(now() / 1000) * 1000)]);
+            if (!on && r.changes) await whenOut();
             return { ok: true, count: r.changes ? 1 : 0 };
         });
         if (out.count) require('./pages').invalidateSitemap();

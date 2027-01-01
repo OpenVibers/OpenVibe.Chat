@@ -28,6 +28,7 @@ const globalTimeline = require('../chat/global-timeline');
 const consent = require('../net/consent');
 const memory = require('../rooms/memory');
 const forgetWords = require('./forget-words');
+const { liveChannelOn } = require('../archive/chat-eligibility');
 // Somebody's hard moment is not content: every note reads its lines through hard.leaveOut, and an answer that speaks of it
 // all the same (hard.checked) is not saved (server/ai/hard-moments.js).
 const hard = require('./hard-moments');
@@ -218,6 +219,10 @@ async function _saveSummary(scope, subjectId, window, { rows, startedAt, parsed,
     return await db.transaction(async () => {
         if ((await consent.roomRows(rows, { lock: true })).length !== rows.length) return null;
         const g = await forgetWords.guard(db, scope, subjectId, { readIds: rows.map((r) => r.id), startedAt });
+        // Under the summary's lock: a line of an OpenVibe.Live channel its owner took out while the AI was answering writes
+        // nothing (the press empties the channel's summary under this lock, server/archive/mine.js forgetChannelAi).
+        if (scope !== 'room' && await db.get(`SELECT 1 AS out FROM chat_messages cm WHERE cm.id = ANY(?) AND NOT ${liveChannelOn('cm')} LIMIT 1`,
+            [rows.map((r) => Number(r.id)).filter(Number.isSafeInteger)])) return null;
         const fresh = await db.getChatAiSummary(scope, subjectId, window);
         const added = g.timeline(events(_stampAdditions(parsed.timeline, nowIso, now)));
         const learned = g.text(parsed.memory || '');

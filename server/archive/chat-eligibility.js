@@ -41,6 +41,17 @@ const liveChannelOn = (alias) => `(${alias}.is_global = 1 OR NOT EXISTS (SELECT 
     AND (nf.channel = (SELECT s.channel_id::text FROM ctx_streams s WHERE s.id = ${alias}.stream_id)
         OR nf.channel = (SELECT c.id::text FROM ctx_channels c WHERE c.user_id = COALESCE((SELECT s.user_id FROM ctx_streams s WHERE s.id = ${alias}.stream_id), ${alias}.channel_user_id)))))`;
 
+// The Chat user ids of the broadcasters whose own OpenVibe.Live channel is out now: the AI's notes kept by channel (a
+// channel's insight, server/chat/room-insight-routes.js; person notes, server/ai/person-memory.js) read it. By the channel's
+// id, so a renamed channel stays out.
+const OUT_CHANNEL_USERS = `(SELECT oc.user_id FROM archive_room_offs ocf JOIN ctx_channels oc ON ocf.channel = oc.id::text
+    WHERE ocf.platform = '${OWN_CHANNELS}' AND ocf.on_at IS NULL)`;
+/** Is the OpenVibe.Live channel of this broadcaster (a Chat user id) out of the public log now? */
+async function liveChannelOut(database, channelUserId) {
+    const id = Number(channelUserId);
+    return Number.isSafeInteger(id) && id > 0 && !!(await database.get(`SELECT 1 AS out WHERE ? IN ${OUT_CHANNEL_USERS}`, [id]));
+}
+
 const relaySourcePlatform = (alias) => platform(`coalesce(${alias}.source_platform, '')`);
 
 const ctxSubjectOf = (alias) => `(SELECT u.subject_id FROM ctx_users u WHERE u.id = ${alias}.user_id)`;
@@ -83,4 +94,4 @@ function publicArchiveChat(alias, contextSubject = ctxSubjectOf(alias)) {
     return `${archiveChatKept(alias, contextSubject)} AND ${archiveChatPlace(alias, contextSubject)}`;
 }
 
-module.exports = { publicArchiveChat, archiveChatKept, archiveChatPlace, relaySourcePlatform, offDuring, roomOn, liveChannelOn, OWN_CHANNELS, LOG_OFF_SETTLE_MIN };
+module.exports = { publicArchiveChat, archiveChatKept, archiveChatPlace, relaySourcePlatform, offDuring, roomOn, liveChannelOn, liveChannelOut, OUT_CHANNEL_USERS, OWN_CHANNELS, LOG_OFF_SETTLE_MIN };

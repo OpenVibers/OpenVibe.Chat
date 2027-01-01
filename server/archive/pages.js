@@ -725,8 +725,9 @@ function createLogRoutes({ config, terms = null }) {
         const own = await ownChannelOf(req.mineActor);
         if (own && roomFor(req.mineActor, await mine.roomOffSince(OWN_CHANNELS, own.id))) chans.unshift({ platform: OWN_CHANNELS, channel: own.id, channel_name: own.name, own: true });
         const kind = roomFor(req.mineActor) ? `<fieldset class="ov-logs-pick wide"><legend>What is yours</legend>${[['name', 'My name'], ['room', 'My channel']].map(([v, t]) => `<label><input type="radio" name="kind" value="${v}"${(req.query.kind === 'room') === (v === 'room') ? ' checked' : ''}>${t}</label>`).join('')}</fieldset>` : '';
+        const said = { 'room-on': 'Your channel is back in the public log.', 'room-off': 'Your channel is out of the public log.' }[req.query.done];
         return mineSend(req, res, {
-            body: `<h1>Your lines in the log</h1><p class="ov-logs-sub">Prove a name is yours, then take your own lines out of the public log. You do not need an OpenVibe account.</p>`
+            body: `<h1>Your lines in the log</h1>${said ? `<p class="ov-logs-note" role="status">${esc(said)}</p>` : ''}<p class="ov-logs-sub">Prove a name is yours, then take your own lines out of the public log. You do not need an OpenVibe account.</p>`
                 + (held.length ? `<h2>${icon('user')} Your names</h2><ul class="ov-logs-rooms">${held.map((c) => `<li><a href="${esc(minePath(c.platform, c.name))}">${platformMark(c.platform)} ${esc(c.name)} <span>${c.verified ? 'Proven' : String(c.expires_at) > new Date().toISOString() ? 'Waiting for the code' : 'The code ran out'}</span></a></li>`).join('')}</ul>` : '')
                 + (chans.length ? `<h2>${icon('hash')} Your channels</h2><ul class="ov-logs-rooms">${chans.map((c) => `<li><a href="${esc(roomPath(c.platform, c.channel))}">${placeMark(c.platform)} ${esc(c.channel_name || c.channel)} <span>${c.own ? 'Yours on OpenVibe.Live' : 'Proven'}</span></a></li>`).join('')}</ul>` : '')
                 + (held.length || chans.length ? `<h2>${icon('plus')} Prove another</h2>` : '')
@@ -834,7 +835,10 @@ function createLogRoutes({ config, terms = null }) {
         const user = room.own && req.mineActor && req.mineActor.kind === 'user' ? req.mineActor.user : null;
         const out = room.own ? (user && await ownChannelOf(req.mineActor) ? await mine.setOwnChannel(user.id, room.ch, b.log === 'on') : { ok: false })
             : await mine.setRoom(ownerOf(req, res), room.pf, room.ch, b.log === 'on');
-        return res.redirect(303, out.ok ? `${here}?done=${b.log}` : here);
+        if (!out.ok) return res.redirect(303, here);
+        // Put back while the switch is closed to this person, the channel's page is gone with it (roomFor): the answer is
+        // /logs/mine, saying so, never a page that answers 404.
+        return res.redirect(303, await roomProof(req, res, room) ? `${here}?done=${b.log}` : `/logs/mine?done=room-${b.log}`);
     }));
 
     router.get('/logs/mine/:platform/:name', wrap(async (req, res) => {

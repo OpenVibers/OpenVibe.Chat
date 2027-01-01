@@ -54,8 +54,19 @@ const READERS = [
     ['the days of the channel', () => `/logs/days/@${handle}`, (text) => (JSON.parse(text).first ? 'maple before' : '')],
     ['the AI reads', async () => JSON.stringify([await h.db.getChannelMessagesForAi({ channelUserId: owner.id }),
         await h.db.getChatMessagesForAi({}), await h.db.getChatMessagesForAi({ userId: viewer.id })])],
+    // What the AI made of the lines (test/archive-own-channel-ai.test.js has the job and the forgetting): the channel's
+    // summary and moments, and a person's notes of the channel, of another channel and of all channels.
+    ["the channel's AI summary (the insight API)", () => `/api/v1/rooms/channel:${owner.id}/insight`],
+    ["a person's AI notes (the people API's read)", async () => JSON.stringify(await Promise.all([{ channelId: owner.id }, { channelId: other.id }, {}]
+        .map((o) => require('../server/ai/person-memory').read(viewer.id, o))))],
 ];
-const ONLY_A = /channel's day|API list|days of the channel/;
+// Readers that keep every line while the channel is out: the moderation tools and the owner's own view. Nothing is deleted.
+const KEPT = [
+    ['the live chat and its history', () => `/api/chat/${streamA}/history`, null],
+    ["the owner's chat log export", () => `/api/chat/admin/logs/export?streamId=${streamA}`, () => owner],
+    ["staff's chat log export", () => `/api/chat/admin/logs/export?streamId=${streamA}`, () => staff],
+];
+const ONLY_A = /channel's day|API list|days of the channel|AI summary/;
 const read = async () => {
     const out = {};
     for (const [name, at, as = (text) => text.replace(/<[^>]+>/g, '')] of READERS) {
@@ -80,6 +91,14 @@ t('boot: two Live channels with public streams; people talk in both', async () =
     streamA = h.addStream(owner.id, chA); streamB = h.addStream(other.id, chB);
     for (const id of [streamA, streamB]) h.live.streams.get(id).archive_public = 1;
     await h.ctx.sync();
+    // What the AI kept of both channels before (the job's own rows; test/archive-own-channel-ai.test.js makes them for real).
+    await h.db.run(`INSERT INTO chat_ai_summaries (scope, subject_id, "window", overview, memory_json, people, window_message_count, window_start, window_end)
+        VALUES ('channel', ?, 'rolling', 'maple before summary', 'maple before memory', 1, 1, ?, ?)`, [owner.id, stamp(Date.now() - 3600e3), stamp()]);
+    await h.db.addChatTimelineEvents('channel', owner.id, [{ ts: stamp(), label: 'maple before moment', detail: '', kind: 'moment' }]);
+    for (const [ch, summary] of [[owner.id, 'maple before notes'], [other.id, 'maple other channel notes'], [-1, 'maple before notes · maple other channel notes']]) {
+        await h.db.run(`INSERT INTO person_chat_memory (user_id, channel_user_id, level, period_start, summary, message_count, last_message_id)
+            VALUES (?, ?, 'day', ?, ?, 1, 1)`, [viewer.id, ch, DAY, summary]);
+    }
     refs.before = [await say(streamA, owner.id, viewer, 'maple before one'), await say(streamA, owner.id, owner, 'maple before owner'),
         await say(streamA, owner.id, null, 'maple before relayed', { relay: '[RS] Fan' })];
     refs.other = [await say(streamB, other.id, viewer, 'maple other channel')];
@@ -140,6 +159,11 @@ t('while out: every reader is empty of the channel, old and new, everybody; the 
     const live = await (await fetch(`${h.base}/api/chat/${streamA}/history`)).json();
     const texts = JSON.stringify(live);
     for (const w of ['maple before one', 'maple before owner', 'maple during']) assert.ok(texts.includes(w), `the live chat keeps ${w}`);
+    for (const [name, at, who] of KEPT) {
+        const r = await h.http('GET', at(), { token: who ? who().token : undefined });
+        assert.strictEqual(r.status, 200, name);
+        for (const w of ['maple before one', 'maple during']) assert.ok(r.text.includes(w), `${name} keeps ${w}`);
+    }
 });
 
 t('renamed: the channel stays out by its id', async () => {
@@ -156,6 +180,8 @@ t('back in: old lines show again, what was said while out stays out; twice chang
     assert.strictEqual(await openRows(), 0);
     await clock();
     refs.after = [await say(streamA, owner.id, viewer, 'maple after')];
+    // The summary was forgotten at the press: the job's next run makes a new one, from the lines it may read again.
+    await require('../server/ai/chat-ai')._refreshChannel({ channel_id: owner.id, max_id: await h.db.getMaxChatMessageId() });
     const seen = await read();
     for (const [name] of READERS) {
         assert.ok(/maple (before|after)/.test(seen[name]), `${name} shows the channel again`);
@@ -206,9 +232,12 @@ t('off by default: no own channel on /logs/mine, and a press by its owner change
         // A channel that is out is still listed from the local copy and can be put back, still without asking Live.
         assert.match((await sw('off', other, chB)).loc, /done=off/);
         assert.ok((await (await fetch(`${base}/logs/mine`, { headers: { cookie } })).text()).includes(`/logs/mine/room/openvibe/${chB}`));
-        const back = await fetch(`${base}/logs/mine/room/openvibe/${chB}/log`, { method: 'POST', redirect: 'manual', body: 'log=on',
+        // Back in, the channel's page is closed with the switch: the answer is /logs/mine saying so, never a 404.
+        const back = await fetch(`${base}/logs/mine/room/openvibe/${chB}/log`, { method: 'POST', body: 'log=on',
             headers: { origin: SITE, cookie, 'content-type': 'application/x-www-form-urlencoded' } });
-        assert.match(back.headers.get('location') || '', /done=on/);
+        assert.strictEqual(back.status, 200);
+        assert.strictEqual(new URL(back.url).pathname, '/logs/mine');
+        assert.ok((await back.text()).includes('Your channel is back in the public log.'));
         assert.strictEqual(Number((await h.db.get("SELECT COUNT(*) AS n FROM archive_room_offs WHERE platform = 'openvibe' AND channel = ? AND on_at IS NULL", [String(chB)])).n), 0);
         assert.strictEqual(asked(), before);
     } finally { server.close(); }
