@@ -42,6 +42,7 @@ const TABLES = [
     'party_pool_settings', 'party_pool_machines', 'party_pool_holds',   // 0064: OpenVibe's own computers for parties
     'link_previews', 'link_preview_cache',   // 0065: address previews beside the message, and the address cache
     'dm_link_preview_settings',              // 0070: a person's link previews in DMs (on unless they say otherwise)
+    'dm_cover_settings',                     // 0176: hide what messages say (while live, always, never)
     'chat_server_timeouts', 'chat_command_polls', 'chat_command_poll_votes', 'chat_command_reminders', 'chat_registered_commands',
     'archive_opt_outs',                      // 0096: public-archive per-person opt-outs (R1218-1642-1)
     'archive_removal_requests',              // 0102: public-archive message removal requests

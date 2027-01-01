@@ -2944,7 +2944,7 @@
     var title = c.name || others.map(function (p) { return p.display_name || p.username; }).join(', ') || 'Just you';
     var person = others.length === 1 ? others[0] : null;
     a.appendChild(initialsMark(title, person && person.presence));
-    var main = el('span', 'oc-row-main'), top = el('span', 'oc-row-top'), sub = el('span', 'oc-row-sub', c.last_message ? String(c.last_message).slice(0, 120) : 'No messages yet');
+    var main = el('span', 'oc-row-main'), top = el('span', 'oc-row-top'), sub = el('span', 'oc-row-sub', c.covered ? (!c.last_message_at ? 'No messages yet' : unread ? 'New message' : '') : c.last_message ? String(c.last_message).slice(0, 120) : 'No messages yet');
     top.appendChild(el('strong', null, title));
     if (c.last_message_at) {
       var d = new Date(String(c.last_message_at).indexOf('T') < 0 ? String(c.last_message_at).replace(' ', 'T') + 'Z' : c.last_message_at);
