@@ -13,6 +13,7 @@ const vm = require('vm');
 function runCallPage(page, relays = [{ urls: 'turn:relay.test:3478', username: 'u', credential: 'c' }]) {
     const byId = {}, created = [], sockets = [], fetches = [];
     let gumCalls = 0;
+    const listeners = {};
     const node = (id = null) => ({
         id, hidden: false, disabled: false, textContent: '', className: '', children: [], attrs: {}, handlers: {},
         appendChild(c) { this.children.push(c); return c; }, setAttribute(k, v) { this.attrs[k] = v; },
@@ -33,7 +34,9 @@ function runCallPage(page, relays = [{ urls: 'turn:relay.test:3478', username: '
         querySelector: () => null, addEventListener() {}, body: node('body'),
     };
     const ctx = {
-        window: { __OV_PAGE: { chat: page }, RTCPeerConnection, WebSocket, addEventListener() {} },
+        window: { __OV_PAGE: { chat: page }, RTCPeerConnection, WebSocket,   // keeps its listeners: beforeunload is counted
+            addEventListener(ev, fn) { (listeners[ev] = listeners[ev] || new Set()).add(fn); },
+            removeEventListener(ev, fn) { if (listeners[ev]) listeners[ev].delete(fn); } },
         WebSocket, RTCPeerConnection,
         navigator: { mediaDevices: { getUserMedia: async () => { gumCalls++; return { getTracks: () => [] }; } } },
         location: { protocol: 'https:', host: 'openvibe.chat', href: '' },
@@ -42,7 +45,7 @@ function runCallPage(page, relays = [{ urls: 'turn:relay.test:3478', username: '
         setTimeout: (fn) => 0, clearTimeout: () => {}, setInterval: () => 0,
     };
     vm.runInNewContext(fs.readFileSync(path.join(__dirname, '..', 'public', 'web', 'call.js'), 'utf8'), ctx);
-    return { byId, sockets, fetches, gumCalls: () => gumCalls };
+    return { byId, sockets, fetches, gumCalls: () => gumCalls, guards: () => (listeners.beforeunload ? listeners.beforeunload.size : 0) };
 }
 
 async function checkCapture() {
@@ -59,6 +62,7 @@ async function checkCapture() {
         assert.strictEqual(s.gumCalls(), 0, 'wait for admission before asking for a microphone');
         s.sockets[0].onmessage({ data: JSON.stringify({ type: 'welcome', peerId: 'one', canTalk: true, participants: [] }) });
         assert.strictEqual(s.gumCalls(), 1, 'a pressed and admitted call asks for its microphone once');
+        assert.strictEqual(s.guards(), 1, 'in the call: one beforeunload guard');
     }
     for (const relays of [[], [{ urls: 'stun:relay.test:3478' }]]) {
         const s = runCallPage({ view: 'call', call: { channel: 'user-1-abc', join: true, talk: true } }, relays);
@@ -67,6 +71,7 @@ async function checkCapture() {
         assert.strictEqual(s.gumCalls(), 0, 'no TURN means no capture');
         assert.strictEqual(s.sockets.length, 0, 'no TURN means no socket or fallback');
         assert.match(s.byId['oc-call-status'].textContent, /relay is not reachable/);
+        assert.strictEqual(s.guards(), 0, 'no relay, no call: no beforeunload guard left on the window');
     }
 }
 // Source checks: the server must not re-arm auto-join, and the button must be the press.
