@@ -246,6 +246,8 @@
         if (what.textContent !== text) what.textContent = text;
         if (expanded) toggle.setAttribute('aria-label', 'Fold ' + earlier + ' earlier in ' + label);
         else toggle.removeAttribute('aria-label');
+        // A red line of the staff's view must not vanish in a fold: the slim line carries its colour.
+        toggle.toggleAttribute('data-has-held', folds && !expanded && card.__earlier.some(function (row) { return row.classList.contains('oc-held'); }));
         if (restoreFocus && folds) toggle.focus({ preventScroll: true });
         faces(card);
       }

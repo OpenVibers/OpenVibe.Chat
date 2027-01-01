@@ -91,7 +91,15 @@ const STATE = `(() => {
                 await b.eventually(async () => assert.ok(await p.evaluate('!!document.querySelector(".oc-feed.is-grouped .oc-msg.is-first")')), { timeout: 8000 });
                 const bg = (await p.evaluate("getComputedStyle(document.documentElement).getPropertyValue('--bg-primary')")).trim().toLowerCase();
                 assert.equal(bg === paper.variables['--bg-primary'].toLowerCase(), scheme === 'light', label + ': the page is ' + scheme + ' (' + bg + ')');
+                // The room's run is folded to its newest line: the slim line under it says that a red line lies in the fold.
+                const HELD_FOLD = `document.querySelector('.oc-global-room > .oc-global-room-toggle')?.hasAttribute('data-has-held')`;
+                await b.eventually(async () => assert.equal(await p.evaluate(HELD_FOLD), true, label + ': the fold says it holds a red line'), { timeout: 8000 });
                 let s = await p.evaluate(STATE);
+                assert.deepEqual(s.held, [true, true, false], label + ': folded ' + JSON.stringify(s));
+                // Opened at once (no motion), so what follows is about the switch alone.
+                const open = () => p.evaluate(`(() => { document.documentElement.dataset.ovMotion = 'off'; const t = document.querySelector('.oc-global-room > .oc-global-room-toggle:not([hidden])'); if (t && t.getAttribute('aria-expanded') === 'false') t.click(); })()`);
+                await open();
+                s = await p.evaluate(STATE);
                 assert.equal(s.pressed, 'true', label + ': on by default');
                 assert.ok(s.box.w >= 44 && s.box.h >= 44 && s.box.right <= width + 1 && s.sideways <= 1, label + ': fits ' + JSON.stringify(s));
                 assert.deepEqual([s.held, s.neighbours, s.carolFirst, s.kept], [[true, true, true], [true, true, true], false, null], label + ' on ' + JSON.stringify(s));
@@ -107,6 +115,7 @@ const STATE = `(() => {
                 assert.deepEqual([s.offAtParse, s.pressed, s.held, s.carolFirst, s.carolName], [true, 'false', [false, false, false], true, true], label + ' kept after a reload ' + JSON.stringify(s));
 
                 await press();
+                await open();
                 s = await p.evaluate(STATE);
                 assert.deepEqual([s.pressed, s.held, s.neighbours, s.carolFirst, s.kept], ['true', [true, true, true], [true, true, true], false, null], label + ' on again ' + JSON.stringify(s));
 
