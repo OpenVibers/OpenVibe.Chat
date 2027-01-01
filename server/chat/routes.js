@@ -731,7 +731,7 @@ router.get('/global/history', optionalAuth, async (req, res) => {
             ? await historyStore.delta('global', { afterId, limit, channelUsername, withLiveCards: true })
             : await historyStore.page('global', { limit, before, channelUsername });
         // What OpenVibe's global room shows of other rooms' lines (global-standard.js), then not the reader's blocked people.
-        // Racist lines are held back: their writer still finds their own, admins find them all, marked (held-lines.js).
+        // Held lines: their writer still finds their own, an admin the ones said in Global itself, marked (held-lines.js).
         const heldLines = require('./held-lines');
         const mine = await heldLines.forReader(out, heldLines.readerOf(req.user, chatServerIp(req)), { before, afterId, channelUsername });
         if (!req.user && mine.own) res.set('Cache-Control', 'private, no-store');
