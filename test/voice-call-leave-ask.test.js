@@ -1,11 +1,15 @@
 'use strict';
 /**
  * A call lives in its page: before this check, a person in a call joined from the strip who opened another text
- * channel lost the call without a word (the page change tore it down). Now a link that opens in the same tab asks
- * first, in the page: Stay in the call (or Escape) keeps it, Leave and open ends it and follows the link, a double
+ * channel lost the call without a word (the page change tore it down). Now a link that would end the call asks first,
+ * in the page (#1283): Stay in the call (or Escape) keeps it, Leave and open ends it and follows the link, a double
  * click leaves once, and a call that ends by itself while asking takes the question with it. A reload or Back get the
  * browser's own question (beforeunload) only while in a call. Both mounts: the strip on a text channel and a voice
  * channel's own page. 390 and 1280 px, light and dark, real Chrome input, fake media, the real /ws/call.
+ *
+ * Changed on purpose (#1300): with a strip call, another text channel of the same server opens in place (its text pane,
+ * server-text-pane.js) and the call goes on, so that link no longer asks: it opens at once, in the same call. The
+ * question is now checked on a link that still ends the call, the voice channel's own page, after that switch.
  */
 const assert = require('assert');
 const fs = require('fs');
@@ -108,9 +112,10 @@ if (process.env.OV_SKIP_BROWSER === '1' || !b.findChrome()) {
             await wait("!!document.getElementById('oc-call-join')", `${width} ${theme}: call ready`);
             assert.strictEqual(await page.evaluate('document.documentElement.getAttribute("data-theme")'), theme);
         }
-        async function showSide(width) {
-            if (width < 700 && !await page.evaluate(`(() => { const a = ${link('random')}; if (!a) return false; const r = a.getBoundingClientRect(); return r.right > 0 && r.left < innerWidth; })()`)) { await hit("document.querySelector('.oc-tolist')", 'All chats'); await wait(`!!(${link('random')})`, 'the sidebar shows'); }
+        async function showSide(width, to = 'lounge') {
+            if (width < 700 && !await page.evaluate(`(() => { const a = ${link(to)}; if (!a) return false; const r = a.getBoundingClientRect(); return r.right > 0 && r.left < innerWidth; })()`)) { await hit("document.querySelector('.oc-tolist')", 'All chats'); await wait(`!!(${link(to)})`, 'the sidebar shows'); }
         }
+        const inPane = (to) => `location.pathname === '/s/${slug}/${to}' && !!document.querySelector('iframe.oc-text-pane-frame:not([hidden])')?.contentDocument?.querySelector('[data-oc-text-pane="/s/${slug}/${to}"]')`;
         async function askShape(label, words) {
             await wait(asking, `${label}: the link asks first`);
             assert.strictEqual(await page.evaluate("document.querySelector('.oc-call-leave-ask p').textContent"), words, `${label}: plain words`);
@@ -132,63 +137,72 @@ if (process.env.OV_SKIP_BROWSER === '1' || !b.findChrome()) {
             await wait(inCall, `${at}: joined from the strip`);
             assert.strictEqual(await page.evaluate(blocksUnload), true, `${at}: a reload or Back asks while in a call`);
 
-            // Stay keeps the call and the page.
-            await showSide(width);
+            // Another text channel of this server keeps the call (#1300): it opens in place, with no question.
+            await showSide(width, 'random');
+            const quiet = dialogs;
             await hit(link('random'), 'the random text channel');
+            await wait(inPane('random'), `${at}: another text channel opens in place`);
+            assert.ok(await page.evaluate(`!${asking} && ${inCall} && voiceProbe.sockets === 1 && voiceProbe.open[0].readyState === 1 && document.querySelector('.oc-chan-title-text').textContent === 'random'`), `${at}: no question, and the same call goes on`);
+            assert.strictEqual(dialogs, quiet, `${at}: no browser question either`);
+            assert.strictEqual(await page.evaluate(blocksUnload), true, `${at}: a reload or Back still asks in the call`);
+
+            // A link that ends the call (the voice channel's own page) still asks first. Stay keeps the call and the page.
+            await showSide(width);
+            await hit(link('lounge'), 'the Lounge voice channel page');
             await askShape(`${at} strip`, 'Opening this page ends your call in Lounge.');
             await key(' ', 'Space', 32);
             await wait(`!${asking}`, `${at}: Stay closes the question`);
-            assert.ok(await page.evaluate(`location.pathname === '/s/${slug}/general' && ${inCall} && voiceProbe.sockets === 1 && voiceProbe.open[0].readyState === 1`), `${at}: Stay keeps the page and the call`);
+            assert.ok(await page.evaluate(`${inPane('random')} && ${inCall} && voiceProbe.sockets === 1 && voiceProbe.open[0].readyState === 1`), `${at}: Stay keeps the page and the call`);
 
             // Escape is Stay too.
             await showSide(width);
-            await hit(link('random'), 'the random text channel');
+            await hit(link('lounge'), 'the Lounge voice channel page');
             await wait(asking, `${at}: asks again`);
             await key('Escape', 'Escape', 27);
             await wait(`!${asking}`, `${at}: Escape closes the question`);
-            assert.ok(await page.evaluate(`location.pathname === '/s/${slug}/general' && ${inCall} && voiceProbe.open[0].readyState === 1`), `${at}: Escape keeps the call`);
+            assert.ok(await page.evaluate(`${inPane('random')} && ${inCall} && voiceProbe.open[0].readyState === 1`), `${at}: Escape keeps the call`);
 
             // A click that comes right after the question closes, before its close event has run, asks again (CI
             // 12-31/01-01: that click was taken by the closed question and did nothing). Stay and the click in one task.
             await showSide(width);
-            await hit(link('random'), 'the random text channel');
+            await hit(link('lounge'), 'the Lounge voice channel page');
             await wait(asking, `${at}: asks before the quick click`);
             assert.ok(await page.evaluate(`(() => {
                 const old = document.querySelector('dialog.oc-call-leave-ask[open]');
                 [...old.querySelectorAll('button')].find((x) => x.textContent === 'Stay in the call').click();
                 if (old.open) return false;
-                ${link('random')}.click();
+                ${link('lounge')}.click();
                 const now = document.querySelector('dialog.oc-call-leave-ask[open]');
                 return !!now && now !== old;
             })()`), `${at}: a click just after Stay asks again`);
             await wait(`document.querySelectorAll('.oc-call-leave-ask').length === 1 && document.activeElement && document.activeElement.textContent === 'Stay in the call'`, `${at}: the new question keeps the focus`);
             await key('Escape', 'Escape', 27);
             await wait(`!${asking}`, `${at}: Escape closes the new question`);
-            assert.ok(await page.evaluate(`location.pathname === '/s/${slug}/general' && ${inCall}`), `${at}: the quick click keeps the call`);
+            assert.ok(await page.evaluate(`${inPane('random')} && ${inCall}`), `${at}: the quick click keeps the call`);
 
             if (theme === 'paper') {
                 // The call ends by itself while asking: the question goes with it, and the page stays.
                 await showSide(width);
-                await hit(link('random'), 'the random text channel');
+                await hit(link('lounge'), 'the Lounge voice channel page');
                 await wait(asking, `${at}: asks before the drop`);
                 await page.evaluate('voiceProbe.open[0].close()');
                 await wait(`!${asking} && document.getElementById('oc-call-strip').hidden === false && /disconnected/.test(document.getElementById('oc-call-status').textContent)`, `${at}: a dropped call takes the question with it`);
-                assert.strictEqual(await page.evaluate('location.pathname'), `/s/${slug}/general`, `${at}: a dropped call opens nothing`);
+                assert.strictEqual(await page.evaluate('location.pathname'), `/s/${slug}/random`, `${at}: a dropped call opens nothing`);
                 assert.strictEqual(await page.evaluate(blocksUnload), false, `${at}: no unload question once the call is gone`);
                 // Out of a call a link opens at once.
                 await showSide(width);
-                await hit(link('random'), 'the random text channel');
-                await wait(`location.pathname === '/s/${slug}/random'`, `${at}: out of a call the link opens at once`);
+                await hit(link('lounge'), 'the Lounge voice channel page');
+                await wait(`location.pathname === '/s/${slug}/lounge'`, `${at}: out of a call the link opens at once`);
                 continue;
             }
 
             // Leave and open, double clicked: the call ends once and the link opens, with no browser question.
             await showSide(width);
-            await hit(link('random'), 'the random text channel');
+            await hit(link('lounge'), 'the Lounge voice channel page');
             await wait(asking, `${at}: asks before leaving`);
             const before = dialogs;
             await hit("[...document.querySelectorAll('.oc-call-leave-ask button')].find((x) => x.textContent === 'Leave and open')", 'Leave and open', [1, 2]);
-            await wait(`location.pathname === '/s/${slug}/random'`, `${at}: Leave and open follows the link`);
+            await wait(`location.pathname === '/s/${slug}/lounge'`, `${at}: Leave and open follows the link`);
             assert.strictEqual(dialogs, before, `${at}: no browser question after Leave and open`);
         }
 

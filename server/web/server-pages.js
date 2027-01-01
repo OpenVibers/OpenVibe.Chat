@@ -341,11 +341,13 @@ ${sheet}`,
             byCat.get(name).push(c);
         }
         let composer;
-        const back = `/s/${server.slug}/${pick.slug}`;
+        const channelPath = `/s/${server.slug}/${pick.slug}`;
         const textPane = req.query['text-pane'] === '1' && pick.kind === 'text' && !isVoice;
-        const composeBack = textPane ? `${back}?text-pane=1` : back;
-        if (!me) composer = `<p class="oc-signin"><a class="oc-button" href="/auth/login?next=${encodeURIComponent(back)}">Sign in with OpenVibe</a> to join the conversation.</p>`;
-        else if (rcan.post) composer = shell.composer({ action: composeBack, label: `Message ${isVoice ? '' : '#'}${room.name}`, placeholder: `Message ${isVoice ? '' : '#'}${room.name}`, add: pictureComposer ? pictureComposer(room, composeBack) : '', media: true });
+        // Where the box's forms (a message, a picture) come back to: the channel, or its text pane inside a page that
+        // keeps a strip call, so a post from the pane lands in the pane again (POST /r/:slug/picture takes both).
+        const back = textPane ? `${channelPath}?text-pane=1` : channelPath;
+        if (!me) composer = `<p class="oc-signin"><a class="oc-button" href="/auth/login?next=${encodeURIComponent(channelPath)}">Sign in with OpenVibe</a> to join the conversation.</p>`;
+        else if (rcan.post) composer = shell.composer({ action: back, label: `Message ${isVoice ? '' : '#'}${room.name}`, placeholder: `Message ${isVoice ? '' : '#'}${room.name}`, add: pictureComposer ? pictureComposer(room, back) : '', media: true });
         else if (!can.member) composer = `<form method="post" action="/s/${esc(server.slug)}/join"><button type="submit">Join ${esc(server.name)}</button></form>`;
         else composer = notice('error', 'You cannot write here right now.');
         const ais = require('../rooms/ai-members').enabled() ? (await require('../rooms/ai-members').list(room)).filter((a) => Number(a.enabled)) : [];
@@ -380,9 +382,9 @@ ${sheet}`,
 <a class="oc-button oc-button--quiet" href="/s/${esc(server.slug)}/settings#oc-invites">More invites</a></p>
 </section>` : '';
         // The canonical URL is the one served and listed in the sitemap: /s/<server> without a channel in the
-        // request, and the channel's own URL when the request named it. `back` stays the channel URL the composer
-        // and the sign-in link post to (POST /s/:slug/:channel).
-        const canonicalPath = req.params.channel ? back : `/s/${server.slug}`;
+        // request, and the channel's own URL when the request named it (`channelPath`, which the sign-in link also
+        // returns to; the composer posts to `back`, POST /s/:slug/:channel).
+        const canonicalPath = req.params.channel ? channelPath : `/s/${server.slug}`;
         const insight = room ? await require('../chat/room-insight').room(room, { enabled: rooms.insightOn(room) }).catch(() => null) : null;
         const insightHtml = insight ? insightBlock(insight) : '';
         const serverEmojis = config.emotes.serverEmojiEnabled ? await require('../db/database').all('SELECT code, media_url FROM emotes WHERE server_id = ? ORDER BY lower(code)', [server.id]) : [];
@@ -399,8 +401,8 @@ ${sheet}`,
         if (textPane) {
             // Same route, same current server/channel checks and room data. Only the presentation is isolated;
             // never make a second call strip or re-execute the outer page's scripts.
-            const marker = `<span hidden data-oc-text-pane="${esc(back)}" data-oc-room-name="${esc(room.name)}" data-oc-room-topic="${esc(room.topic || '')}" data-oc-room-title="#${esc(room.name)} · ${esc(server.name)}" data-oc-viewer="${esc(me ? me.id : '')}"></span>`;
-            return await page(req, res, 200, { actor, shell: true, textPane: true, footer: 'none', title: `#${room.name} · ${server.name}`, path: back, privatePage: true, active: 'servers', robots: 'noindex,follow', script: true, callScript: false, ringScript: false,
+            const marker = `<span hidden data-oc-text-pane="${esc(channelPath)}" data-oc-room-name="${esc(room.name)}" data-oc-room-topic="${esc(room.topic || '')}" data-oc-room-title="#${esc(room.name)} · ${esc(server.name)}" data-oc-viewer="${esc(me ? me.id : '')}"></span>`;
+            return await page(req, res, 200, { actor, shell: true, textPane: true, footer: 'none', title: `#${room.name} · ${server.name}`, path: channelPath, privatePage: true, active: 'servers', robots: 'noindex,follow', script: true, callScript: false, ringScript: false,
                 upload: require('../rooms/pictures').enabled(), scripts: require('../rooms/pictures').enabled() ? ['picture-upload.js'] : [], lines: msgs,
                 viewOpens, viewOpensAfterJoin: true, page: { ...roomData, textPane: true },
                 body: marker + `<template data-oc-pane-members>${shell.membersColumn({ groups: roleGroups })}</template>` + shell.shell({ main: `${insightHtml}${insight ? insightTicker(insight) : ''}${invitePanel}<span class="oc-live" id="oc-live" hidden>● live</span>${aiHere}${errorOf(req)}${req.query.saved ? notice('ok', String(req.query.saved).slice(0, 200)) : ''}${textFeed}`, mainLabel: `#${room.name}` }),
@@ -414,7 +416,7 @@ ${sheet}`,
             viewOpens, viewOpensAfterJoin: true,
             page: {
                 ...roomData,
-                ...(stripText ? { serverText: { slug: server.slug, path: back } } : {}),
+                ...(stripText ? { serverText: { slug: server.slug, path: channelPath } } : {}),
                 ...(callReady ? { call: { channel: `room-${room.slug}`, join: rcan.join, talk: rcan.talk } } : {}),
                 ...(!isVoice && voiceChannels.length ? { voiceChannels } : {}),
             },
