@@ -17,6 +17,7 @@ function globalToolbar({ me, insight, navOpen = false, filters = "" }) {
     // frame or on direct openvibe.chat the shell keeps it until a working host/navbar button confirms it is mounted.
     return '<header class="oc-chan-head oc-global-toolbar">'
         + '<a href="/?panel=side" class="oc-icon-btn oc-global-nav-toggle" data-oc-panel="side" aria-controls="oc-global-nav" aria-expanded="' + (navOpen ? 'true' : 'false') + '" aria-label="Show chat navigation" title="Chat navigation">' + IC.sidebar + '</a>'
+        + '<button type="button" class="oc-icon-btn oc-global-menu-toggle" aria-label="Menu" title="Menu" hidden>' + IC.menu + '</button>'
         + '<div class="oc-global-identity"><h1 id="oc-h" class="oc-chan-title">' + globalTitle() + '</h1><span id="oc-live" class="oc-live oc-global-live" hidden><span class="oc-sr">Online</span></span></div>'
         + '<div class="oc-chan-tools">'
         + '<button type="button" class="oc-icon-btn oc-find-btn" id="oc-find" aria-haspopup="dialog" aria-expanded="false" aria-label="Search Global" title="Search Global" hidden>' + IC.search + '</button>'
