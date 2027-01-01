@@ -43,6 +43,8 @@
     p('chzzk', 'CHZZK', 'CZ', '#00c88c'),
     p('picarto', 'Picarto', 'PI', '#1da456'),
     p('twitcasting', 'TwitCasting', 'TC', '#3c99dc', { aliases: ['twitcas'] }),
+    // OpenRestream reads its chat (openvibe-sdk/platforms has no colour for it: a blue, as goodgame.ru wears).
+    p('goodgame', 'GoodGame', 'GG', '#3b7fd9', { aliases: ['goodgame.ru'] }),
     p('vk', 'VK', 'VK', '#0077ff', { aliases: ['vkvideo', 'vklive'] }),
     p('bilibili', 'Bilibili', 'BI', '#00a1d6', { aliases: ['bili'] }),
     p('nimo', 'Nimo TV', 'NI', '#f5a623', { aliases: ['nimotv', 'nimo tv'] }),
@@ -78,11 +80,29 @@
     if (id || !(opt && opt.unknown)) return id;
     return NEW_ID.test(f) && NEVER.indexOf(f) < 0 ? f : '';
   }
-  /** A platform's entry; an id not listed yet gets a plain one (its id for a name, its first two letters for a mark). */
+  // In a page, the names of the platforms not listed here that OpenRestream's catalogue knows (server/web/layout.js hands them
+  // over as the data block #ov-relay-names; the server reads the catalogue itself, server/chat/platforms.js). Read once.
+  var handed = null;
+  function handedOver(id) {
+    if (!handed) {
+      handed = {};
+      try {
+        var block = typeof document !== 'undefined' && document.getElementById && document.getElementById('ov-relay-names');
+        var got = block ? JSON.parse(block.textContent) : null;
+        if (got && typeof got === 'object') handed = got;
+      } catch (e) { /* the plain entry stays */ }
+    }
+    var h = Object.prototype.hasOwnProperty.call(handed, id) ? handed[id] : null;
+    return h && typeof h.name === 'string' && h.name ? h : null;
+  }
+  /** A platform's entry; an id not listed yet gets a plain one (the catalogue's name when the page has it, else its id; its first two letters for a mark). */
   function get(v) {
     var id = canon(v, { unknown: true });
     if (!id) return null;
-    return index().by[id] || { id: id, aliases: [], name: id, mark: id.slice(0, 2).toUpperCase(), colour: '', fold: 'lower', code: NONE, ask: false, unlisted: true };
+    if (index().by[id]) return index().by[id];
+    var h = handedOver(id);
+    return { id: id, aliases: [], name: h ? h.name.slice(0, 60) : id, mark: id.slice(0, 2).toUpperCase(), colour: h && /^#[0-9a-f]{6}$/i.test(h.colour || '') ? h.colour : '',
+      fold: 'lower', code: NONE, ask: false, unlisted: true };
   }
   /** Every spelling of a platform, its id first ('youtube', 'yt'). */
   function spellings(v) { var e = get(v); return e ? [e.id].concat(e.aliases) : []; }

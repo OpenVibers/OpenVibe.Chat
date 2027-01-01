@@ -144,6 +144,9 @@ function assetVersion(rel) {
     }
     return hashes.get(rel);
 }
+// The names of the platforms the browser's list does not hold yet (server/chat/platforms.js unlistedNames): a data block,
+// which never runs, read by public/web/relay-platforms.js. "<" is written as \u003c, so no name can end the block.
+const RELAY_NAMES = () => `<script type="application/json" id="ov-relay-names">${JSON.stringify(require('../chat/platforms').unlistedNames()).replace(/</g, '\\u003c')}</script>\n`;
 function asset(rel) {
     return `/web/${rel}?v=${assetVersion(rel)}`;
 }
@@ -380,7 +383,7 @@ ${String(o.body || '').includes('data-ov-days') ? `<script src="${ovServe.url('o
 <script src="${ovServe.url('footer.js')}" defer></script>
 ${o.script && chatAiMark ? `<script src="${ovServe.url('chat-ai-mark-client.js')}" defer></script>` : ''}
 ${o.page?.roomCards ? `<script src="${asset('global-room-feed.js')}" defer></script>` : ''}
-${o.script ? `<script src="${asset('relay-platforms.js')}" defer></script>
+${o.script ? `${RELAY_NAMES()}<script src="${asset('relay-platforms.js')}" defer></script>
 <script src="${asset('chat-history.js')}" defer></script>
 <script src="${asset('chat.js')}" defer></script>` : ''}
 ${(o.shell || o.page?.roomCards) ? `<script src="${asset('chat-shell.js')}" defer></script>` : ''}

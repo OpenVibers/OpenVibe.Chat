@@ -269,8 +269,9 @@ function createArchiveApi({ relayClaims = null, config = null } = {}) {
         }
         if (channel !== undefined) return { error: 'channel is a Live username and requires scope=channel' };
         if (scope === 'relay' && hasRoomFilter) return { error: 'Relay scope cannot be combined with room filters' };
-        if (relayChannel !== undefined && (scope !== 'relay' || !query.platform?.trim() || !relayChannel.trim() || relayChannel.length > 120)) {
-            return { error: 'relayChannel needs scope=relay, a platform and a channel of 1 to 120 characters' };
+        if (relayChannel !== undefined && (scope !== 'relay' || !query.platform?.trim() || !relayChannel.trim() || relayChannel.length > 200)) {
+            // A room as the log keeps it (database.js logRelayMessage): up to 200, a Nostr stream's naddr.
+            return { error: 'relayChannel needs scope=relay, a platform and a channel of 1 to 200 characters' };
         }
         const page = pageOpts(query);
         if (page.error) return page;

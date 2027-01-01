@@ -38,11 +38,15 @@ function nameKeyOf(name) {
 
 // The relayed person's own name from Live's "[Label] name": only the platform's own label is taken
 // off, once ("[YT] [YT] Bob" is the YouTube name "[YT] Bob"). A raw name is never stripped, so a
-// name that merely starts with brackets cannot prove someone else's claim.
+// name that merely starts with brackets cannot prove someone else's claim. The label names the
+// platform only when the line carries none: a line of a platform not listed (OpenRestream's
+// 'vaughnlive', a newer Live's word) is its writer's own name, so "[Twitch] Alice" there is nobody's
+// Twitch name.
+const noPlatform = (raw) => raw == null || raw === '';
 function relaySender(platform, username) {
     const name = String(username || '');
     const m = /^\[([^\]]{1,20})\] /.exec(name);
-    const pf = platformOf(platform) || (m ? platformOf(m[1]) : null);
+    const pf = platformOf(platform) || (m && noPlatform(platform) ? platformOf(m[1]) : null);
     if (m && pf && platformOf(m[1]) === pf) return { platform: pf, name: name.slice(m[0].length) };
     return { platform: pf, name };
 }
@@ -61,7 +65,8 @@ function senderKeyOf(platform, username) {
 function senderSql(t) {
     const pf = (x) => `(${platforms.sqlCanon(`lower(btrim(${x}))`)})`;
     const label = `substring(${t}.username from '^\\[([^\\]]{1,20})\\] ')`;
-    const platform = `COALESCE(${pf(`${t}.source_platform`)}, ${pf(label)})`;
+    // The label only for a line without a platform word, as relaySender (a platform not listed yet is no name's label).
+    const platform = `(CASE WHEN COALESCE(${t}.source_platform, '') = '' THEN ${pf(label)} ELSE ${pf(`${t}.source_platform`)} END)`;
     const name = `(CASE WHEN ${pf(label)} = ${platform} THEN substr(${t}.username, length(${label}) + 4) ELSE ${t}.username END)`;
     return { platform, key: `lower(regexp_replace(${name}, '^\\s+|\\s+$', '', 'g') COLLATE "default")`,
         unsure: `(COALESCE(${t}.username, '') || COALESCE(${t}.source_platform, '')) !~ '^[ -~]*$'` };

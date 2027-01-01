@@ -49,8 +49,9 @@ function createRoomClaims(db, { now = () => Date.now(), makeCode = defaultCode }
                 WHERE relay_name_claims.verified_at IS NULL AND (relay_name_claims.subject_id = EXCLUDED.subject_id OR relay_name_claims.expires_at <= EXCLUDED.created_at)`,
             [pf, key, row.subject_id, hash, at, row.expires_at, at]);
             const r = { ...row };
-            const ch = channel == null || channel === '' ? null : String(channel).slice(0, 120), st = stream == null ? null : Number(stream);
-            if (via === 'log') Object.assign(r, { log_channel: ch, log_stream: st, channel_name: channelName ? String(channelName).slice(0, 120) : null });
+            // The room as the log keeps it (database.js logRelayMessage: 200 at most), so the proven room is that one, whole.
+            const ch = channel == null || channel === '' ? null : String(channel).slice(0, 200), st = stream == null ? null : Number(stream);
+            if (via === 'log') Object.assign(r, { log_channel: ch, log_stream: st, channel_name: channelName ? String(channelName).slice(0, 200) : null });
             if (via === 'chat' && owns === true && st != null) r.owns_stream = st;
             const room = via === 'log' && owns === true ? ch
                 : r.log_channel && r.log_stream != null && r.owns_stream != null && Number(r.log_stream) === Number(r.owns_stream) ? r.log_channel : null;
