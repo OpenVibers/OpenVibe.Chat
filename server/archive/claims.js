@@ -89,7 +89,7 @@ function createRelayClaims(db, { now = () => Date.now(), makeCode = defaultCode 
      *  (no row), the caller's own unverified claim, or a rival's claim whose code has expired. Two
      *  people claiming the same name at once can never both get a live code, and a reissue never
      *  undoes a verification that landed in between. */
-    async function issue({ subjectId, platform, name } = {}) {
+    async function issue({ subjectId, platform, name, reviewOnConflict = false } = {}) {
         const subject = String(subjectId || '');
         if (!subject) throw claimError(400, 'archive.claim_subject', 'A signed-in subject is required to claim a relayed name.');
         const pf = platformOf(platform);
@@ -112,6 +112,16 @@ function createRelayClaims(db, { now = () => Date.now(), makeCode = defaultCode 
         // The write refused: somebody holds the name. Only now read who, to answer.
         const existing = await db.get('SELECT subject_id, verified_at FROM relay_name_claims WHERE platform = ? AND name_key = ?', [pf, key]);
         if (existing && existing.verified_at && existing.subject_id === subject) return { alreadyVerified: true, platform: pf, name: key };
+        // Only the mine page offers a second, non-authoritative proof. Keep the claim API unchanged.
+        if (reviewOnConflict && existing && existing.subject_id !== subject) {
+            const proof = 'ov-review-' + crypto.randomBytes(6).toString('hex').toUpperCase();
+            const row = await db.get(`INSERT INTO relay_name_reviews (subject_id, platform, name_key, code_hash, created_at, expires_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT (subject_id, platform, name_key) WHERE closed_at IS NULL
+                DO UPDATE SET code_hash = EXCLUDED.code_hash, created_at = EXCLUDED.created_at, expires_at = EXCLUDED.expires_at
+                WHERE relay_name_reviews.proven_at IS NULL RETURNING id`, [subject, pf, key, sha256(proof), at, expires]);
+            return { review: true, code: row ? proof : null };
+        }
         throw claimError(409, 'archive.claim_taken', existing && existing.verified_at
             ? 'That relayed name is already claimed.' : 'That relayed name already has a claim in progress.');
     }
@@ -165,7 +175,30 @@ function createRelayClaims(db, { now = () => Date.now(), makeCode = defaultCode 
         return a.length === b.length && crypto.timingSafeEqual(a, b);
     }
 
-    return { issue, match, codeMatchesVerified, listForSubject };
+    // Only the relay may queue a case. Suppress subsequent copies too, even after staff close it.
+    async function reviewSeen(platform, name, text) {
+        const m = /\bov-review-([a-f0-9]{12})\b/i.exec(String(text || ''));
+        if (!m) return false;
+        const pf = platformOf(platform), key = nameKeyOf(name);
+        if (!pf || !key) return false;
+        const at = iso(now()), hash = sha256('ov-review-' + m[1].toUpperCase());
+        await db.run(`UPDATE relay_name_reviews SET proven_at = ? WHERE platform = ? AND name_key = ?
+            AND code_hash = ? AND expires_at > ? AND proven_at IS NULL AND closed_at IS NULL`, [at, pf, key, hash, at]);
+        // Never publish a review code, including an expired or replaced one.
+        return true;
+    }
+
+    function reviews(subject) {
+        return db.all(`SELECT id, platform, name_key, proven_at FROM relay_name_reviews
+            WHERE proven_at IS NOT NULL AND closed_at IS NULL${subject ? ' AND subject_id = ?' : ''}
+            ORDER BY proven_at, id LIMIT 50`, subject ? [subject] : []);
+    }
+
+    async function closeReview(id) {
+        await db.run('UPDATE relay_name_reviews SET closed_at = ? WHERE id = ? AND proven_at IS NOT NULL AND closed_at IS NULL', [iso(now()), id]);
+    }
+
+    return { issue, match, codeMatchesVerified, listForSubject, reviewSeen, reviews, closeReview };
 }
 
 module.exports = { createRelayClaims, CLAIM_CODE_RE, CODE_TTL_MS, platformOf, nameKeyOf, relaySender, senderKeyOf, senderSql };

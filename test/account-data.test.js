@@ -90,6 +90,7 @@ t('export, then erase and confirm', async () => {
     await d.prepare('INSERT INTO archive_opt_outs (subject_id) VALUES (?)').run(dana.subject_id);
     await d.prepare("INSERT INTO relay_name_claims (platform, name_key, subject_id, code_hash, expires_at, verified_at) VALUES ('twitch', 'dana_tw', ?, 'secret-hash', ?, ?)").run(dana.subject_id, future, future);
     // A channel she proved with a room code and took out of the public log.
+    await d.prepare("INSERT INTO relay_name_reviews (subject_id, platform, name_key, code_hash, created_at, expires_at, proven_at) VALUES (?, 'kick', 'example', 'review-hash', ?, ?, ?)").run(dana.subject_id, future, future, future);
     const roomClaim = (await d.prepare("INSERT INTO relay_room_claims (subject_id, platform, name_key, code_hash, created_at, expires_at, channel, proven_at) VALUES (?, 'kick', 'dana_tw', 'secret-hash', ?, ?, 'danaroom', ?) RETURNING id").get(dana.subject_id, future, future, future)).id;
     await d.prepare("INSERT INTO archive_room_offs (claim_id, platform, channel, off_at) VALUES (?, 'kick', 'danaroom', ?)").run(roomClaim, future);
     const t1 = (await d.prepare("INSERT INTO ticket_conversations (ticket_id, service) VALUES ('tk-dana', 'help') RETURNING id").get()).id;
@@ -122,6 +123,7 @@ t('export, then erase and confirm', async () => {
     assert.deepStrictEqual(files['ai_timeline.json'].map((r) => r.label), ['dana joined']);
     assert.strictEqual(files['archive_opt_out.json'].length, 1, 'her archive opt-out');
     assert.deepStrictEqual(files['relay_name_claims.json'].map((r) => [r.platform, r.name_key, Boolean(r.verified_at), 'code_hash' in r]), [['twitch', 'dana_tw', true, false]], 'her relayed name, never the code hash');
+    assert.deepStrictEqual(files['relay_name_reviews.json'].map((r) => [r.name_key, Boolean(r.proven_at), 'code_hash' in r]), [['example', true, false]]);
     assert.deepStrictEqual(files['relay_room_claims.json'].map((r) => [r.platform, r.channel, Boolean(r.proven_at), 'code_hash' in r]), [['kick', 'danaroom', true, false]], 'her channel, never the code hash');
     assert.deepStrictEqual(files['ticket_messages.json'].map((r) => [r.ticket_id, r.author_kind, r.body]), [['tk-otto', 'staff', 'try again now'], ['tk-dana', 'person', 'my export is missing']], 'what she wrote in tickets, nobody else');
     assert.strictEqual(await accountData.apply(exp, { send }), 'unchanged');
@@ -149,6 +151,7 @@ t('export, then erase and confirm', async () => {
     assert.strictEqual((await q("SELECT * FROM chat_timeline_events WHERE scope = 'user'")).length, 0, 'her timeline goes');
     assert.strictEqual((await q('SELECT * FROM archive_opt_outs WHERE subject_id = ?', dana.subject_id)).length, 1, 'her opt-out stays: what is left of her stays out of the archive');
     assert.strictEqual((await q('SELECT * FROM relay_name_claims WHERE subject_id = ?', dana.subject_id)).length, 1, 'her relayed name stays hers: its lines stay out of AI training');
+    assert.strictEqual((await q('SELECT * FROM relay_name_reviews WHERE subject_id = ?', dana.subject_id)).length, 0);
     assert.strictEqual((await q('SELECT * FROM relay_room_claims WHERE subject_id = ?', dana.subject_id)).length, 0, 'her room codes and channels go');
     assert.strictEqual((await q("SELECT * FROM archive_room_offs WHERE channel = 'danaroom' AND on_at IS NULL")).length, 1, 'the channel she took out stays out');
     assert.deepStrictEqual((await q('SELECT ticket_id FROM ticket_conversations ORDER BY id')).map((r) => r.ticket_id), ['tk-otto'], 'the ticket she opened goes with every message in it');

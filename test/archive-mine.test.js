@@ -101,14 +101,39 @@ t('the code from exactly that name proves it, is never logged, and the page show
     assert.ok(/Prove this name first/.test(stranger.text) && !stranger.text.includes('orchid'));
 });
 
-t('two people for one name: the second is told a person will look', async () => {
-    const r = await go('POST', '/logs/mine', { form: { name: 'loudfan', platform: 'twitch' } });
-    assert.strictEqual(r.status, 409);
-    assert.match(r.text, /Somebody else has this name/);
-    assert.ok(!codeOf(r.text));
-    const first = await go('POST', '/logs/mine', { form: { name: 'NewFan', platform: 'twitch' } });
+t('second proof goes to staff for verified and pending names without replacing either claim', async () => {
+    const queue = () => go('GET', '/logs/mine/reviews', { who: staff });
+    const issue = name => go('POST', '/logs/mine', { form: { name, platform: 'twitch' } });
+    const first = await issue('NewFan');
     assert.ok(codeOf(first.text));
-    assert.strictEqual((await go('POST', '/logs/mine', { form: { name: 'NewFan', platform: 'twitch' } })).status, 409, 'nor while the first is still proving it');
+    for (const name of ['loudfan', 'newfan']) {
+        const incumbent = () => h.db.get('SELECT * FROM relay_name_claims WHERE platform = ? AND name_key = ?', ['twitch', name]);
+        const before = await incumbent();
+        const r = await issue(name);
+        assert.strictEqual(r.status, 200, 'offer a separate proof rather than refusing the request');
+        assert.strictEqual(r.cache, 'no-store');
+        const review = (r.text.match(/ov-review-[A-F0-9]{12}/) || [])[0];
+        assert.ok(review && !codeOf(r.text));
+        assert.ok(!(await queue()).text.includes('data-review-name="' + name + '"'), 'issuing is not proof');
+        await relayLog(name, review);
+        await relayLog(name, review);
+        const pending = await queue();
+        assert.strictEqual(pending.status, 200);
+        assert.strictEqual(pending.cache, 'no-store');
+        assert.strictEqual(pending.text.split('data-review-name="' + name + '"').length - 1, 1);
+        assert.ok(!pending.text.includes(review));
+        assert.strictEqual((await go('GET', '/logs/mine/reviews', { who: plain })).status, 404);
+        assert.ok(!(await go('GET', '/logs/mine', { who: plain })).text.includes('Waiting for staff review'));
+        assert.ok((await go('GET', '/logs/mine', { jar: jarOf(r) })).text.includes('Waiting for staff review'));
+        assert.deepStrictEqual(await incumbent(), before);
+        assert.strictEqual(Number((await h.db.get('SELECT COUNT(*) AS n FROM relay_log WHERE message = ?', [review])).n), 0);
+        const entry = await h.db.get('SELECT id FROM relay_name_reviews WHERE name_key = ?', [name]);
+        const close = await go('POST', '/logs/mine/reviews/' + entry.id + '/close', { who: staff, form: {} });
+        assert.strictEqual(close.status, 303);
+        await relayLog(name, review);
+        assert.ok(!(await queue()).text.includes('data-review-name="' + name + '"'));
+        assert.deepStrictEqual(await incumbent(), before);
+    }
 });
 
 t('an old code proves nothing', async () => {

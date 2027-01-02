@@ -155,6 +155,7 @@ function validateMessage(b) {
 // A room code (ov-room-, ../archive/room-claims.js) is matched the same way; `room` says where this copy was typed and
 // whether the platform says the sender owns it (owns_channel).
 async function isClaimProof(platform, name, text, room = { via: 'sound' }) {
+    if (await relayClaims.reviewSeen(platform, name, text)) return true;
     if (platformOf(platform) && text && await roomClaims.seen({ platform, name, text, ...room })) return true;
     if (!platformOf(platform) || !text || !CLAIM_CODE_RE.test(text)) return false;
     if (await relayClaims.match({ platform, name, codeText: text })) return true;
