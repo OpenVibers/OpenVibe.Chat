@@ -22,7 +22,7 @@ const shellView = require('../server/web/shell');
 const { BUILTIN_THEMES } = require('openvibe-shared/builtin-themes');
 const publicDir = path.join(__dirname, '..', 'public', 'web');
 const sharedDir = path.dirname(require.resolve('openvibe-shared/package.json'));
-const insight = { state: 'ready', overview: { text: 'Fixture summary' }, timeline: [] };
+const insight = { state: 'ready', overview: { text: 'Fixture summary on openvibe.chat & 2 < 3' }, timeline: [] };
 // pages.js owns the guest header inline. Take its exact template with the real
 // overview renderer, rather than inventing button markup.
 const pages = fs.readFileSync(path.join(__dirname, '..', 'server', 'web', 'pages.js'), 'utf8');
@@ -121,6 +121,14 @@ const keyEvent = async (page, key, code) => {
                 await page.send('Input.dispatchKeyEvent', { type: 'keyDown', key: ' ', code: 'Space', text: ' ', windowsVirtualKeyCode: 32 });
                 await page.send('Input.dispatchKeyEvent', { type: 'keyUp', key: ' ', code: 'Space', windowsVirtualKeyCode: 32 });
                 await b.eventually(async () => assert.ok(await page.evaluate('document.querySelector(".oc-insight").open'), name + ' keyboard opens overview'));
+                assert.equal(await page.evaluate('document.querySelector(".oc-insight-pop p").textContent'), 'Fixture summary on OpenVibe.Chat & 2 < 3', name + ' visible cased/escaped overview');
+                if (width === 390) {
+                    const hit = await page.evaluate(`(()=>{const el=document.querySelector('.oc-insight');el.open=false;const r=el.querySelector('summary').getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2};})()`);
+                    await page.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [hit] });
+                    await page.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+                    await b.eventually(async () => assert.ok(await page.evaluate('document.querySelector(".oc-insight").open'), name + ' touch opens overview'));
+                    assert.equal(await page.evaluate('document.querySelector(".oc-insight-pop p").textContent'), 'Fixture summary on OpenVibe.Chat & 2 < 3');
+                }
             } finally { if (page) await page.close(); await ctx.dispose(); }
         }
         for (const f of facts) {
