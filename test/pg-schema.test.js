@@ -42,7 +42,13 @@ const TABLES = [
     'party_pool_settings', 'party_pool_machines', 'party_pool_holds',   // 0064: OpenVibe's own computers for parties
     'link_previews', 'link_preview_cache',   // 0065: address previews beside the message, and the address cache
     'dm_link_preview_settings',              // 0070: a person's link previews in DMs (on unless they say otherwise)
+    'dm_cover_settings',                     // 0176: hide what messages say (while live, always, never)
     'chat_server_timeouts', 'chat_command_polls', 'chat_command_poll_votes', 'chat_command_reminders', 'chat_registered_commands',
+    'archive_gone_refs',                     // 0179: the addresses of lines that left the log with a removed platform
+    'chat_line_translations', 'chat_translation_budgets',   // 0180: a line in a reader's language, and each stream's budget
+    'openre_streams', 'openre_lines',        // 0181: the Live slot of an OpenRestream stream; the chat line each platform line became
+    'one_chat_settings', 'one_chat_keep_home', 'one_chat_out', 'openre_log_lines',   // 0182: One chat everywhere; the log row of each platform line
+    'relay_twins',                           // 0183: the two copies of a relayed line, kept across a restart
     'archive_opt_outs',                      // 0096: public-archive per-person opt-outs (R1218-1642-1)
     'archive_removal_requests',              // 0102: public-archive message removal requests
     'channel_send_receipts',                 // 0133: private send acknowledgement keys
@@ -240,6 +246,38 @@ t('a database migrated without the deleted files queue takes its migration after
             assert.ok(ids.includes(queue[0].slice(0, queue[0].indexOf('_'))), `the queue's migration applies: ${ids.join(', ')}`);
             assert.ok(ids.every((id) => Number(id) > last), `only migrations after ${last} are new: ${ids.join(', ')}`);
             assert.ok((await owner.prepare("SELECT to_regclass('media_attachment_deletes') AS t").get()).t, 'media_attachment_deletes exists');
+        } finally { if (owner !== tst.db) await owner.close(); }
+    } finally {
+        await tst.close();
+        fs.rmSync(before, { recursive: true, force: true });
+    }
+});
+
+// The relayed name's shared-summary mark was first written as 0171, below main's 0172-0174 (a channel taken out of the
+// log): the runner refuses a file numbered below an applied one, so a database that already ran main's migrations would
+// stop Chat's boot. The earlier database holds only the files numbered below it: a migration anyone numbers after it is
+// new to it too, and does not make this fail.
+t('a database migrated through 0174 takes the relayed names\' shared-summary mark afterwards', async () => {
+    const num = (f) => Number(f.slice(0, f.indexOf('_')));
+    const files = fs.readdirSync(MIGRATIONS).filter((f) => f.endsWith('.sql')).sort();
+    const mark = files.filter((f) => /_relay_name_shared_forgotten\.sql$/.test(f));
+    assert.strictEqual(mark.length, 1, 'one relay_name_shared_forgotten migration');
+    const earlier = files.filter((f) => num(f) < num(mark[0]));
+    const last = Math.max(...earlier.map(num));
+    assert.ok(last >= 174, `main's migrations through 0174 come before the mark's (the last one below ${mark[0]} is ${last})`);
+    const before = fs.mkdtempSync(path.join(require('os').tmpdir(), 'ov-chat-n1-relay-mark-'));
+    for (const f of earlier) fs.copyFileSync(path.join(MIGRATIONS, f), path.join(before, f));
+    const tst = await createTestDb({ migrations: before, service: 'chat' });
+    try {
+        const owner = tst.directUrl ? createDb({ url: tst.directUrl, service: 'chat-test-migrate', max: 1, log: quiet }) : tst.db;
+        try {
+            await owner.migrate({ dir: before, windowDays: 0, log: quiet });
+            const r = await owner.migrate({ dir: MIGRATIONS, windowDays: 0, log: quiet });
+            const ids = r.applied.map((x) => x.id);
+            assert.ok(ids.includes(mark[0].slice(0, mark[0].indexOf('_'))), `the mark's migration applies: ${ids.join(', ')}`);
+            assert.ok(ids.every((id) => Number(id) > last), `only migrations after ${last} are new: ${ids.join(', ')}`);
+            const col = await owner.prepare(`SELECT 1 AS ok FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'relay_name_claims' AND column_name = 'shared_forgotten_since'`).get();
+            assert.ok(col && col.ok, 'relay_name_claims.shared_forgotten_since exists');
         } finally { if (owner !== tst.db) await owner.close(); }
     } finally {
         await tst.close();

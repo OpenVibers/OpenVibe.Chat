@@ -6,7 +6,9 @@ const WS_CHARS = ' \t\n\v\f\r\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2
 const wsSql = [...WS_CHARS].map((c) => `chr(${c.codePointAt(0)})`).join(' || ');
 const wsClass = `[${WS_CHARS}]`;
 const trim = (expr) => `btrim(${expr}, ${wsSql})`;
-const platform = (expr) => `CASE lower(${trim(expr)}) WHEN 'twitch' THEN 'twitch' WHEN 'kick' THEN 'kick' WHEN 'youtube' THEN 'youtube' WHEN 'yt' THEN 'youtube' WHEN 'rs' THEN 'rs' WHEN 'robotstreamer' THEN 'rs' END`;
+// A platform word as server/chat/platforms.js reads it: Live's own word (and a hidden name's) may be a platform a newer Live
+// sends that is not listed yet (`unknown`); a "[Label] " or "label:" in front of a name counts only as a listed spelling.
+const platform = (expr, unknown = false) => require('../chat/platforms').sqlCanon(`lower(${trim(expr)})`, { unknown });
 
 // A relayed name's log switched back on (archive_name_offs.on_at): its chat copies stay out this many minutes longer, since a
 // copy carries only its arrival time and Live's retries of a send end within about nine minutes (chat-client RETRY_MS).
@@ -52,7 +54,7 @@ async function liveChannelOut(database, channelUserId) {
     return Number.isSafeInteger(id) && id > 0 && !!(await database.get(`SELECT 1 AS out WHERE ? IN ${OUT_CHANNEL_USERS}`, [id]));
 }
 
-const relaySourcePlatform = (alias) => platform(`coalesce(${alias}.source_platform, '')`);
+const relaySourcePlatform = (alias) => platform(`coalesce(${alias}.source_platform, '')`, true);
 
 const ctxSubjectOf = (alias) => `(SELECT u.subject_id FROM ctx_users u WHERE u.id = ${alias}.user_id)`;
 
@@ -78,11 +80,14 @@ function archiveChatPlace(alias, contextSubject = ctxSubjectOf(alias), scope = `
     // name_key is folded by JavaScript (nameKeyOf, logRelayMessage); username is COLLATE "C", whose lower() folds ASCII
     // only, so the chat copy's handle is folded with the ICU root collation (as server/chat/internal-reads.js does).
     const relayKey = `lower((${trim(relayHandle)}) COLLATE "und-x-icu")`;
+    // A line of the platform whose support was removed is no platform's line here (platforms.js canon() is '' for it), so
+    // the hidden-name test below would pass it as OpenVibe's own: it stays out until the mover takes it (frozen-rs.js).
     return `COALESCE(${alias}.is_filtered, 0) = 0 AND ${alias}.auto_delete_at IS NULL AND (${scope})
+        AND NOT ${require('../db/frozen-rs').lineSql(alias)}
         AND (${alias}.user_id IS NULL OR COALESCE(${alias}.subject_id, ${contextSubject}) IS NOT NULL)
         AND NOT EXISTS (SELECT 1 FROM hidden_relay_users hr
             WHERE (hr.channel_id IS NULL OR hr.channel_id = ${relayChannel})
-              AND ${platform('hr.platform')} = ${relayPlatform}
+              AND ${platform('hr.platform', true)} = ${relayPlatform}
               AND lower(${trim('hr.external_username')}) = lower(${trim(relayHandle)}))
         AND (${relayPlatform} IS NULL OR (${alias}.stream_id IS NULL AND ${alias}.channel_user_id IS NULL) OR ${relayChannel} IS NOT NULL)
         AND (${alias}.user_id IS NOT NULL OR NOT EXISTS (SELECT 1 FROM archive_name_offs nf

@@ -12,9 +12,12 @@ const expiry = require('./expiry');
 const helpNotice = require('./help-notice');
 const serviceAuth = require('../net/service-auth');
 const streamEvents = require('./stream-events');
+const twins = require('./relay-twins');
 const { createRelayClaims, CLAIM_CODE_RE, platformOf, relaySender } = require('../archive/claims');
 const relayClaims = createRelayClaims(db);
 const roomClaims = require('../archive/room-claims').createRoomClaims(db);
+// A line of a platform whose support was removed, from an older Live: answered as taken, kept nowhere, shown nowhere.
+const { gone } = require('../db/frozen-rs');
 
 const locks = new Map();
 const int = (v) => Number.isSafeInteger(v) && v > 0;
@@ -158,7 +161,7 @@ async function isClaimProof(platform, name, text, room = { via: 'sound' }) {
     return relayClaims.codeMatchesVerified(platform, name, text);
 }
 
-async function writeMessage(b) {
+async function writeMessage(b, req) {
     if (b.dm) {
         if (await dm.isBlockedEither(b.user_id, b.dm.to_user_id)) { const e = new Error('DM participants are blocked'); e.status = 403; throw e; }
         if (!await ctx.getUserById(b.user_id) || !await ctx.getUserById(b.dm.to_user_id)) { const e = new Error('DM participant not found'); e.status = 404; throw e; }
@@ -167,9 +170,18 @@ async function writeMessage(b) {
         if (!message) bad('Invalid message');
         return { id: Number(message.id), conversation_id: Number(conversationId), to_user_id: b.dm.to_user_id };
     }
+    if (gone(b.source_platform, b.username, b.user_id)) return { suppressed: true };
     if (b.source_platform) {
         const sender = relaySender(b.source_platform, b.username);
         if (await isClaimProof(sender.platform, sender.name, b.message, { via: 'chat', stream: b.stream_id, owns: b.owns_channel })) return { suppressed: true };
+        // One chat everywhere put this line there itself (one-chat-out.js): it is in the room already.
+        if (await require('./one-chat-out').isOwnCopy({ streamId: b.stream_id, text: b.message, owns: b.owns_channel })) return { suppressed: true };
+        // The same platform line from Live's relay and from OpenRestream (relay-twins.js): the second copy is left out.
+        if ((b.message_type || 'chat') === 'chat') {
+            const first = await twins.second({ kind: 'line', streamId: b.stream_id, platform: b.source_platform, username: b.username, text: b.message, from: req.principal.sub, id: b.key });
+            // Only OpenRestream's half is told which message it is: it keeps the platform's id for a later deletion.
+            if (first) return req.principal.sub === 'openre' ? { suppressed: true, twin_of: twins.messageOf(first) } : { suppressed: true };
+        }
     }
     if (b.stream_id && !await ctx.ensureStream(b.stream_id)) missing('Stream not found');
     const saved = await db.saveChatMessage({
@@ -178,6 +190,7 @@ async function writeMessage(b) {
         is_filtered: b.frame?.filtered === true ? 1 : 0,
     });
     const id = Number(saved.lastInsertRowid);
+    if (b.source_platform) await twins.saved(req.principal.sub, b.key, id);
     const channelUserId = b.channel_user_id || (b.stream_id ? (await ctx.getStreamById(b.stream_id))?.user_id : null) || null;
     // first_chat (chat.send-result 1.2.0): the save records the welcome in the resolved
     // channel, so its answer already says whether this line used it up.
@@ -351,17 +364,22 @@ async function checkElementChannel(b) {
     if (!owner || !owner.username) missing('Channel not found');
     if (String(owner.username).toLowerCase() !== b.frame.channel.username.toLowerCase()) bad('Element state channel is not its target');
 }
-async function writeEvent(b) {
+async function writeEvent(b, req) {
     // A relayed "!sound args" is the same provider message as its archive log line: a claim proof in
     // the arguments would otherwise be stored in the announce's metadata and broadcast to the stream
     // and Global. Decided here, inside the idempotent write, so a retry gets the same answer.
     if (b.frame && b.frame.type === 'channel-sound' && b.frame.relay) {
         const f = b.frame;
+        if (gone(f.relay.sourcePlatform, f.relay.username)) return { suppressed: true };
         const sender = relaySender(f.relay.sourcePlatform, f.relay.username);
         const text = [`!${f.command}`, ...(Array.isArray(f.args) ? f.args : [])].join(' ');
-        return await isClaimProof(sender.platform, sender.name, text) ? { suppressed: true } : {};
+        if (await isClaimProof(sender.platform, sender.name, text)) return { suppressed: true };
+        return await twins.second({ kind: 'line', streamId: f.streamId, platform: sender.platform, username: f.relay.username, text, from: req.principal.sub, id: b.key }) ? { suppressed: true } : {};
     }
     if (b.frame && b.frame.type === 'element-state') { await checkElementChannel(b); return {}; }
+    // The welcome of a relayed name, once: the copy of its line that came second does not welcome it again (relay-twins.js).
+    if (b.frame && b.frame.type === 'system' && b.target.kind === 'stream' && /^Welcome .+ from (?:Twitch|Kick|YT)! 👋$/u.test(b.frame.message)
+        && await twins.welcomed(b.target.id, b.frame.message, req.principal.sub, b.key)) return { suppressed: true };
     if (!b.frame || b.frame.type !== 'stream-event') return {};
     const streamId = b.target.id;
     const stream = await ctx.ensureStream(streamId);
@@ -474,7 +492,13 @@ function validateModeration(b) {
     if (b.action === 'log' && (!str(b.action_type, 120) || (b.scope_type != null && !['site', 'channel', 'stream', 'room'].includes(b.scope_type)) || (b.scope_id != null && !(b.scope_type === 'room' ? str(b.scope_id, 120) : int(b.scope_id))) || (b.details != null && (!obj(b.details) || JSON.stringify(b.details).length > 8192)))) bad('Invalid moderation log');
 }
 
-async function writeModeration(b) {
+async function writeModeration(b, req) {
+    if (b.action.startsWith('relay-') && b.platform && gone(b.platform)) return { changes: 0, id: null };
+    // An unhide by row id names no platform (and the id wins over one that is sent): the row's own platform is asked.
+    if (b.action === 'relay-unhide' && b.id) {
+        const row = await db.get('SELECT platform FROM hidden_relay_users WHERE id = ?', [b.id]);
+        if (row && gone(row.platform)) return { changes: 0, id: null };
+    }
     let rows = [];
     const deletedBy = b.deleted_by == null ? null : String(b.deleted_by);
     if (b.action === 'archive-removal-decide') {
@@ -512,7 +536,18 @@ async function writeModeration(b) {
     else if (b.action === 'relay-unhide') result = b.id ? await db.unhideRelayUser(b.id) : await db.unhideRelayUserByIdentity(b.channel_id, b.platform, b.external_username);
     else if (b.action === 'relay-record') result = await db.recordRelayUser(b.platform, b.username);
     // 12-19: every public relay message is logged where it was sent, hidden or banned senders included (relay_log)
-    else if (b.action === 'relay-log') result = await isClaimProof(b.platform, b.username, b.message, { via: 'log', channel: b.channel, channelName: b.channel_name, stream: b.stream_id, owns: b.owns_channel }) ? { changes: 0 } : await db.logRelayMessage({ platform: b.platform, channel: b.channel, channelName: b.channel_name, username: b.username, message: b.message, avatarUrl: b.avatar_url, sentAt: b.sent_at, viaStreamId: b.stream_id, hidden: b.hidden === true });
+    else if (b.action === 'relay-log') {
+        // The other way's log copy came first: this one is left out, and OpenRestream's half is told which row stands, so
+        // the platform's deletion takes it out of the log (openre-lines.js).
+        const own = await require('./one-chat-out').isOwnCopy({ streamId: b.stream_id, text: b.message, owns: b.owns_channel });
+        const first = own ? null : await twins.second({ kind: 'log', streamId: b.stream_id, platform: b.platform, username: b.username, text: b.message, from: req.principal.sub, id: b.key });
+        if (own) result = { changes: 0, lastInsertRowid: null };   // our own copy (one chat everywhere): the line is in our log as it was said here
+        else if (first) result = { changes: 0, lastInsertRowid: req.principal.sub === 'openre' ? twins.messageOf(first) : null };
+        else {
+            result = await isClaimProof(b.platform, b.username, b.message, { via: 'log', channel: b.channel, channelName: b.channel_name, stream: b.stream_id, owns: b.owns_channel }) ? { changes: 0 } : await db.logRelayMessage({ platform: b.platform, channel: b.channel, channelName: b.channel_name, username: b.username, message: b.message, avatarUrl: b.avatar_url, sentAt: b.sent_at, viaStreamId: b.stream_id, hidden: b.hidden === true });
+            await twins.saved(req.principal.sub, b.key, result.changes ? result.lastInsertRowid : null);
+        }
+    }
     else if (b.action === 'tts-voice-override') result = b.params ? await db.setTtsVoiceOverride(b.identity_key, require('./tts-engine').clampVoiceParams(b.params), b.set_by) : await db.deleteTtsVoiceOverride(b.identity_key);
     else if (b.action === 'log') {
         // The Live delete precheck gets only the scope. Chat can still attribute
@@ -534,6 +569,11 @@ async function deliverModeration(chatServer, b, result) {
         const hit = await helpNotice.relayed({ platform: b.platform, username: b.username, text: b.message, streamId: b.stream_id },
             chatServer._now ? chatServer._now() : Date.now()).catch(() => null);
         if (hit) await helpNotice.tell(chatServer, hit).catch(() => console.warn('[HelpNotice] not told'));
+    }
+    // A relayed name banned from a channel (not only hidden) by the streamer or their moderator: ban once (./ban-once.js), not awaited.
+    if (b.action === 'relay-hide' && b.mode === 'ban' && result.changes && b.channel_id && b.created_by) {
+        require('./ban-once').carry({ act: 'ban', reason: b.reason || '', by: { id: b.created_by }, channelId: b.channel_id,
+            target: { platform: b.platform, name: b.external_username }, chatServer });
     }
     if (b.action === 'disconnect') { await ctx.invalidateBans(); return chatServer.disconnectUser({ userId: b.user_id, ip: b.ip, streamId: b.stream_id }); }
     if (['approve-ip-messages', 'deny-ip-messages', 'review-pending-ip'].includes(b.action) && b.channel_id) ctx.invalidateApprovals(b.channel_id);
@@ -601,6 +641,21 @@ async function deliverInvalidate(chatServer, b) {
     if (b.bans) await ctx.invalidateBans();
 }
 
+// Chat's own callers (./openre-lines.js: OpenRestream's lines come as Events, not as requests) take the same validation,
+// write and delivery as a service's request. `principal` keeps their idempotency keys apart from every service's.
+const FAMILIES = {
+    messages: [validateMessage, writeMessage, deliverMessage],
+    events: [validateEvent, writeEvent, deliverEvent],
+    moderation: [validateModeration, writeModeration, deliverModeration],
+};
+async function applyAs(chatServer, principal, family, body) {
+    const [validate, write, deliver] = FAMILIES[family];
+    const req = { principal: { sub: principal } };
+    validate(body);
+    const { rows, ...result } = await once(req, family, body, () => write(body, req), (saved) => deliver(chatServer, body, saved));
+    return result;
+}
+
 function createInternalIngress({ chatServer }) {
     const r = express.Router();
     r.post('/messages', serviceAuth.guard('chat.message.send'), endpoint('messages', validateMessage, writeMessage, (b, result) => deliverMessage(chatServer, b, result)));
@@ -613,4 +668,4 @@ function createInternalIngress({ chatServer }) {
     return r;
 }
 
-module.exports = { createInternalIngress, EVENTS_BODY_LIMIT };
+module.exports = { createInternalIngress, applyAs, EVENTS_BODY_LIMIT };

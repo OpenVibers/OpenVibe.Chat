@@ -22,6 +22,8 @@
  *   GET  /internal/chat/sounds(/count)                chat.sounds.read            → chat.sounds-result@1 { count } | { sounds }
  *   GET  /internal/chat/sounds/by-command             chat.sounds.read            → chat.sound-result@1 { sound }
  *   POST /internal/chat/sounds/asset                  chat.sounds.write           chat.sound-asset-request@1 → chat.ingress-ack@1
+ *   POST /internal/chat/translations                  chat.translation.read       { lang, ids } → { lang, translations: [{ id, text }] }
+ *                                                                                   (proposed: docs/capabilities-proposal/chat.translation.read.json)
  *
  * The three plan-T3 reads added for Live's home series, its welcome check and its robot channel
  * sounds (chat.site-daily-result@1, chat.first-chat-result@1, chat.sound-result@1) are in
@@ -312,7 +314,8 @@ const RELAY_WS_CLASS = `[${RELAY_WS_CHARS}]`;
 const RELAY_FOLD_COLLATE = 'COLLATE "und-x-icu"';
 const relayTrim = (expr) => `btrim(${expr}, ${RELAY_WS_SQL})`;
 const relayFold = (expr) => `lower((${relayTrim(expr)}) ${RELAY_FOLD_COLLATE})`;
-const relayPlatform = (expr) => `CASE ${relayFold(expr)} WHEN 'twitch' THEN 'twitch' WHEN 'kick' THEN 'kick' WHEN 'youtube' THEN 'youtube' WHEN 'yt' THEN 'youtube' WHEN 'rs' THEN 'rs' WHEN 'robotstreamer' THEN 'rs' END`;
+// relay-visibility.js platformOf (Live's word, a newer Live's too) and taggedOf (a label in front of a name: listed only).
+const relayPlatform = (expr, unknown = false) => require('./platforms').sqlCanon(relayFold(expr), { unknown });
 
 /**
  * SQL predicate for hidden relay identities; failClosed masks every relay identity without reading
@@ -329,7 +332,7 @@ function relayIdentitySql(failClosed) {
     const colonMatch = `${relayName} ~ '^[A-Za-z]+:.+'`;
     const bracketPlatform = `CASE WHEN ${bracketMatch} THEN ${relayPlatform(bracketTag)} END`;
     const colonPlatform = `CASE WHEN ${colonMatch} THEN ${relayPlatform(colonTag)} END`;
-    const rowPlatformExpr = `COALESCE(${relayPlatform("COALESCE(cm.source_platform, '')")}, ${bracketPlatform}, ${colonPlatform})`;
+    const rowPlatformExpr = `COALESCE(${relayPlatform("COALESCE(cm.source_platform, '')", true)}, ${bracketPlatform}, ${colonPlatform})`;
     const bracketHandle = relayFold(`substring(${relayName} from '^\\[[A-Za-z]+\\](.*)$')`);
     const colonHandle = relayFold(`substring(${relayName} from '^[A-Za-z]+:(.*)$')`);
     const rowHandle = `CASE WHEN ${bracketPlatform} IS NOT NULL THEN ${bracketHandle} WHEN ${colonPlatform} IS NOT NULL THEN ${colonHandle} ELSE ${relayFold(relayName)} END`;
@@ -337,12 +340,15 @@ function relayIdentitySql(failClosed) {
     const owner = 'COALESCE(CASE WHEN s.user_id > 0 THEN s.user_id END, CASE WHEN cm.channel_user_id > 0 THEN cm.channel_user_id END)';
     const scope = `COALESCE(${streamChannel}, CASE WHEN c.id > 0 THEN c.id END)`;
     const unknownPolicy = `(${scope} IS NULL AND (COALESCE(cm.stream_id, 0) > 0 OR ${owner} IS NOT NULL))`;
-    if (failClosed) return { platform: rowPlatformExpr, visible: `NOT (${rowPlatformExpr} IS NOT NULL)` };
+    // A line of the platform whose support was removed has no platform here (platforms.js canon() is ''), so it would read as
+    // OpenVibe's own and pass every hidden name: it is shown to nobody until the mover takes it (server/db/frozen-rs.js).
+    const goneLine = require('../db/frozen-rs').lineSql('cm');
+    if (failClosed) return { platform: rowPlatformExpr, visible: `NOT (${rowPlatformExpr} IS NOT NULL) AND NOT ${goneLine}` };
     const ruleMatch = `EXISTS (SELECT 1 FROM hidden_relay_users h
         WHERE (h.channel_id IS NULL OR h.channel_id = ${scope})
-          AND ${relayPlatform('h.platform')} = ${rowPlatformExpr}
+          AND ${relayPlatform('h.platform', true)} = ${rowPlatformExpr}
           AND ${relayFold('h.external_username')} = ${rowHandle})`;
-    return { platform: rowPlatformExpr, visible: `NOT (${rowPlatformExpr} IS NOT NULL AND (${unknownPolicy} OR ${ruleMatch}))` };
+    return { platform: rowPlatformExpr, visible: `NOT (${rowPlatformExpr} IS NOT NULL AND (${unknownPolicy} OR ${ruleMatch})) AND NOT ${goneLine}` };
 }
 
 const relayVisibilitySql = (failClosed = false) => relayIdentitySql(failClosed).visible;
@@ -760,7 +766,7 @@ async function viewerRealismCohorts(req) {
                   AND (CASE WHEN r.result IS JSON OBJECT THEN r.result::jsonb ->> 'channel_user_id' END) = p.owner_id::text)
             THEN 'bot'
             WHEN (COALESCE(v.source_platform, '') = '' AND (v.user_id IS NOT NULL OR NULLIF(btrim(v.anon_id), '') IS NOT NULL OR v.relay_platform IS NOT NULL)
-                OR v.relay_platform IS NOT NULL AND ${relayPlatform('v.source_platform')} IS NOT NULL)
+                OR v.relay_platform IS NOT NULL AND ${relayPlatform('v.source_platform', true)} IS NOT NULL)
               AND NOT EXISTS (SELECT 1 FROM jsonb_each(v.meta) kv
                 WHERE ${metaFlag(BOT_FLAG_KEYS)} OR
                   (kv.key IN ('bot_id', 'botId') AND NULLIF(btrim(kv.value #>> '{}'), '') IS NOT NULL) OR
@@ -790,6 +796,24 @@ async function viewerRealismCohorts(req) {
         humans: snapshot.humans.map((m) => ({ ...sample(m), source_platform: m.relay_platform })),
         bots: snapshot.bots.map((m) => ({ ...sample(m), source_platform: 'ai', metadata: { bot: 1, bot_id: Number(m.bot_id), source: m.producer } })),
     };
+}
+
+// "Show chat in my language" on the way out (reader-translate.js): OpenRestream sends a line on to a platform in the language
+// the streamer picked for it, so it asks by Chat's line ids. The same answer a reader's page gets: only public lines, never one
+// Global holds back, a model only where the streamer's switch is on and within the stream's budget, and a kept translation
+// only while that switch is on. A line missing from `translations` goes out as it was said. 503 until CHAT_READER_TRANSLATION=1.
+async function translations(req) {
+    const readerTranslate = require('./reader-translate');
+    if (!readerTranslate.enabled()) throw Object.assign(new Error('Reader translation is not enabled'), { status: 503 });
+    const b = req.body;
+    if (!b || typeof b !== 'object' || Array.isArray(b)) bad('Give lang and ids');
+    for (const k of Object.keys(b)) if (k !== 'lang' && k !== 'ids') bad(`Invalid field ${k}`);
+    const lang = typeof b.lang === 'string' ? readerTranslate.langOf(b.lang) : null;
+    if (!lang) bad('lang is a language code like en or es');
+    if (!Array.isArray(b.ids) || !b.ids.length || b.ids.length > readerTranslate.MAX_IDS || !b.ids.every(id)) {
+        bad(`ids is a list of 1 to ${readerTranslate.MAX_IDS} message ids`);
+    }
+    return { lang, translations: await readerTranslate.lines(b.ids, lang) };
 }
 
 const router = express.Router();
@@ -858,5 +882,10 @@ router.get('/sounds', serviceAuth.guard('chat.sounds.read'), route('sounds', sou
 router.get('/sounds/count', serviceAuth.guard('chat.sounds.read'), route('sound-count', soundCount));
 router.get('/sounds/by-command', serviceAuth.guard('chat.sounds.read'), route('sound-by-command', soundByCommand));
 router.post('/sounds/asset', serviceAuth.guard('chat.sounds.write'), route('sound-asset', soundAsset));
+router.post('/translations', (req, res, next) => {
+    res.set('Cache-Control', 'private, no-store');
+    res.vary('Authorization');
+    next();
+}, serviceAuth.guard('chat.translation.read'), route('translations', translations));
 
 module.exports = router;

@@ -28,7 +28,11 @@ a retry, is matched against the code that verified it. A suppressed line or soun
 broadcast, logged nor played and answers `{ok:true,suppressed:true}` (no `id`, no `first_chat`), the
 same on a retry with the same key; a suppressed `relay-log` writes no row (`changes: 0`). A caller must treat `suppressed` as "not accepted": no follow-ups
 (AI viewers, PowerChat, a welcome) for that message. Live's `[Label] ` prefix is taken off only when
-it is that platform's own label (`Twitch`, `Kick`, `YT`, `RS`), once; a raw name is never stripped.
+it is that platform's own label (`Twitch`, `Kick`, `YT`), once; a raw name is never stripped.
+
+A line, a relayed sound or a `relay-record`, `relay-log`, `relay-hide` or `relay-unhide` from a platform Chat no longer
+relays (an older Live may still send one) is taken and dropped the same way: `{ok:true,suppressed:true}` for a line or a
+sound, `changes: 0` for a relay action, nothing saved, shown, logged or played, and no error.
 
 Live's reads of Chat's tables, in place of the read mirror retired on 2026-10-05 (`server/chat/internal-reads.js`, plan
 T3 J4b N1–N5, contracts in `openvibe-contracts` 0.95.0). Unknown or malformed parameters are 400;
@@ -52,6 +56,7 @@ exclusive). A failed database read is 503. Every answer is `{ok:true,...}` or `{
 | `GET /internal/chat/sounds?pending_asset=1` | `chat.sounds.read` | `{sounds}` not yet on Media (`media_asset_id` null), by id; optional `channel_owner_id`, `after_id`, `limit` ≤ 500 (default 100). |
 | `GET /internal/chat/sounds/by-command?channel_id&command` | `chat.sounds.read` | `{sound}`: the approved (`is_approved=1`) channel sound `command` plays, one at random when several match, or 404 — Live's `getChannelSoundByCommand`. `command` is trimmed, lowercased and has leading `!` stripped (≤ 120); `channel_id` is the channel owner's Live user id (`channel_sounds.channel_owner_id`); same projection as `/sounds`. |
 | `POST /internal/chat/sounds/asset` | `chat.sounds.write` | `{id,media_url,media_asset_id}` records Live's upload (`migrations/0004_channel_sound_media.sql`); repeating it is a 200 no-op; an unknown sound is 404. For a sound Chat has no Media asset for, Live's own asset columns stay as its asset sync left them (the read mirror that used to preserve them was retired on 2026-10-05). |
+| `POST /internal/chat/translations` | `chat.translation.read` (proposed, `docs/capabilities-proposal/chat.translation.read.json`) | `{lang, ids}` (a language code, 1 to 50 message ids) → `{lang, translations: [{id, text}]}`: the same answer a reader's page gets from `POST /api/chat/translations` (`server/chat/reader-translate.js`), for OpenRestream sending a line on in the language the streamer picked for a platform. Only the lines whose words change; a line left out goes as it was said. Only lines everybody sees; a kept translation only while the streamer's `reader_translation` is on. 503 until `CHAT_READER_TRANSLATION=1`. |
 
 ### Per-ticket conversation (OpenVibe.Help)
 

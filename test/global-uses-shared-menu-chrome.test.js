@@ -28,6 +28,11 @@ const until = (page, expression) => h.eventually(async () => assert.ok(await pag
     let chrome, base;
     const server = http.createServer((req, res) => {
         const u = new URL(req.url, base);
+        // A deferred file after chat-shell.js may stall DOMContentLoaded for longer than the old retry window.
+        if (u.pathname === '/late-navbar-delay.js') {
+            res.setHeader('content-type', 'text/javascript');
+            return setTimeout(() => res.end('window.stalled = performance.now() - started; window.beforeReady = !!document.querySelector(".oc-global-nav-toggle").getClientRects().length;'), 6200);
+        }
         const asset = /^\/(web|shared)\/([\w.-]+\.(?:css|js))$/.exec(u.pathname);
         if (asset) {
             try {
@@ -53,8 +58,24 @@ const until = (page, expression) => h.eventually(async () => assert.ok(await pag
         // contract on direct pages. Only count/display intent, never open a real menu.
         const setup = embedded ? '<script src="/web/embed-app.js"></script>'
             : '<script>window.presses=0;window.available=false;window.answer=true;window.OpenVibeNavbar={hasMenu:()=>available,toggleMenu:()=>{presses++;return answer==="hold"?new Promise(resolve=>window.releaseMenu=resolve):answer==="reject"?Promise.reject(new Error("fixture")):Promise.resolve(answer)}};</script>';
+        const late = u.searchParams.get('late');
+        const lateSetup = `<script>
+            window.started=performance.now(); window.presses=0; window.leads=0; window.ready=false;
+            let bar;
+            window.OpenVibeNavbar={hasMenu:()=>ready&&${JSON.stringify(late)}==='menu',
+                toggleMenu:()=>{presses++;return Promise.resolve(true)},
+                getElement:()=>bar||null,
+                lead:(opts)=>{leads++;const b=document.createElement('button');b.id='ovnav-lead';b.type='button';
+                    b.textContent=opts.label;b.style.cssText='min-width:44px;min-height:44px';b.setAttribute('aria-controls',opts.controls);
+                    b.addEventListener('click',opts.onClick);bar.appendChild(b);
+                    const set=(state)=>b.setAttribute('aria-expanded',String(state.expanded));set(opts);
+                    return {set,remove:()=>b.remove()};}};
+            // Register before defer scripts, just as layout.js's navbar init does.
+            document.addEventListener('DOMContentLoaded',()=>{ready=true;
+                if(${JSON.stringify(late)}==='lead'){bar=document.createElement('nav');bar.className='openvibe-navbar';bar.style.position='relative';document.body.prepend(bar);}
+            },{once:true});</script><script defer src="/web/chat-shell.js"></script><script defer src="/late-navbar-delay.js"></script>`;
         res.writeHead(200, {'content-type':'text/html'});
-        res.end(out.replace('</body>', setup+'<script src="/web/chat-shell.js"></script></body>'));
+        res.end(out.replace('</body>', (late ? lateSetup : setup+'<script src="/web/chat-shell.js"></script>')+'</body>'));
     });
     try {
         await new Promise(resolve => server.listen(0,'127.0.0.1',resolve));
@@ -127,5 +148,43 @@ const until = (page, expression) => h.eventually(async () => assert.ok(await pag
                 console.log(mode,width,theme,JSON.stringify(geometry),'Enter/Space/touch, fallback restored');
             } finally { if(page) await page.close(); await ctx.dispose(); }
         }
+        // Keep the actual six-second deferred-script delay, in parallel across the four display cells.
+        // Both capability cases must recover, while a missing navbar must retain the ordinary fallback.
+        const lateCase = async (late, width, theme) => {
+            const ctx=await chrome.newContext(); let page;
+            try {
+                page=await h.openPage(chrome,ctx,{width,height:844,block:['https://*']});
+                await page.goto(base+'/direct?theme='+theme+'&late='+late,{maxMs:15000});
+                await until(page,'ready && stalled>=5000');
+                assert.equal(await page.evaluate('beforeReady'),true,'fallback before delayed DOMContentLoaded');
+                const sel=late==='menu'?'.oc-global-menu-toggle:not([hidden])':late==='lead'?'#ovnav-lead':'.oc-global-nav-toggle:not([hidden])';
+                await h.eventually(async()=>assert.ok(await page.evaluate(`!!document.querySelector(${JSON.stringify(sel)})?.getClientRects().length`),`${late} ${width} ${theme}: visible after DOMContentLoaded`),{timeout:1800,every:50});
+                const summary=await page.evaluate(`(()=>{const b=document.querySelector(${JSON.stringify(sel)}),r=b.getBoundingClientRect();return {w:r.width,h:r.height,overflow:document.documentElement.scrollWidth-innerWidth,fallback:!!document.querySelector('.oc-global-nav-toggle').getClientRects().length,leads,stalled}})()`);
+                assert.ok(summary.w>=44&&summary.h>=44&&summary.overflow<=1,JSON.stringify(summary));
+                assert.deepEqual([summary.fallback,summary.leads],[late==='absent',late==='lead'?1:0]);
+                await page.evaluate(`document.querySelector(${JSON.stringify(sel)}).focus()`);
+                await key(page,'Enter',13);
+                if(late==='menu') await until(page,'presses===1');
+                else await until(page,'document.querySelector("[data-oc-app]").dataset.ocPanel==="side"');
+                if(late!=='menu') {
+                    await key(page,'Escape',27);
+                    await until(page,'document.querySelector("[data-oc-app]").dataset.ocPanel==="main"');
+                }
+                await page.send('Emulation.setTouchEmulationEnabled',{enabled:true});
+                const point=await page.evaluate(`(()=>{const r=document.querySelector(${JSON.stringify(sel)}).getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2}})()`);
+                await page.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[point]});
+                await page.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
+                if(late==='menu') await until(page,'presses===2');
+                else await until(page,'document.querySelector("[data-oc-app]").dataset.ocPanel==="side"');
+                assert.equal(await page.evaluate('leads'),late==='lead'?1:0,'DOMContentLoaded and load do not mount twice');
+                console.log('late navbar',late,width,theme,JSON.stringify(summary),'Enter/touch');
+            } finally { if(page) await page.close(); await ctx.dispose(); }
+        };
+        let lateFailures=0;
+        for(const late of ['menu','lead','absent']) {
+            const results=await Promise.allSettled([390,1280].flatMap(width=>['paper','vibe'].map(theme=>lateCase(late,width,theme))));
+            for(const result of results) if(result.status==='rejected') { lateFailures++; console.error(result.reason); }
+        }
+        assert.equal(lateFailures,0,'late-navbar cases');
     } finally { if(chrome) await chrome.close(); server.close(); }
 })().catch(err=>{console.error(err);process.exitCode=1;});

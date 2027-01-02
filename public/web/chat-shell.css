@@ -47,8 +47,8 @@
 .oc-rail-icon::before { content: ''; position: absolute; left: 0; top: 50%; width: 4px; height: 0; border-radius: 0 4px 4px 0; background: var(--oc-text); transform: translateY(-50%); transition: height .18s ease; }
 .oc-rail-icon:hover::before, .oc-rail-icon:focus-visible::before { height: 16px; }
 .oc-rail-icon.is-active::before { height: 32px; }
-.oc-rail-home:hover .oc-rail-tile, .oc-rail-global:hover .oc-rail-tile, .oc-rail-vibe:hover .oc-rail-tile, .oc-rail-explore:hover .oc-rail-tile { background: color-mix(in srgb, var(--oc-accent) 24%, var(--oc-panel-2)); }
-.oc-rail-home.is-active .oc-rail-tile, .oc-rail-global.is-active .oc-rail-tile, .oc-rail-vibe.is-active .oc-rail-tile, .oc-rail-explore.is-active .oc-rail-tile { background: var(--oc-accent); color: var(--oc-on-accent); }
+.oc-rail-home:hover .oc-rail-tile, .oc-rail-global:hover .oc-rail-tile, .oc-rail-vibe:hover .oc-rail-tile, .oc-rail-logs:hover .oc-rail-tile, .oc-rail-explore:hover .oc-rail-tile { background: color-mix(in srgb, var(--oc-accent) 24%, var(--oc-panel-2)); }
+.oc-rail-home.is-active .oc-rail-tile, .oc-rail-global.is-active .oc-rail-tile, .oc-rail-vibe.is-active .oc-rail-tile, .oc-rail-logs.is-active .oc-rail-tile, .oc-rail-explore.is-active .oc-rail-tile { background: var(--oc-accent); color: var(--oc-on-accent); }
 .oc-rail-server .oc-rail-tile { background: hsl(var(--oc-hue, 215) 52% 34%); color: #fff; }
 .oc-rail-server:hover .oc-rail-tile { background: hsl(var(--oc-hue, 215) 56% 40%); }
 .oc-rail-add .oc-rail-tile { color: var(--oc-ok); }
@@ -197,6 +197,11 @@ a.oc-voice-person:hover, a.oc-voice-person:focus-visible { color: var(--oc-text)
   /* A conversation (the middle column has a composer) takes the whole width and the bottom bar's place. */
   .oc-app:has(> .oc-col-main > :is(.oc-dock, .oc-compose)):not([data-oc-panel="side"]) { grid-template-columns: minmax(0, 1fr); }
   .oc-app:has(> .oc-col-main > :is(.oc-dock, .oc-compose)):not([data-oc-panel="side"]) > .oc-rail { display: none; }
+  /* A covered conversation (pages.js coveredBlock) has no composer, and is one all the same. */
+  .oc-app:has(#oc-covered):not([data-oc-panel="side"]) { grid-template-columns: minmax(0, 1fr); }
+  .oc-app:has(#oc-covered):not([data-oc-panel="side"]) > .oc-rail { display: none; }
+  html:has(.oc-app:not([data-oc-panel="side"]) #oc-covered) { --ovnav-appbar-h: 0px !important; }
+  html:has(.oc-app:not([data-oc-panel="side"]) #oc-covered) .ovnav-appbar { display: none !important; }
   /* A page that keeps the whole width on a phone (Activity): no server rail; the bottom bar is the way around. */
   .oc-app[data-oc-norail]:not([data-oc-panel="side"]) { grid-template-columns: minmax(0, 1fr); }
   .oc-app[data-oc-norail]:not([data-oc-panel="side"]) > .oc-rail { display: none; }
@@ -690,3 +695,12 @@ html:is(.oc-shell-server, .oc-shell-channel) .oc-embedded .oc-app:has(> .oc-col-
 @media (max-height: 230px) {
   .oc-main--shell .oc-col-main > .oc-chan-head:not(:has(.oc-find-pop, #oc-here-pop)), .oc-main--shell .oc-dock > .oc-guest { display: none; }
 }
+
+/* A server text pane fills only the room area. The outer call, sidebar and history stay in their document. */
+.oc-text-pane-frame { display:block; border:0; width:100%; flex:1 1 0; min-height:0; background:var(--oc-panel); }
+.oc-text-pane-frame[hidden] { display:none; }
+.oc-text-pane #navbar-mount, .oc-text-pane .openvibe-navbar, .oc-text-pane #ov-footer, .oc-text-pane .ov-appbar, .oc-text-pane #ov-appbar, .oc-text-pane .oc-skip { display:none !important; }
+.oc-text-pane, .oc-text-pane #main.oc-main--shell { height:100dvh; min-height:0; margin:0; padding:0; overflow:hidden; }
+.oc-text-pane .oc-app[data-oc-app] { display:flex; height:100%; min-height:0; grid-template-columns:unset; }
+.oc-text-pane .oc-app[data-oc-app] > .oc-col-main { display:flex; flex:1; width:100%; min-height:0; }
+.oc-text-pane-status { margin: 6px 12px; font-size: .9rem; }

@@ -39,10 +39,10 @@ async function bootArchiveApi() {
     await db.run('INSERT INTO ctx_streams (id, user_id, channel_id) VALUES (9501, 9102, NULL)');
     await cm([9004, 9501, 9102, null, 'zedb', 'orchid staged stream line', 'chat', 0, 0, 0, null, SB, null, T(3), 9102]);
     await cm([9005, null, 9104, null, 'orchid-writer', 'orchid alias visible', 'chat', 1, 0, 0, null, SD, null, T(4), null]);
-    await cm([9006, null, null, null, 'PublicRelay', 'relaycheck global line', 'chat', 1, 0, 0, 'rs', null, null, T(5), null]);
-    await db.logRelayMessage({ platform: 'rs', channel: 'desk-fixture', channelName: 'Fixture Desk', username: 'PublicRelay', message: 'relaycheck external line', sentAt: T(6) });
-    await db.logRelayMessage({ platform: 'rs', channel: 'desk-fixture', username: 'LogOnly', message: 'one public neighbour', sentAt: T(7) });
-    await db.logRelayMessage({ platform: 'rs', channel: 'other-desk', username: 'OtherRelay', message: 'different public channel', sentAt: T(8) });
+    await cm([9006, null, null, null, 'PublicRelay', 'relaycheck global line', 'chat', 1, 0, 0, 'kick', null, null, T(5), null]);
+    await db.logRelayMessage({ platform: 'kick', channel: 'desk-fixture', channelName: 'Fixture Desk', username: 'PublicRelay', message: 'relaycheck external line', sentAt: T(6) });
+    await db.logRelayMessage({ platform: 'kick', channel: 'desk-fixture', username: 'LogOnly', message: 'one public neighbour', sentAt: T(7) });
+    await db.logRelayMessage({ platform: 'kick', channel: 'other-desk', username: 'OtherRelay', message: 'different public channel', sentAt: T(8) });
     await db.logRelayMessage({ platform: 'twitch', channel: 'desk-fixture', username: 'PlatformRelay', message: 'different public platform', sentAt: T(9) });
     const externalRef = 'l' + (await db.get("SELECT id FROM relay_log WHERE message = 'relaycheck external line'")).id;
     const neighbourRef = 'l' + (await db.get("SELECT id FROM relay_log WHERE message = 'one public neighbour'")).id;

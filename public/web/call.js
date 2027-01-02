@@ -303,6 +303,7 @@
     if (!joined && sheet && !sheet.hidden) closeDevices();
     if (stripMode && stripHost) stripHost.hidden = !joined && !connecting && !stripError;
     paintVoiceButtons();
+    guardPage();
   }
   function applyMute() {
     tracksOf(localStream, 'audio').forEach(function (t) { t.enabled = !(muted || forceMuted); });
@@ -754,6 +755,7 @@
     var hadStripFocus = !!(stripMode && stripHost && document.activeElement && stripHost.contains(document.activeElement));
     if (!stripMode && inCall(document.activeElement)) keyHandoff = true;
     var ended = ++attempt;
+    if (leaveAsk && !leaveAsk.leaving) leaveAsk.dlg.close();   // the call ended by itself: nothing left to keep
     stopRinging();
     connecting = false;
     stopCamera(false);
@@ -869,6 +871,75 @@
       });
     });
   }
+
+  // ---- A page change ends the call (12-31, the owner: a call joined from the strip ended without a word when the
+  // person opened another text channel). The call lives in this page, so while it is joined or joining a link that
+  // opens in this tab asks first, in the page (a browser prompt can be blocked in an embedding site's frame): Stay
+  // keeps the call; Leave and open ends it, then follows the link. A reload, Back or a typed address get the browser's
+  // own question (beforeunload, only while in a call). Both mounts: the strip and a call's own page. ----
+  var leaveAsk = null;   // { dlg, leaving } while the question is open
+  function inCallNow() { return joined || connecting; }
+  function onBeforeUnload(e) { if (!inCallNow()) return; e.preventDefault(); e.returnValue = ''; }
+  var guarding = false;
+  function guardPage() {
+    var want = inCallNow();
+    if (want === guarding) return;
+    guarding = want;
+    if (want) window.addEventListener('beforeunload', onBeforeUnload); else window.removeEventListener('beforeunload', onBeforeUnload);
+  }
+  function leavesPage(a, e) {
+    if (!a || e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return false;
+    if (a.hasAttribute('download')) return false;
+    var t = (a.getAttribute('target') || '').toLowerCase();
+    if (t && t !== '_self' && t !== '_top' && t !== '_parent') return false;   // another tab or window
+    var u; try { u = new URL(a.getAttribute('href'), location.href); } catch (x) { return false; }
+    if (!/^https?:$/.test(u.protocol)) return false;   // mailto:, tel:, javascript:
+    return !(u.origin === location.origin && u.pathname === location.pathname && u.search === location.search && u.hash);
+  }
+  function askLeave(a) {
+    var dlg = el('dialog', 'oc-edits-sheet oc-call-leave-ask');
+    if (typeof dlg.showModal !== 'function') return false;   // the browser's own question (beforeunload) still comes
+    var ask = leaveAsk = { dlg: dlg, leaving: false };
+    var room = stripMode ? stripName : '';
+    var line = el('p', null, room ? 'Opening this page ends your call in ' + room + '.' : 'Opening this page ends your call.');
+    line.id = 'oc-call-leave-line';
+    dlg.setAttribute('aria-labelledby', line.id);
+    var row = el('p', 'oc-call-leave-row');
+    var stay = el('button', null, 'Stay in the call'), go = el('button', null, 'Leave and open');
+    stay.type = go.type = 'button'; stay.autofocus = true;
+    row.appendChild(stay); row.appendChild(go);
+    dlg.appendChild(line); dlg.appendChild(row);
+    var back = document.activeElement;
+    // Once, from the close event or from a click that comes before it (the event runs a task after close()).
+    ask.done = function () {
+      if (ask.finished) return;
+      ask.finished = true;
+      dlg.remove();
+      if (leaveAsk === ask) leaveAsk = null;
+      if (!ask.leaving && back && back.isConnected && back.focus) back.focus({ preventScroll: true });
+    };
+    dlg.addEventListener('close', ask.done, { once: true });
+    stay.addEventListener('click', function () { dlg.close(); });
+    go.addEventListener('click', function () {
+      if (ask.leaving || !dlg.open) return;   // a double click leaves once
+      ask.leaving = true;
+      if (inCallNow()) teardown('You left the call.');
+      dlg.close();
+      // The link again, now outside a call: its own target and the page's other handlers as for any click.
+      if (a.isConnected) a.click(); else location.assign(a.href);
+    });
+    document.body.appendChild(dlg);
+    dlg.showModal();
+    return true;
+  }
+  window.addEventListener('click', function (e) {
+    if (!inCallNow()) return;
+    var a = e.target && e.target.closest ? e.target.closest('a[href]') : null;
+    if (!leavesPage(a, e)) return;
+    // A question already closed whose close event has not run yet is over: this click asks again, not nothing.
+    if (leaveAsk && !leaveAsk.dlg.open) leaveAsk.done();
+    if (leaveAsk || askLeave(a)) e.preventDefault();
+  });
 
   buildStage();
   joinBtn.hidden = false;

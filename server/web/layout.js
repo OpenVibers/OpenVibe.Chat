@@ -144,6 +144,9 @@ function assetVersion(rel) {
     }
     return hashes.get(rel);
 }
+// The names of the platforms the browser's list does not hold yet (server/chat/platforms.js unlistedNames): a data block,
+// which never runs, read by public/web/relay-platforms.js. "<" is written as \u003c, so no name can end the block.
+const RELAY_NAMES = () => `<script type="application/json" id="ov-relay-names">${JSON.stringify(require('../chat/platforms').unlistedNames()).replace(/</g, '\\u003c')}</script>\n`;
 function asset(rel) {
     return `/web/${rel}?v=${assetVersion(rel)}`;
 }
@@ -380,7 +383,8 @@ ${String(o.body || '').includes('data-ov-days') ? `<script src="${ovServe.url('o
 <script src="${ovServe.url('footer.js')}" defer></script>
 ${o.script && chatAiMark ? `<script src="${ovServe.url('chat-ai-mark-client.js')}" defer></script>` : ''}
 ${o.page?.roomCards ? `<script src="${asset('global-room-feed.js')}" defer></script>` : ''}
-${o.script ? `<script src="${asset('chat-history.js')}" defer></script>
+${o.script ? `${RELAY_NAMES()}<script src="${asset('relay-platforms.js')}" defer></script>
+<script src="${asset('chat-history.js')}" defer></script>
 <script src="${asset('chat.js')}" defer></script>` : ''}
 ${(o.shell || o.page?.roomCards) ? `<script src="${asset('chat-shell.js')}" defer></script>` : ''}
 ${o.callScript ? `<script src="${asset('call.js')}" defer></script>` : ''}
@@ -391,9 +395,9 @@ ${o.upload ? `<script src="${ovServe.url('ov-upload.js')}" defer></script>` : ''
 ${o.app ? `<script src="${asset('vibe-md.js')}" defer></script>\n<script src="${asset(o.appScript || 'vibe.js')}" defer></script>` : ''}
 ${String(o.body || '').includes('data-vb-speak') ? `<script src="${ovServe.url('ov-speak.js')}" defer></script>\n<script src="${asset('vibe-speak.js')}" defer></script>` : ''}
 </head>
-<body class="${[cls, o.app ? 'oc-app-body' : '', o.embedded ? 'oc-embedded' : ''].filter(Boolean).join(' ')}"${scale}>
+<body class="${[cls, o.app ? 'oc-app-body' : '', o.embedded ? 'oc-embedded' : '', o.textPane ? 'oc-text-pane' : ''].filter(Boolean).join(' ')}"${scale}>
 <a class="oc-skip" href="#main">Skip to content</a>
-${o.embedded ? '' : frame.finishedNav ? frame.finishedNav({ name: siteName, service: siteService, home: '/', url: `${config.web.baseUrl}${o.path || '/'}`, navbar }) : frame.serverNav({ name: siteName, service: siteService, home: '/', links: siteLinks.map(({ label, href }) => ({ label, href })) })}
+${o.embedded || o.textPane ? '' : frame.finishedNav ? frame.finishedNav({ name: siteName, service: siteService, home: '/', url: `${config.web.baseUrl}${o.path || '/'}`, navbar }) : frame.serverNav({ name: siteName, service: siteService, home: '/', links: siteLinks.map(({ label, href }) => ({ label, href })) })}
 <main id="main" class="${o.app ? 'vb-wrap' : `oc-main${o.shell ? ' oc-main--shell' : (o.wide ? ' oc-main--wide' : '')}`}"${o.mainAttrs ? ` ${o.mainAttrs}` : ''}${views.length ? ` ${views[0]}` : ''}>
 ${views.slice(1).map((a) => `<span hidden ${a}></span>`).join('')}<noscript><p class="oc-account">${who}</p></noscript>
 ${trail}${frame.inlineIcons ? frame.inlineIcons(o.body || '') : o.body || ''}

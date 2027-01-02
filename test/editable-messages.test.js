@@ -62,7 +62,22 @@ t('DM store: participant delivery, history privacy and window', async () => {
     assert.strictEqual(list.body.messages[0].message, 'second dm');
     assert.ok(!('edit_history' in list.body.messages[0]));
     assert.strictEqual((await dm('GET', `/conversations/${conv}/messages/${id}/edits`, bob)).status, 403);
+    const audited = () => h.db.all("SELECT * FROM moderation_actions WHERE action_type = 'dm_edit_history_view' AND actor_user_id = ?", [mod.id]);
+    const before = (await audited()).length;
     assert.strictEqual((await dm('GET', `/conversations/${conv}/messages/${id}/edits`, mod)).body.versions[0].message, 'first dm');
+    // A moderator outside the conversation reading its earlier words is recorded like any staff read of someone else's chat.
+    const rows = await audited();
+    assert.strictEqual(rows.length, before + 1, 'the read is recorded');
+    const a = rows[rows.length - 1];
+    assert.deepStrictEqual([a.scope_type, String(a.scope_id), Number(a.target_user_id)], ['dm', String(conv), ann.id]);
+    assert.deepStrictEqual(typeof a.details === 'string' ? JSON.parse(a.details) : a.details, { conversation_id: conv, message_id: id });
+    // It cannot be recorded: nothing is read.
+    const logAction = h.db.logModerationAction;
+    h.db.logModerationAction = async () => { throw new Error('the moderation log is unavailable'); };
+    let refused;
+    try { refused = await dm('GET', `/conversations/${conv}/messages/${id}/edits`, mod); } finally { h.db.logModerationAction = logAction; }
+    assert.strictEqual(refused.status, 503);
+    assert.ok(!JSON.stringify(refused.body).includes('first dm'), 'no earlier words without the record');
     const createdAt = (await h.db.get('SELECT created_at FROM dm_messages WHERE id = ?', [id])).created_at;
     await assert.rejects(() => require('../server/chat/dm').editMessage(conv, id, ann.id, 'too late', { now: millis(createdAt) + 86_400_001 }), (e) => e.status === 403);
     ws.close();

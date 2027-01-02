@@ -18,13 +18,13 @@ const go = async (method, p, { form = null, jar = null } = {}) => {
         headers: { accept: 'text/html', ...(method === 'POST' ? { origin: SITE, 'content-type': 'application/x-www-form-urlencoded' } : {}), ...(jar ? { cookie: jar } : {}) } });
     return { status: r.status, loc: r.headers.get('location') || '', text: await r.text() };
 };
-const sw = (log) => go('POST', '/logs/mine/room/rs/9747/log', { jar: owner, form: { log } });
+const sw = (log) => go('POST', '/logs/mine/room/kick/9747/log', { jar: owner, form: { log } });
 async function said(room, who, text, { live = null, ago = 20 } = {}) {
     const at = sqliteNow(-ago * 60e3);
     await db.run(`INSERT INTO relay_log (platform, external_channel, external_channel_name, username, username_key, message, sent_at, logged_at, via_stream_id)
-        VALUES ('rs', ?, ?, ?, ?, ?, ?, ?, ?)`, [room, `Room ${room}`, who, who.toLowerCase(), text, at, at, live ? live.stream : null]);
+        VALUES ('kick', ?, ?, ?, ?, ?, ?, ?, ?)`, [room, `Room ${room}`, who, who.toLowerCase(), text, at, at, live ? live.stream : null]);
     await db.run(`INSERT INTO chat_messages (stream_id, user_id, username, message, message_type, is_global, channel_user_id, timestamp, source_platform)
-        VALUES (?, NULL, ?, ?, 'chat', 0, ?, ?, 'rs')`, [live.stream, `[RS] ${who}`, text, live.id, at]);
+        VALUES (?, NULL, ?, ?, 'chat', 0, ?, ?, 'kick')`, [live.stream, `[Kick] ${who}`, text, live.id, at]);
 }
 const chat = (text, ago) => db.run(`INSERT INTO chat_messages (stream_id, user_id, username, message, message_type, is_global, channel_user_id, timestamp, subject_id)
     VALUES (?, ?, 'latealice', ?, 'chat', 0, ?, ?, ?)`, [A.stream, alice.id, text, A.id, sqliteNow(-ago * 60e3), alice.subject_id]);
@@ -38,9 +38,9 @@ t('boot: room 9747 (proven) is relayed into Live channel A, whose summary quotes
     aiClient = require('../server/ai/client');
     forgetRoom = require('../server/ai/forget-room');
     const mine = require('../server/archive/mine'), key = mine.newKey();
-    const { code } = await require('../server/archive/room-claims').createRoomClaims(h.db).issue({ subjectId: mine.ownerOfKey(key), platform: 'rs', name: 'DeskOwner' });
+    const { code } = await require('../server/archive/room-claims').createRoomClaims(h.db).issue({ subjectId: mine.ownerOfKey(key), platform: 'kick', name: 'DeskOwner' });
     const r = await h.http('POST', '/internal/chat/moderation', { token: h.serviceToken(['chat.moderation.write']),
-        body: { key: `log:${++n}`, action: 'relay-log', platform: 'rs', channel: '9747', channel_name: 'Room 9747', username: 'DeskOwner', message: code, owns_channel: true } });
+        body: { key: `log:${++n}`, action: 'relay-log', platform: 'kick', channel: '9747', channel_name: 'Room 9747', username: 'DeskOwner', message: code, owns_channel: true } });
     assert.strictEqual(r.status, 200, r.text);
     owner = `ov_logs_key=${key}`;
     await db.run('UPDATE relay_log SET sent_at = ?, logged_at = ?', [sqliteNow(-30 * 60e3), sqliteNow(-30 * 60e3)]);

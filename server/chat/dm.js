@@ -124,16 +124,20 @@ async function renameConversation(conversationId, name) {
 }
 
 /**
- * Get all conversations for a user with last message preview and unread count.
+ * Get all conversations for a user with last message preview and unread count. While the person hides what messages
+ * say (server/chat/dm-cover.js: live, or always) the last line is not read at all: last_message is null and every row
+ * has covered: true, so no list made from it can carry the words. `peek`: the person pressed the eye at the head of
+ * their list, which shows the last lines for 15 seconds (public/web/chat.js startEye).
  */
-async function getConversations(userId) {
-    return await db.all(`
+async function getConversations(userId, { peek = false } = {}) {
+    const covered = !peek && (await require('./dm-cover').stateOf(userId)).on;
+    const rows = await db.all(`
         SELECT
             c.id,
             c.name,
             c.is_group,
             c.updated_at,
-            (SELECT dm.message FROM dm_messages dm WHERE dm.conversation_id = c.id ORDER BY dm.created_at DESC LIMIT 1) AS last_message,
+            ${covered ? 'NULL' : '(SELECT dm.message FROM dm_messages dm WHERE dm.conversation_id = c.id ORDER BY dm.created_at DESC LIMIT 1)'} AS last_message,
             (SELECT dm.sender_id FROM dm_messages dm WHERE dm.conversation_id = c.id ORDER BY dm.created_at DESC LIMIT 1) AS last_sender_id,
             (SELECT dm.created_at FROM dm_messages dm WHERE dm.conversation_id = c.id ORDER BY dm.created_at DESC LIMIT 1) AS last_message_at,
             (SELECT COUNT(*) FROM dm_messages dm WHERE dm.conversation_id = c.id AND ${unreadFor('dm', 'p')}) AS unread_count
@@ -142,6 +146,8 @@ async function getConversations(userId) {
         ORDER BY
             COALESCE((SELECT dm.created_at FROM dm_messages dm WHERE dm.conversation_id = c.id ORDER BY dm.created_at DESC LIMIT 1), c.created_at) DESC
     `, [userId]);
+    if (covered) for (const r of rows) r.covered = true;
+    return rows;
 }
 
 /**

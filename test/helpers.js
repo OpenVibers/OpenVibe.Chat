@@ -145,6 +145,8 @@ async function boot({ env = {} } = {}) {
     // The person's friends on the Network (plan §AB.51): subject -> the subjects they are mutual
     // friends with, and the names Network gives for a subject (identity resolve).
     const netFriends = { circle: new Map(), names: new Map(), calls: [], down: false };
+    // Known in stream chats (Network server/identity/in-chats.js): '<platform>:<id>' -> subject, linked and shown only.
+    const netChatters = { people: new Map(), calls: [] };
     netIdentity.userId = (subject) => {
         const key = String(subject || '');
         if (!netIdentity.ids.has(key)) netIdentity.ids.set(key, 4000 + netIdentity.ids.size + 1);
@@ -223,6 +225,16 @@ async function boot({ env = {} } = {}) {
             netFriends.calls.push(subject);
             return res.end(JSON.stringify({ subject, friends: netFriends.circle.get(subject) || [] }));
         }
+        if (req.url === '/internal/identity/chatters') {
+            const v = serviceAuth2(req.headers.authorization);
+            if (!v.ok) { res.statusCode = 401; return res.end(JSON.stringify({ error: v.code })); }
+            if (!(v.claims.cap || []).includes('identity.subject.resolve')) { res.statusCode = 403; return res.end(JSON.stringify({ error: 'capability.denied' })); }
+            let body = {}; try { body = JSON.parse(raw || '{}'); } catch { body = {}; }
+            netChatters.calls.push(body);
+            const people = {};
+            for (const id of (Array.isArray(body.ids) ? body.ids : [])) if (netChatters.people.has(`${body.platform}:${id}`)) people[id] = netChatters.people.get(`${body.platform}:${id}`);
+            return res.end(JSON.stringify({ people }));
+        }
         if (req.url === '/internal/identity/resolve-batch') {
             const v = serviceAuth2(req.headers.authorization);
             if (!v.ok) { res.statusCode = 401; return res.end(JSON.stringify({ error: v.code })); }
@@ -272,6 +284,7 @@ async function boot({ env = {} } = {}) {
         users: new Map(),          // id → projection row
         tokens: new Map(),         // token → { userId, apiScopes? }
         streams: new Map(),        // id → stream row
+        liveNow: null,             // GET /internal/live-now/:subject: null = Live without the read (404), else subject → answer
         managed: new Map(),
         channels: new Map(),       // id → { id, user_id, title }
         policies: new Map(),       // channelId → { settings, moderator_ids }
@@ -283,6 +296,7 @@ async function boot({ env = {} } = {}) {
         settings: { tts_enabled: true, tts_per_user_voices: true, gif_tenor_api_key: '' },
         decor: new Map(),          // userId → { cosmetic, tag }
         onDecor: null,             // async (ids) => 'fail' | void: hold or fail a /decor read
+        activeHold: null,          // async (rows) => void: GET /streams/active answers its snapshot (taken on arrival) after it
         anon: new Map(),           // ip → { num, first_seen }
         effects: [],               // { name, body }
         down: false,               // Live refuses: every connection is dropped at once
@@ -354,7 +368,13 @@ async function boot({ env = {} } = {}) {
             }
             const withPublic = (s) => ({ ...s });
             if (q === '/streams') return send(200, { rows: pageOf(live.streams).map(withPublic) });
-            if (q === '/streams/active') return send(200, { rows: [...live.streams.values()].filter((s) => s.is_live).map(withPublic) });
+            if (q === '/streams/active') {
+                // The snapshot is taken as the read arrives; a test may hold the answer (live.activeHold(rows), awaited) to
+                // see what a read that began before a stream went live leaves behind.
+                const rows = [...live.streams.values()].filter((s) => s.is_live).map(withPublic);
+                if (live.activeHold) await live.activeHold(rows);
+                return send(200, { rows });
+            }
             if ((m = /^\/streams\/(\d+)$/.exec(q))) {
                 const s = live.streams.get(Number(m[1]));
                 if (!s) return send(200, { stream: null });
@@ -390,6 +410,13 @@ async function boot({ env = {} } = {}) {
                 return send(404, { error: 'No such clip' });
             }
             return send(404, { error: `no context ${q}` });
+        }
+        if (p.startsWith('/internal/live-now/')) {
+            if (!live.liveNow) return send(404, { error: 'not found' });
+            const bad = verify(req, 'live.live_now.read');
+            if (bad) return send(403, { error: bad });
+            const a = live.liveNow.get(decodeURIComponent(p.slice('/internal/live-now/'.length)));
+            return send(200, { openvibe: false, twitch: null, kick: null, youtube: null, since: null, ...(a || {}) });
         }
         if (p.startsWith('/internal/chat-effects/')) {
             const name = p.slice('/internal/chat-effects/'.length);
@@ -506,6 +533,7 @@ async function boot({ env = {} } = {}) {
         setTerms(doc) { netTerms.doc = doc; },
         netIdentity,
         netFriends,
+        netChatters,
         userSeq: 0,
         /** Add a Live user (projection row) with a browser token; returns { id, token, ...row }. */
         addUser(username, { role = 'user', subject = null, created_at = sqliteNow(-30 * 86400e3), apiScopes = null, is_owner = 0, display_name = null } = {}) {

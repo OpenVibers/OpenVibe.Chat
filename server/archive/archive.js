@@ -41,7 +41,7 @@ const { archivePageQuery, archiveDaysQuery, readArchiveNeighbours } = require('.
  * nor group a guest's history.
  *
  * Relay log (12-19, the owner: every public relay message, "even if the relay user is banned or blocked"):
- * relay_log rows are messages people sent in public on an outside platform (RobotStreamer, Twitch, Kick,
+ * relay_log rows are messages people sent in public on an outside platform (Twitch, Kick,
  * YouTube), logged where they were sent. They are their own source (refs 'l<id>', scope 'relay'), shown by
  * platform and platform channel; hidden or banned on OpenVibe does not remove them. Relay copies in
  * global chat stay in the chat branch as before; the log holds the relayed stream chat the archive never had,
@@ -235,7 +235,8 @@ function createChatArchive(db, { pageQuery = archivePageQuery, daysQuery = archi
     const LOG_ON = `NOT EXISTS (SELECT 1 FROM archive_name_offs nf WHERE nf.platform = rl.platform AND nf.name_key = COALESCE(rl.sender_key, rl.username_key)
             AND (${offDuring('rl.sent_at')} OR ${offDuring('rl.logged_at')})) AND ${roomOn('rl')}`;
     const LOG_KEPT = 'rl.archive_removed_at IS NULL';
-    const LOG_PLACE = `rl.platform IN ('rs', 'twitch', 'kick', 'youtube') AND ${LOG_ON}`;
+    // Every platform's lines (server/chat/platforms.js: each is logged as its one id), never a removed platform's left behind.
+    const LOG_PLACE = `rl.platform NOT IN (${require('../db/frozen-rs').NAMES.map((n) => `'${n}'`).join(', ')}) AND ${LOG_ON}`;
     const LOG_PUBLIC = `${LOG_KEPT} AND ${LOG_PLACE}`;
 
     function authorOf(row) {

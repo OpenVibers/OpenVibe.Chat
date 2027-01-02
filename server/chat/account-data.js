@@ -109,6 +109,10 @@ const EXPORTS = [
     ['dm_view_defaults.json', `SELECT kind, view FROM dm_view_defaults WHERE user_id = ANY(@ids) LIMIT ${LIMIT}`],
     ['dm_view_preferences.json', `SELECT conversation_id, view, updated_at FROM dm_view_preferences WHERE user_id = ANY(@ids) ORDER BY updated_at DESC LIMIT ${LIMIT}`],
     ['dm_link_preview_settings.json', `SELECT enabled, updated_at FROM dm_link_preview_settings WHERE user_id = ANY(@ids) LIMIT ${LIMIT}`],
+    ['dm_cover_settings.json', `SELECT mode, updated_at FROM dm_cover_settings WHERE user_id = ANY(@ids) LIMIT ${LIMIT}`],
+    // One chat everywhere (migration 0182): their streams' switch, and "Keep mine on OpenVibe".
+    ['one_chat_settings.json', `SELECT enabled, anons, ban_once, updated_at FROM one_chat_settings WHERE channel_user_id = ANY(@ids) LIMIT ${LIMIT}`],
+    ['one_chat_keep_mine.json', `SELECT since FROM one_chat_keep_home WHERE user_id = ANY(@ids) LIMIT ${LIMIT}`],
     ['inboxes_owned.json', `SELECT * FROM inboxes WHERE owner_subject = ANY(@s) OR owner_id = ANY(@ids) ORDER BY created_at DESC LIMIT ${LIMIT}`],
     ['inbox_memberships.json', `SELECT * FROM inbox_members WHERE user_id = ANY(@ids) LIMIT ${LIMIT}`],
     ['inbox_replies.json', `SELECT * FROM inbox_messages WHERE author = 'agent' AND author_user_id = ANY(@ids) ORDER BY id DESC LIMIT ${LIMIT}`],
@@ -201,6 +205,10 @@ const ERASE_FIRST = [
     ['relay_room_claims', 'DELETE FROM relay_room_claims WHERE subject_id = ANY(@s)'],
     [null, 'DELETE FROM chat_speech_allowance WHERE subject = ANY(@s)'],
     [null, 'DELETE FROM channel_send_receipts WHERE user_id = ANY(@ids) OR channel_user_id = ANY(@ids)'],
+    // Their lines One chat everywhere put on Twitch, Kick or YouTube are taken back there (one-chat-out.js flush tells
+    // OpenRestream; the rows hold no words). Locked first, so an offer of one of them in flight is seen, or sees them gone.
+    [null, 'SELECT id FROM chat_messages WHERE subject_id = ANY(@s) OR user_id = ANY(@ids) FOR UPDATE'],
+    [null, 'UPDATE one_chat_out SET deleted_at = @now WHERE deleted_at IS NULL AND message_id IN (SELECT id FROM chat_messages WHERE subject_id = ANY(@s) OR user_id = ANY(@ids))'],
     ['messages', 'DELETE FROM chat_messages WHERE subject_id = ANY(@s) OR user_id = ANY(@ids)'],
     ['room_messages', 'DELETE FROM room_messages WHERE subject_id = ANY(@s) OR user_id = ANY(@ids)'],
     ['direct_messages', 'DELETE FROM dm_messages WHERE sender_subject_id = ANY(@s) OR sender_id = ANY(@ids)'],
@@ -255,6 +263,8 @@ const ERASE_AFTER_ROOMS = [
     ['dm_view_defaults', 'DELETE FROM dm_view_defaults WHERE user_id = ANY(@ids)'],
     ['dm_view_preferences', 'DELETE FROM dm_view_preferences WHERE user_id = ANY(@ids)'],
     ['dm_link_preview_settings', 'DELETE FROM dm_link_preview_settings WHERE user_id = ANY(@ids)'],
+    ['dm_cover_settings', 'DELETE FROM dm_cover_settings WHERE user_id = ANY(@ids)'],
+    ['one_chat_keep_mine', 'DELETE FROM one_chat_keep_home WHERE user_id = ANY(@ids)'],
     // Support inboxes (server/inbox/inbox.js): the inboxes they own go with every conversation in them; in others,
     // their replies stay for the visitor without their name, and their place on the team goes.
     [null, 'DELETE FROM inbox_translations WHERE message_id IN (SELECT m.id FROM inbox_messages m JOIN inbox_conversations c ON c.id = m.conversation_id JOIN inboxes i ON i.id = c.inbox_id WHERE i.owner_subject = ANY(@s) OR i.owner_id = ANY(@ids))'],
@@ -303,6 +313,7 @@ const ERASE_CHANNEL = [
     ['sounds', 'DELETE FROM channel_sounds WHERE created_by_subject_id = ANY(@s) OR created_by = ANY(@ids)'],
     ['channel_stats', 'DELETE FROM stream_first_chats WHERE channel_user_id = ANY(@ids)'],
     ['help_notices', 'DELETE FROM chat_help_notices WHERE channel_user_id = ANY(@ids)'],
+    ['one_chat_settings', 'DELETE FROM one_chat_settings WHERE channel_user_id = ANY(@ids)'],
     ['audio_requests', 'DELETE FROM audio_requests WHERE channel_user_id = ANY(@ids)'],
     ['live_mirror', 'DELETE FROM ctx_channels WHERE user_id = ANY(@ids)'],
     ['live_mirror', 'DELETE FROM ctx_streams WHERE user_id = ANY(@ids)'],
@@ -335,7 +346,7 @@ const COVERAGE = Object.freeze({
         ...by(['user_id', 'contact_id'], 'dm_contacts'),
         ...by(['user_id'], 'chat_server_members', 'chat_command_poll_votes', 'chat_command_reminders',
             'ctx_channels', 'ctx_managed_streams', 'ctx_streams',
-            'dm_view_defaults', 'dm_view_preferences', 'dm_link_preview_settings', 'emotes',
+            'dm_view_defaults', 'dm_view_preferences', 'dm_link_preview_settings', 'dm_cover_settings', 'emotes',
             'person_chat_memory', 'person_chat_memory_settings', 'inbox_members', 'pending_ip_messages', 'room_members',
             'global_reads', 'agent_room_poll_votes', 'room_message_reactions', 'chat_activity_notifications'),
         ...by(['created_by'], 'room_hooks'),
@@ -356,6 +367,9 @@ const COVERAGE = Object.freeze({
         ...by(['subject_id'], 'chat_ai_summaries', 'chat_timeline_events'),
         // Where the profile job last found nothing of theirs it may use (migration 0155): exported and erased.
         ...by(['user_id'], 'chat_ai_user_checks'),
+        // One chat everywhere (migration 0182): a streamer's switch, and a person's "Keep mine on OpenVibe".
+        ...by(['channel_user_id'], 'one_chat_settings'),
+        ...by(['user_id'], 'one_chat_keep_home'),
         // The servers, room memory, feeds and support inboxes they own or wrote: exported and erased.
         ...by(['owner_subject', 'owner_id'], 'chat_servers', 'feeds', 'inboxes'),
         ...by(['learned_by', 'source_subjects'], 'room_memory'),
@@ -405,7 +419,7 @@ const STATEMENTS = Object.freeze([...EXPORTS, ...ERASE_FIRST, ...ERASE_AFTER_ROO
 
 async function erase(d, subjects) {
     const ids = await liveIds(d, subjects);
-    const p = { s: subjects, ids, persons: [...new Set([...subjects.map((s) => `u:${s}`), ...ids.map((id) => `u:${id}`)])], authors: subjects.map((s) => `user:${s}`) };
+    const p = { s: subjects, ids, persons: [...new Set([...subjects.map((s) => `u:${s}`), ...ids.map((id) => `u:${id}`)])], authors: subjects.map((s) => `user:${s}`), now: Date.now() };
     const erased = {}; const retained = {};
     const clearOwners = [];   // the refs Media's bindings of which end here: queued in the transaction (migration 0164)
     const add = (o, k, n) => { if (k && n) o[k] = (o[k] || 0) + n; };

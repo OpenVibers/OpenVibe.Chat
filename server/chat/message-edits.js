@@ -98,6 +98,9 @@ async function edit(id, user, text, { now = Date.now(), ip = null } = {}) {
         const meta = await db.get('SELECT metadata FROM chat_messages WHERE id = ? FOR UPDATE', [id]);
         const changed = await db.run(`UPDATE chat_messages SET edit_history = edit_history || jsonb_build_array(jsonb_build_object('message', message, 'mentions', mentions, 'edited_at', COALESCE(edited_at, timestamp))), message = ?, card = ?, edited_at = ?, mentions = ?::jsonb, is_filtered = ?, metadata = ?, held = CASE WHEN held IN ('ok', 'room', 'room-sender') THEN NULL ELSE held END WHERE id = ? AND ${wasHeld ? db.heldSql() : 'is_deleted = 0'}`, [message, linkCards.toJson(card), editedAt, mentions.length ? JSON.stringify(mentions) : null, isFiltered, db.withoutTranslation(meta ? meta.metadata : null), id]);
         if (!changed.changes) throw error(404, 'No such message');
+        // A copy One chat everywhere put on Twitch, Kick or YouTube keeps the old words, and those platforms cannot change
+        // a line: it is taken back there (one-chat-out.js flush), in this write, under the row's lock its offer waits on.
+        await require('./one-chat-out').takeBack([Number(id)], now);
         await linkPreviews.replaceForEdit('chat', id);
         // Held where it was said: nobody else hears of the new words, only that the line is gone.
         if (why) { if (!wasHeld) await db.holdLines([Number(id)], why); } else await outbox.emit({ event_type: 'chat.message.edited', visibility: 'public', actorSubject: row.subject_id || await db.subjectFor(user.id), subject: { type: 'chat_message', id: String(id) }, payload: { message_id: Number(id), room: row.stream_id || row.channel_user_id ? { type: 'channel', channel_user_id: row.channel_user_id || null, stream_id: row.stream_id || null } : { type: 'global' }, user_subject: row.subject_id || await db.subjectFor(user.id), text: message.slice(0, 2000), edited_at: editedAt, card: card || null } });
@@ -107,8 +110,10 @@ async function edit(id, user, text, { now = Date.now(), ip = null } = {}) {
     linkPreviews.schedule({ scope: 'chat', messageId: Number(id), text: message, onReady: async (embeds) => {
         const server = require('./chat-server');
         const frame = { type: 'chat_embeds', id: Number(id), embeds };
-        if (row.stream_id || row.channel_user_id) await server.broadcastToChannelRoom(row.channel_user_id, row.stream_id, frame);
-        if (globalShown || why) await server.broadcastGlobal(frame, why ? { held: { why, user_id: row.user_id, anon_id: null } } : {});
+        const room = row.stream_id || row.channel_user_id ? { channelUserId: row.channel_user_id, streamId: row.stream_id } : null;
+        const held = why ? { held: { why, user_id: row.user_id, anon_id: null } } : {};
+        if (room) await server.broadcastToChannelRoom(row.channel_user_id, row.stream_id, frame, held);
+        if (globalShown || why) await server.broadcastGlobal(frame, { ...held, ...(why && room ? { room } : {}) });
     } });
     await require('./reply-ref').hydrateRows([row]);
     const ref = row.reply_to;

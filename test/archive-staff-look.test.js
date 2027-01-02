@@ -19,7 +19,7 @@ t('boot', async () => {
     const db = require('../server/db/database');
     plain = h.addUser('plainperson', { role: 'user' });
     staff = h.addUser('staffperson', { role: 'admin' });
-    const say = (message, sentAt, channelName = 'Desk Stream') => db.logRelayMessage({ platform: 'rs', channel: '9747', channelName, username: '[RS] LoudFan', message, sentAt });
+    const say = (message, sentAt, channelName = 'Desk Stream') => db.logRelayMessage({ platform: 'kick', channel: '9747', channelName, username: '[Kick] LoudFan', message, sentAt });
     await say('the line before', '2026-12-20T23:58:00Z');
     await say('orchid <b>quoted</b> line', '2026-12-21T00:02:00Z');
     await say('the line after', '2026-12-21T00:03:00Z', 'Another Title');
@@ -27,7 +27,7 @@ t('boot', async () => {
 });
 
 t('staff read the pages; a visitor and an ordinary account find nothing there', async () => {
-    for (const path of ['/logs', '/logs/relay/rs/2026-12-21', `/logs/m/${ref}`, '/logs/u/LoudFan?platform=rs', '/logs/search?q=orchid', '/logs/sitemap.xml']) {
+    for (const path of ['/logs', '/logs/relay/kick/2026-12-21', `/logs/m/${ref}`, '/logs/u/LoudFan?platform=kick', '/logs/search?q=orchid', '/logs/sitemap.xml']) {
         assert.strictEqual((await get(path, staff)).status, 200, `staff open ${path}`);
         for (const [who, person] of [['a visitor', null], ['an ordinary account', plain]]) {
             const r = await get(path, person);

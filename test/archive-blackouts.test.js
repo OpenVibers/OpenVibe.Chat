@@ -15,18 +15,18 @@ const go = async (method, path, { who = null, form = null, origin = SITE } = {})
         headers: { accept: 'text/html', ...(origin && method === 'POST' ? { origin } : {}), ...(form ? { 'content-type': 'application/x-www-form-urlencoded' } : {}), ...(who ? { cookie: `ov_token=${who.token}`, authorization: `Bearer ${who.token}` } : {}) } });
     return { status: r.status, loc: r.headers.get('location') || '', robots: r.headers.get('x-robots-tag') || '', text: await r.text() };
 };
-const places = () => [`/logs/m/${ref}`, '/logs/relay/rs/2026-12-21', '/logs/relay/rs/9747/2026-12-21', '/logs/u/LoudFan?platform=rs', '/logs/search?q=orchid',
+const places = () => [`/logs/m/${ref}`, '/logs/relay/kick/2026-12-21', '/logs/relay/kick/9747/2026-12-21', '/logs/u/LoudFan?platform=kick', '/logs/search?q=orchid',
     '/api/v1/archive/messages?scope=relay', `/api/v1/archive/messages/${ref}`, '/api/v1/archive/search?scope=relay&q=orchid'];
 
 t('boot', async () => {
     h = await boot({ env: { CHAT_WEB_URL: SITE, CHAT_ARCHIVE_PAGES: '1' } });
     const db = require('../server/db/database');
     admin = h.addUser('boss', { role: 'admin' }); mod = h.addUser('modperson', { role: 'global_mod' }); plain = h.addUser('plainperson', { role: 'user' });
-    const say = (message, at, username = '[RS] LoudFan', channelName = 'Desk Stream') => db.logRelayMessage({ platform: 'rs', channel: '9747', channelName, username, message, sentAt: `2026-12-21T00:0${at}:00Z` });
+    const say = (message, at, username = '[Kick] LoudFan', channelName = 'Desk Stream') => db.logRelayMessage({ platform: 'kick', channel: '9747', channelName, username, message, sentAt: `2026-12-21T00:0${at}:00Z` });
     await say('orchid you alex Quillfeather', 1);
     await say('see www.QUILLFEATHER.example orchid', 2);
     await say("orchid at the Baker’s   Street house", 3);
-    await say('nothing private in this orchid', 4, '[RS] quillfeather_fan', 'Quillfeather watch');
+    await say('nothing private in this orchid', 4, '[Kick] quillfeather_fan', 'Quillfeather watch');
     ref = `l${(await db.get("SELECT id FROM relay_log WHERE message LIKE 'orchid you%'")).id}`;
 });
 
@@ -53,7 +53,7 @@ t('covered everywhere at once, in any case and inside a longer word; the lines s
     }
     const line = (await go('GET', `/logs/m/${ref}`)).text;
     assert.ok(line.includes('orchid you alex <span class="ov-logs-black" role="img" aria-label="covered"'), 'drawn as a bar with a name');
-    assert.ok(!(await go('GET', '/logs/relay/rs/2026-12-21')).text.includes('/logs/u/%E2%96%88'), 'a covered name is not a link');
+    assert.ok(!(await go('GET', '/logs/relay/kick/2026-12-21')).text.includes('/logs/u/%E2%96%88'), 'a covered name is not a link');
     const list = (await go('GET', '/logs/blackouts', { who: admin })).text;
     assert.strictEqual((list.match(/\/delete"/g) || []).length, 2, 'the same word in capitals is one entry');
 });

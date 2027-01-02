@@ -156,7 +156,7 @@ before changing behaviour.** Browser JavaScript does not change; nginx routes th
     A name with no `relay_users` row yet gets one carrying the removal, the job never reads a line taken out
     of the log, and migration 0120 forgets the names whose lines were taken out before 0119.
     The name is the log's key as it is (a name may itself start with "[YT] "; only a chat copy's own label comes off),
-    the cutoff holds for every spelling of the platform's rows (`youtube` and `yt`, `rs` and `robotstreamer`), and the
+    the cutoff holds for every spelling of the platform's rows (`youtube` and `yt`), and the
     chat copy of a log line taken out is never read, also one that lands after the removal.
   - **Person chat memory** (`server/ai/person-memory.js`) is a separate default-off worker
     (`CHAT_PERSON_MEMORY_ENABLED=1`). It summarizes new messages into channel day records,
@@ -178,7 +178,14 @@ before changing behaviour.** Browser JavaScript does not change; nginx routes th
     on the name's page there: private answers `insight: null` to everybody but the owner signed in, off deletes it and the AI
     makes no more, and back from off it reads only the lines said after (`server/ai/relay-notes.js`). While off, the Global,
     room and channel summaries leave its lines out too, the way they leave out a person who turned AI off, and back from off
-    they read only what it said after (`sharedRows`, through `consent.roomRows`).
+    they read only what it said after (`sharedRows`, through `consent.roomRows`). Turning it off also takes the words the
+    Global and channel summaries already kept of its lines out of their overview, memory and timeline, in the same
+    transaction (`forgetShared`: its lines of the last 14 days, those in a channel summary's window, and older lines a
+    timeline event cites), and the channel discovery does not count its lines, so a channel where only Off names talk is
+    not picked before the others. A channel or room write that began before the Off drops what was taken out of the summary
+    since it read it from the moments it adds (`forgetWords.takenOut`), and keeps the moments the summary still holds (one
+    sharing a removed moment's detail stays), and a name turned off before this release is done once at boot
+    (`relayNotes.catchUp`, migration 0177).
     A line taken out of the public log (a removal request a moderator approves, or a proven name at `/logs/mine`) leaves
     the global, channel and room summaries that quote it, their timeline events and the room's memory entries, in the same
     transaction; the job never reads it again, also after it is put back, nor a relayed line's chat copy that lands later
@@ -196,7 +203,7 @@ before changing behaviour.** Browser JavaScript does not change; nginx routes th
     `node scripts/forget-hard-moments.js --since 2026-12-01` counts them (ids and scopes, no text), `--apply` takes them out.
     The person whose room it is hears it at once (`server/chat/help-notice.js`): every line typed in a stream's or a
     channel's chat goes past the same text check on arrival, whatever becomes of the line, with the pair rule over the same
-    person's last lines. Lines that come over a relay or a bridge (RobotStreamer, Twitch, Kick, YouTube: the bridge's copy
+    person's last lines. Lines that come over a relay or a bridge (Twitch, Kick, YouTube: the bridge's copy
     on `/internal/chat/messages` and the log's line on `relay-log`) count too, as the person's on that platform in the
     stream's owner's room; the notice names the platform (`who.platform`, `who.platform_name`), and the same message seen
     twice (bridge and log) is one line. A bot's, the AI's or an integration's (API token) own lines never raise one. A line
@@ -867,6 +874,36 @@ written by creators, so nothing else of it passes and clients render both as tex
   nobody gets a badge. The client is vendored from OpenVibe.VIP (`server/vip/vip-client.js`, copied
   at VIP 2accbeb) until VIP publishes a tag to pin.
 
+### Show chat in my language
+
+Off until `CHAT_READER_TRANSLATION=1`. Then Global's toolbar has the reader's own switch, "Show chat in my language"
+(kept in the browser, so an anon has it too; shown when the browser speaks one of the 20 languages of
+`server/inbox/translate.js`). Each line is drawn as it was said at once; `public/web/chat.js` asks
+`POST /api/chat/translations { lang, ids }` (50 ids at most, signed in or not) for the lines it drew, and a translation
+that changes the words takes their place softly. The mark after it shows the original, one press. An edited line is
+asked again. Lines of every platform count: a relay line is a chat line.
+
+- **Only public lines:** a chat line that is not deleted, held, filtered or expired, not in an unlisted stream, not a
+  hidden relay name (`server/chat/reader-translate.js`).
+- **Kept:** once for each line and language (`chat_line_translations`, migration 0180, with a hash of the words; it
+  goes with its line), so the next reader pays nothing.
+- **Without a model:** a line of only names, links, emotes, numbers and chat words (`gg`, `lol`, `KEKW`); a short common
+  line from the phrasebook (hi, hello, thanks, good morning, good night, welcome, bye, in 10 languages); the translation
+  Live already made into that language.
+- **Names, links and emotes untouched:** they go to the model as `⟦n⟧` and come back as they were. An answer that lost
+  or doubled one is not used.
+- **A model only where the streamer wants it:** `reader_translation` on the channel's moderation settings (owner only,
+  off by default; `PUT /api/chat/channels/:id/moderation { reader_translation: true }`). The cheap model first
+  (`CHAT_READER_TRANSLATION_MODEL`, `openvibe/cheapest`), the standard `chat.member.turn` only when the cheap answer was
+  not usable. Each attempt counts against the stream's budget (`chat_translation_budgets`):
+  `CHAT_READER_TRANSLATIONS_PER_STREAM` (2000) for each stream, a channel off stream for each UTC day. Global's own
+  lines get `CHAT_READER_TRANSLATIONS_GLOBAL_PER_DAY` (0: the free paths only).
+- **Only what everybody sees:** a line that is not shown in the room is not translated for anybody who asks by its id.
+- **The switch decides:** a kept translation is answered only while the streamer's `reader_translation` is on.
+- **For a service:** `POST /internal/chat/translations { lang, ids }` (capability `chat.translation.read`, proposed in
+  `docs/capabilities-proposal/`) gives the same answer, so OpenRestream can send a line on to a platform in the language
+  the streamer picked for it. A line it has no translation of goes as it was said.
+
 ### Chat preferences
 
 `GET /api/chat/preferences` and `PUT /api/chat/preferences { preferences: { … } }` (a patch; `null`
@@ -1130,7 +1167,7 @@ left OpenVibe.Sites, and this repository's vhost serves it.
 Part of the [OpenVibe network](https://openvibe.network). Built in the open by [OpenVibers](https://github.com/OpenVibers).
 
 <!-- versions:start -->
-- openvibe-contracts: v0.522.0
-- openvibe-sdk: v0.266.0
-- openvibe-shared: v4.588.0
+- openvibe-contracts: v0.526.0
+- openvibe-sdk: v0.273.0
+- openvibe-shared: v4.602.0
 <!-- versions:end -->

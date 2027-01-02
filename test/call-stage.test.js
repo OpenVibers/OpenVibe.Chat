@@ -41,8 +41,13 @@ function runCallPage(page) {
         createTextNode: (text) => ({ textContent: text }),
         querySelector: () => null, addEventListener() {}, body: node('body'),
     };
+    // A window that keeps its listeners, so a test can count what call.js puts on it and takes off (beforeunload).
+    const listeners = {};
+    const win = { __OV_PAGE: { chat: page }, RTCPeerConnection, WebSocket,
+        addEventListener(ev, fn) { (listeners[ev] = listeners[ev] || new Set()).add(fn); },
+        removeEventListener(ev, fn) { if (listeners[ev]) listeners[ev].delete(fn); } };
     const ctx = {
-        window: { __OV_PAGE: { chat: page }, RTCPeerConnection, WebSocket, addEventListener() {} },
+        window: win,
         WebSocket, RTCPeerConnection,
         navigator: { mediaDevices: { getUserMedia: async () => {
             const audio = { kind: 'audio', enabled: true, stopped: false, stop() { this.stopped = true; } };
@@ -55,7 +60,7 @@ function runCallPage(page) {
         setTimeout: () => 0, clearTimeout: () => {}, setInterval: () => 0, clearInterval: () => {},
     };
     vm.runInNewContext(fs.readFileSync(path.join(__dirname, '..', 'public', 'web', 'call.js'), 'utf8'), ctx);
-    return { byId, sockets, connections, peers, mics };
+    return { byId, sockets, connections, peers, mics, guards: () => (listeners.beforeunload ? listeners.beforeunload.size : 0) };
 }
 const tick = () => new Promise((r) => setImmediate(r));
 const tileOf = (s, name) => s.byId['oc-call-people'].children.find((li) => li.children[1] && li.children[1].children[1].textContent.startsWith(name));
@@ -71,12 +76,14 @@ const tileOf = (s, name) => s.byId['oc-call-people'].children.find((li) => li.ch
     const btn = (id) => bar.children.find((b) => b.id === id);
     assert.strictEqual(btn('oc-call-devices-btn').attrs['aria-label'], 'Microphone, speaker and camera');
 
+    assert.strictEqual(s.guards(), 0, 'before joining: no beforeunload guard');
     // Joined a camera call with Bob in it: tiles, the bar, the camera button.
     s.byId['oc-call-join'].handlers.click();
     await tick(); await tick();
     const call = s.sockets.find((x) => /\/ws\/call/.test(x.url));
     call.onmessage({ data: JSON.stringify({ type: 'welcome', peerId: 'p1', callMode: 'mic+cam', participants: [{ peerId: 'p1', displayName: 'Alice' }, { peerId: 'p2', displayName: 'Bob', cameraOff: true }] }) });
     assert.strictEqual(bar.hidden, false, 'joined: the bar shows');
+    assert.strictEqual(s.guards(), 1, 'joined: one beforeunload guard on the window');
     assert.deepStrictEqual(JSON.parse(JSON.stringify(s.connections)), [{
         iceServers: [{ urls: 'turn:relay.test:3478', username: 'u', credential: 'c' }], iceTransportPolicy: 'relay',
     }], 'the real call client passes only TURN and never enables a direct transport');
@@ -131,5 +138,6 @@ const tileOf = (s, name) => s.byId['oc-call-people'].children.find((li) => li.ch
     s.byId['oc-call-leave'].handlers.click();
     assert.strictEqual(bar.hidden, true);
     assert.doesNotMatch(s.byId['oc-call-people'].className, /\boc-tiles\b/);
+    assert.strictEqual(s.guards(), 0, 'left: the beforeunload guard is taken off the window');
     console.log('✅ call stage test passed');
 })().catch((e) => { console.error(e); process.exit(1); });

@@ -50,6 +50,7 @@ if (process.env.OV_SKIP_BROWSER === '1' || !b.findChrome()) {
         const made = await servers.create(h.live.users.get(ann.id), { name: `Voice Strip Club ${Date.now() % 100000}` });
         slug = made.slug;
         await servers.createChannel(await servers.bySlug(slug), h.live.users.get(ann.id), { name: 'Afterparty', kind: 'voice' });
+        await servers.createChannel(await servers.bySlug(slug), h.live.users.get(ann.id), { name: 'Planning', kind: 'text' });
         await servers.createChannel(await servers.bySlug(slug), h.live.users.get(ann.id), { name: 'Quarterly planning retrospective room!!', kind: 'voice' });
 
         // --- HTTP/page shape -------------------------------------------------------------
@@ -207,6 +208,15 @@ if (process.env.OV_SKIP_BROWSER === '1' || !b.findChrome()) {
             }
             assert.strictEqual(await page.evaluate("document.querySelector('.oc-app').dataset.ocPanel"),'main');
             assert.deepStrictEqual(await counter(),[1,1],'provisional welcome and signed-in role use one socket and one ICE lookup');
+            assert.strictEqual(await page.evaluate("typeof window.OVChatTextRoom"), "object", "the nested composer did not prevent room startup");
+            // Change the text room through the real sidebar with the fake-media call already joined.
+            await page.evaluate("window.joinedStrip = document.getElementById('oc-call-strip'); true");
+            if (width === 390) await click('.oc-tolist');
+            await click('.oc-side a[data-oc-text-channel][href$="/planning"]');
+            await wait(`location.pathname.endsWith('/planning') && document.querySelector('iframe.oc-text-pane-frame:not([hidden])')?.contentWindow?.OVChatTextRoom && !!document.querySelector('iframe.oc-text-pane-frame').contentDocument.querySelector('#oc-input')`, 'new text room client and composer mounted');
+            assert.ok(await page.evaluate("joinedStrip === document.getElementById('oc-call-strip') && !joinedStrip.hidden && document.querySelector('#oc-call-status').textContent === 'You are in the call.'"), 'original strip remains joined');
+            assert.deepStrictEqual(await counter(),[1,1],'text navigation did not restart the call');
+
             assert.ok(await page.evaluate(`(() => {
                 const controls=[...document.querySelectorAll('.oc-call-bar button:not([hidden])'),...[...document.querySelectorAll('.oc-voice-bar button[data-oc-voice-join]')]];
                 return controls.length>=6 && document.documentElement.scrollWidth===innerWidth && controls.every(b=>b.getBoundingClientRect().height>=44 && b.getBoundingClientRect().width>=44);

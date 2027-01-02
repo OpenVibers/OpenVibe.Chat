@@ -64,7 +64,9 @@ t('the first answer carries the newest public lines, newest first, under one sea
     assert.deepStrictEqual([...order].sort((a, b) => a - b), order, 'newest first');
     assert.strictEqual((r.own.match(/<form /g) || []).length, 1, 'one form');
     assert.ok(r.own.includes('data-ov-searchbox="/logs/suggest"'), 'the shared search box, which offers names');
-    for (const label of ['Everywhere', 'OpenVibe', 'RobotStreamer', 'Twitch', 'Kick', 'YouTube']) assert.ok(r.own.includes(`>${label}</a>`), `${label} chip`);
+    for (const label of ['Everywhere', 'OpenVibe', 'Kick']) assert.ok(r.own.includes(`>${label}</a>`), `${label} chip`);
+    // A platform is offered once the log has a line of it (server/chat/platforms.js seen), the big three like any other.
+    for (const label of ['Twitch', 'YouTube']) assert.ok(!r.own.includes(`>${label}</a>`), `no ${label} chip without a line of it`);
     assert.ok(r.own.includes("Stream Star's stream chat") || r.own.includes('streamstar'), 'a stream line says whose stream it was');
     assert.ok(r.own.includes('href="/settings"') && r.own.includes('Take out your own lines'), 'the quiet way out');
     assert.ok(r.text.includes(`<link rel="canonical" href="${SITE}/logs"`), 'canonical stays');
@@ -93,6 +95,13 @@ t('rooms: every place with public lines, newest first, with its lines today and 
     assert.ok(rooms.includes('Stream Star</b> <span>1 today · 1 this week<'), 'a stream chat by its streamer, its unconfirmed stream not counted');
     assert.ok(rooms.includes('Pine Channel</b> <span>1 today · 1 this week<'), 'a relayed channel without the name whose log is off');
     assert.ok(!rooms.includes('5 today'), 'the private room does not show by its number');
+});
+
+t('a platform gets its chip with its first line', async () => {
+    await require('../server/db/database').logRelayMessage({ platform: 'twitch', channel: 'pinechan', channelName: 'Pine Channel', username: 'TwitchFan', message: 'twitchpine said', sentAt: T(1) });
+    require('../server/chat/platforms').seen.reset();
+    const r = await get('/logs');
+    assert.ok(r.own.includes('>Twitch</a>') && r.own.includes('>Kick</a>') && !r.own.includes('>YouTube</a>'), 'Twitch is there now, YouTube still not');
 });
 
 t('the chips apply at once: a platform, or OpenVibe itself', async () => {

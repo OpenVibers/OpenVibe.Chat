@@ -168,6 +168,8 @@ const DELETED_EVENT_IDS = 500;
  */
 async function _announceDeleted(ids) {
     const list = [...new Set((ids || []).map(Number).filter((n) => Number.isInteger(n) && n > 0))];
+    // A line One chat everywhere handed out is taken back there too (server/chat/one-chat-out.js flush).
+    if (list.length) await run('UPDATE one_chat_out SET deleted_at = ? WHERE message_id = ANY(?) AND deleted_at IS NULL', [Date.now(), list]);
     for (let i = 0; i < list.length; i += DELETED_EVENT_IDS) {
         const part = list.slice(i, i + DELETED_EVENT_IDS);
         await _outbox().emit({
@@ -704,26 +706,35 @@ async function recordRelayUser(platform, username) {
     } catch { /* non-critical */ }
 }
 // Log one public message sent on an outside platform (relay_log, migration 0099), whoever sent it: hidden or banned on
-// OpenVibe still logs (the owner, 12-19). Two listeners can see the same message (the always-on RobotStreamer
-// listener and a stream's own bridge): the same platform, channel, sender and text within 5 seconds is one message.
-const RELAY_LOG_PLATFORMS = new Set(['rs', 'twitch', 'kick', 'youtube']);
+// OpenVibe still logs (the owner, 12-19). Two listeners can see the same message (an always-on listener and a
+// stream's own bridge): the same platform, channel, sender and text within 5 seconds is one message.
+// Every platform of the list is logged (server/chat/platforms.js), and one a newer Live sends that is not listed yet.
+// Read when asked: platforms.js reaches frozen-rs, which reaches the AI's modules, which read this one.
+const relayPlatforms = () => require('../chat/platforms');
 async function logRelayMessage({ platform, channel = null, channelName = null, username, message, avatarUrl = null, sentAt = null, viaStreamId = null, hidden = false } = {}) {
-    const p = String(platform || '').trim().toLowerCase().replace(/^robotstreamer$/, 'rs').replace(/^yt$/, 'youtube');
-    const name = String(username || '').replace(/^\s*\[[A-Za-z]+\]\s*/, '').trim().slice(0, 80);
+    const p = relayPlatforms().canon(platform, { unknown: true });
+    // The shown name loses only the line's own platform's "[Label] ", once (Live's "[Kick] LoudFan", OpenRestream's
+    // "[GoodGame] Pat"): a writer's own brackets stay, so Vaughn Live's "[Twitch] Sam" is shown as "[Twitch] Sam". The
+    // key keeps the one folding every reader of it uses (forget-words.js COPY_OF_LOG_LINE, archive.js): any one label off.
+    const raw = String(username || '');
+    const tag = /^\s*\[([A-Za-z]+)\]\s*/.exec(raw);
+    const name = (tag && relayPlatforms().canon(tag[1]) === p ? raw.slice(tag[0].length) : raw).trim().slice(0, 80);
+    const key = raw.replace(/^\s*\[[A-Za-z]+\]\s*/, '').trim().slice(0, 80).toLowerCase();
     const text = String(message == null ? '' : message).slice(0, 4000);
-    if (!RELAY_LOG_PLATFORMS.has(p) || !name || !text.trim()) return { changes: 0 };
-    const ch = channel == null || channel === '' ? null : String(channel).slice(0, 120);
+    if (!p || !name || !key || !text.trim()) return { changes: 0 };
+    // The room whole, as OpenRestream names it (200 at most: a Nostr stream's naddr), never cut into another room's name.
+    const ch = channel == null || channel === '' ? null : String(channel).slice(0, 200);
     const at = sentAt && !Number.isNaN(Date.parse(sentAt)) ? new Date(sentAt).toISOString().replace('T', ' ').replace(/\.\d+Z$/, '').replace('Z', '') : null;
-    // The sender as a claim folds it: "[VIP] LoudFan" is its own person, though the shown name and username_key lose the
-    // bracket; a listener that passes Live's "[RS] LoudFan" means LoudFan. The "log off" switch compares this.
+    // The sender as a claim folds it: "[VIP] LoudFan" is its own person, though username_key loses the bracket; a
+    // listener that passes Live's "[Kick] LoudFan" means LoudFan. The "log off" switch compares this.
     const sender = require('../archive/claims').senderKeyOf(p, username);
     return await run(`INSERT INTO relay_log (platform, external_channel, external_channel_name, username, username_key, sender_key, message, avatar_url, sent_at, via_stream_id, hidden_on_openvibe)
         SELECT ?, ?, ?, ?, ?, ?, ?, ?, COALESCE(?, ov_now()), ?, ?
         WHERE NOT EXISTS (SELECT 1 FROM relay_log l WHERE l.platform = ? AND l.external_channel IS NOT DISTINCT FROM ? AND l.username_key = ?
             AND (l.sender_key IS NULL OR l.sender_key = ?)
             AND l.message = ? AND abs(extract(epoch FROM ov_ts(l.sent_at) - ov_ts(COALESCE(?, ov_now())))) < 5)`,
-        [p, ch, channelName ? String(channelName).slice(0, 120) : null, name, name.toLowerCase(), sender, text, avatarUrl ? String(avatarUrl).slice(0, 500) : null, at,
-            viaStreamId == null ? null : Number(viaStreamId), !!hidden, p, ch, name.toLowerCase(), sender, text, at]);
+        [p, ch, channelName ? String(channelName).slice(0, 200) : null, name, key, sender, text, avatarUrl ? String(avatarUrl).slice(0, 500) : null, at,
+            viaStreamId == null ? null : Number(viaStreamId), !!hidden, p, ch, key, sender, text, at]);
 }
 async function getRelayUser(platform, username) {
     if (!platform || !username) return null;
@@ -740,8 +751,7 @@ async function getRelayUser(platform, username) {
 // stripped of a "[Label] " again (a name can itself start with one); a chat copy's caller strips its label first.
 // One name on one platform can have a row under each of the platform's spellings ('youtube' and 'yt'): the notes job
 // reads the cutoff of all of them (getRelayNotesCutoff), so a row made later under another spelling still starts after it.
-const _RELAY_PLATFORM_ALIASES = { rs: ['rs', 'robotstreamer'], robotstreamer: ['rs', 'robotstreamer'], youtube: ['youtube', 'yt'], yt: ['youtube', 'yt'] };
-const _relayAliases = (platform) => { const p = String(platform || '').trim().toLowerCase(); return _RELAY_PLATFORM_ALIASES[p] || [p]; };
+const _relayAliases = (platform) => { const p = String(platform || '').trim().toLowerCase(); const all = relayPlatforms().spellings(p); return all.length ? all : [p]; };
 const _inList = (xs) => xs.map(() => '?').join(', ');
 // rebuild: the notes go, but the job may make them again from the name's lines that are still readable (a channel taken out
 // of the log, server/ai/forget-room.js: its lines elsewhere stay theirs). ai_notes_from stays; the count still moves, so a
@@ -754,7 +764,7 @@ async function forgetRelayNotes(platform, nameKey, { rebuild = false } = {}) {
     const ids = await all(`UPDATE relay_users SET ${rebuild ? '' : 'ai_notes_from = ov_now(), '}ai_notes_forgets = ai_notes_forgets + 1 WHERE platform IN (${_inList(platforms)}) AND username = ? RETURNING id`,
         [...platforms, name]);
     const canonical = platforms[0];
-    if (!ids.length && !rebuild && RELAY_LOG_PLATFORMS.has(canonical)) {
+    if (!ids.length && !rebuild && relayPlatforms().canon(canonical, { unknown: true }) === canonical) {
         // No row yet (the name's relay-record never landed, or it only spoke while hidden): one is made now, carrying the
         // removal, so the row its next line updates (recordRelayUser) still starts its notes after this moment. Its join
         // date is its first logged line; no messages are counted, so it is not a notes candidate until it speaks again.
@@ -1396,6 +1406,7 @@ async function upsertChannelModerationSettings(channelId, fields) {
         if (fields.sub_only !== undefined) await run('UPDATE channel_moderation_settings SET sub_only = ? WHERE channel_id = ?', [fields.sub_only ? 1 : 0, channelId]);
         if (fields.automod_enabled !== undefined) await run('UPDATE channel_moderation_settings SET automod_off = ? WHERE channel_id = ?', [fields.automod_enabled ? 0 : 1, channelId]);
         if (fields.help_notice_enabled !== undefined) await run('UPDATE channel_moderation_settings SET help_notice_enabled = ? WHERE channel_id = ?', [fields.help_notice_enabled ? 1 : 0, channelId]);
+        if (fields.reader_translation !== undefined) await run('UPDATE channel_moderation_settings SET reader_translation = ? WHERE channel_id = ?', [fields.reader_translation ? 1 : 0, channelId]);
         const row = await get('SELECT * FROM channel_moderation_settings WHERE channel_id = ?', [channelId]);
         return _writeResult(row, 'channel_moderation_settings', [row]);
     });
@@ -1767,6 +1778,17 @@ async function getChannelMessagesForAi({ channelUserId, limit = 120 } = {}) {
     return await getChatMessagesForAi({ channelUserId, limit, order: 'desc' });
 }
 
+// A relayed line the shared summaries may not read (server/ai/relay-notes.js sharedRows): a proven name whose notes are off,
+// or a line it said up to its return from off. The channel discovery does not count it, or a channel where only such names
+// talk would rank first on every pass (newest-count first, one a pass) for nothing the AI may read, and no other channel
+// would be summarised. A count, not a gate: sharedRows still decides what is read.
+const _OFF_NAME_LINE = (() => {
+    const s = require('../archive/claims').senderSql('cm');
+    return `cm.user_id IS NULL AND EXISTS (SELECT 1 FROM relay_name_claims nc
+        WHERE nc.verified_at IS NOT NULL AND nc.platform = ${s.platform} AND nc.name_key = ${s.key}
+          AND (nc.notes = 'off' OR regexp_replace(replace(cm.timestamp, 'T', ' '), 'Z$', '') <= nc.notes_since))`;
+})();
+
 // Live channels with enough new chat (or a stale summary) to refresh. The old full-window
 // aggregate counted old rows just to discard them. Enumerate occupied channel ids with an
 // index seek to the next distinct id (including channels with no current ctx projection),
@@ -1776,7 +1798,7 @@ function channelInsightQuery({ threshold = 30, staleCutoffIso, sinceTs, limit = 
     // admission check and to the exact count/watermark. No older message can be the maximum
     // once there is any eligible id greater than the cursor.
     const fresh = since => `cm.channel_user_id = c.channel_id AND cm.id > c.last_id AND cm.is_global = 0
-          AND ${_CHAT_AI_WHERE} AND cm.timestamp >= ${since}`;
+          AND ${_CHAT_AI_WHERE} AND cm.timestamp >= ${since} AND NOT (${_OFF_NAME_LINE})`;
     return { sql: `
         WITH RECURSIVE settings AS (SELECT ?::text AS since_ts, ?::numeric AS threshold, ?::text AS stale_cutoff),
         channel_ids(channel_id) AS (
@@ -1903,11 +1925,10 @@ async function getRelayUsersNeedingChatAi({ lookbackIso, threshold = 8, limit = 
         WHERE r.last_seen >= ?
           AND r.message_count >= ?
           AND NOT EXISTS (SELECT 1 FROM relay_users a WHERE a.username = r.username AND a.ai_notes_from >= r.last_seen
-              AND (CASE a.platform WHEN 'robotstreamer' THEN 'rs' WHEN 'yt' THEN 'youtube' ELSE a.platform END)
-                = (CASE r.platform WHEN 'robotstreamer' THEN 'rs' WHEN 'yt' THEN 'youtube' ELSE r.platform END))
+              AND (${relayPlatforms().sqlSpelled('a.platform')}) = (${relayPlatforms().sqlSpelled('r.platform')}))
           AND (cs.updated_at IS NULL OR cs.updated_at < r.last_seen)
           AND NOT EXISTS (SELECT 1 FROM relay_name_claims c WHERE (c.notes = 'off' OR c.notes_since >= r.last_seen) AND c.verified_at IS NOT NULL AND c.name_key = r.username
-              AND c.platform = CASE r.platform WHEN 'robotstreamer' THEN 'rs' WHEN 'yt' THEN 'youtube' ELSE r.platform END)
+              AND c.platform = ${relayPlatforms().sqlSpelled('r.platform')})
         ORDER BY (cs.updated_at IS NULL) DESC, r.last_seen DESC
         LIMIT ?`, [lookbackIso, threshold, Math.max(1, limit)]);
 }
@@ -1978,6 +1999,8 @@ module.exports = {
     deleteChatMessage,
     // For the boot catch-up of lines an older release deleted (server/ai/forget-words.js catchUpDeleted), in its transaction.
     forgetDeletedLines: _forgetDeleted,
+    // For the move of a retired platform's lines (server/db/frozen-rs.js), in its transaction.
+    announceDeletedLines: _announceDeleted,
     holdLines,
     releaseHeldLine,
     heldSql,
