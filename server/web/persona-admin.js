@@ -61,9 +61,9 @@ function pageBody(state, message) {
 <section class="oc-set" aria-labelledby="persona-spend"><h2 id="persona-spend">This month</h2>${reader}${capLine}${revision ? `<p class="oc-muted">Owner settings${esc(revision)}.</p>` : ''}</section>
 <section class="oc-set" aria-labelledby="persona-settings"><h2 id="persona-settings">Settings</h2>
 <form class="oc-form" method="post" action="/admin/persona">
-<label class="oc-set-row"><span class="oc-set-text">Names and faces for Vibe chats<small>Off: no model is called and no persona is made or checked.</small></span><input type="checkbox" class="oc-switch" name="enabled" value="1"${s.enabled ? ' checked' : ''}></label>
+<label class="oc-set-row"><span class="oc-set-text">Names and faces for Vibe chats<small>Off: no model is called and no persona is made or checked.</small></span><input type="checkbox" role="switch" name="enabled" value="1"${s.enabled ? ' checked' : ''}></label>
 ${modelSelect('Text model', s.text_model, state.models.text, 'It reads messages of private Vibe chats. Auto is the cheapest service that keeps nothing, or OpenVibe\'s own machines.')}
-<label class="oc-set-row"><span class="oc-set-text">Avatar pictures<small>Off by default: an image costs more than the name. Pictures go to OpenVibe.Media.</small></span><input type="checkbox" class="oc-switch" name="images" value="1"${s.images ? ' checked' : ''}></label>
+<label class="oc-set-row"><span class="oc-set-text">Avatar pictures<small>Off by default: an image costs more than the name. Pictures go to OpenVibe.Media.</small></span><input type="checkbox" role="switch" name="images" value="1"${s.images ? ' checked' : ''}></label>
 ${modelSelect('Image model', s.image_model, state.models.image, 'It is told what the chat is about. Auto is the cheapest service that keeps nothing; without one there are no pictures.')}
 <label>Messages between topic checks <input type="number" name="check_every" min="2" max="100" step="1" value="${esc(s.check_every)}" required></label>
 <label>Monthly spend cap (USD) <input type="number" name="monthly_cap_usd" min="0" max="1000" step="0.01" value="${esc(s.monthly_cap_usd)}" required></label>
