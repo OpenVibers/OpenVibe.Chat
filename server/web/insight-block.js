@@ -6,6 +6,8 @@
  * and by a server's channel page (server/web/server-pages.js).
  */
 const { esc } = require('./layout');
+const { prose } = require('openvibe-shared/link-names');
+const escProse = (text) => esc(prose(text));
 const ui = require('./ui');
 const { ICONS: IC } = require('./icons');
 
@@ -20,9 +22,9 @@ function insightBlock(insight, { spark = false } = {}) {
     const when = o.updated_at ? ui.when(o.updated_at) : null;
     const meta = [o.people ? `${o.people} ${o.people === 1 ? 'person' : 'people'}` : '', o.messages ? `${o.messages} messages` : '', when && when.text ? `updated ${when.text}` : ''].filter(Boolean);
     return `<details class="oc-more oc-insight${spark ? ' oc-insight--spark' : ''}"><summary class="oc-icon-btn" aria-label="AI overview of this room" title="AI overview">${spark ? IC.spark : IC.pulse}</summary><div class="oc-pop oc-insight-pop"${spark ? ` id="${globalOverviewId}"` : ''} tabindex="-1">`
-        + (ready ? `<p>${esc(o.text)}</p>` : `<p class="oc-muted">${off ? 'AI insight is off for this room.' : 'Quiet right now: there is nothing new to summarise.'}</p>`)
-        + (topics.length ? `<ul class="oc-insight-topics">${topics.map((t) => `<li>${esc(t.label)} <span class="oc-muted">${Number(t.count) || 0}</span></li>`).join('')}</ul>` : '')
-        + (events.length ? `<ol class="oc-insight-timeline">${events.map((e) => `<li><time>${esc(ui.when(e.at).text || '')}</time> <strong>${esc(e.title)}</strong>${e.text ? ` <span class="oc-muted">${esc(e.text)}</span>` : ''}</li>`).join('')}</ol>` : '')
+        + (ready ? `<p>${escProse(o.text)}</p>` : `<p class="oc-muted">${off ? 'AI insight is off for this room.' : 'Quiet right now: there is nothing new to summarise.'}</p>`)
+        + (topics.length ? `<ul class="oc-insight-topics">${topics.map((t) => `<li>${escProse(t.label)} <span class="oc-muted">${Number(t.count) || 0}</span></li>`).join('')}</ul>` : '')
+        + (events.length ? `<ol class="oc-insight-timeline">${events.map((e) => `<li><time>${esc(ui.when(e.at).text || '')}</time> <strong>${escProse(e.title)}</strong>${e.text ? ` <span class="oc-muted">${escProse(e.text)}</span>` : ''}</li>`).join('')}</ol>` : '')
         + (meta.length ? `<p class="oc-muted oc-insight-meta">${esc(meta.join(' · '))}</p>` : '')
         + '</div></details>';
 }
@@ -35,16 +37,17 @@ function insightBlock(insight, { spark = false } = {}) {
 function insightTicker(insight) {
     const o = (insight && insight.overview) || {};
     if (!(insight && insight.state === 'ready' && o.text)) return '';
-    const parts = [String(o.text)];
-    const topics = (o.topics || []).slice(0, 6).map((t) => String(t.label || '')).filter(Boolean);
+    const text = prose(o.text);
+    const parts = [text];
+    const topics = (o.topics || []).slice(0, 6).map((t) => prose(t.label || '')).filter(Boolean);
     if (topics.length) parts.push(`Topics: ${topics.join(', ')}`);
     for (const e of ((insight && insight.timeline) || []).slice(0, 6)) {
         const w = ui.when(e.at).text || '';
-        parts.push(`${w ? `${w}: ` : ''}${String(e.title || '')}`);
+        parts.push(`${w ? `${w}: ` : ''}${prose(e.title || '')}`);
     }
     const line = parts.join('   ·   ');
     const dur = Math.max(18, Math.min(120, Math.round(line.length / 7)));
-    return `<button type="button" class="oc-ticker" data-oc-ticker aria-label="AI overview: ${esc(String(o.text).slice(0, 200))}" style="--oc-tick-dur:${dur}s">${IC.pulse}<span class="oc-ticker-win"><span class="oc-ticker-run">${esc(line)}</span></span></button>`;
+    return `<button type="button" class="oc-ticker" data-oc-ticker aria-label="AI overview: ${esc(text.slice(0, 200))}" style="--oc-tick-dur:${dur}s">${IC.pulse}<span class="oc-ticker-win"><span class="oc-ticker-run">${esc(line)}</span></span></button>`;
 }
 
 function globalTimeline() {
@@ -144,7 +147,7 @@ function dayStrip(events, now = new Date(), { fullDay = false, insight = null } 
         return row.count > 1 ? esc(row.person + ' ' + row.kindWords[0] + ' ' + row.count + ' ' + row.kindWords[1] + ', last ') + time
             : time + ' <span>' + esc(row.label) + '</span>' + (row.detail ? ' <span class="oc-muted">' + esc(row.detail) + '</span>' : '');
     };
-    const entries = (mood ? [entry('Mood', esc(mood), true)] : []).concat(rows.map((row, i) => entry('Today', today(row), !mood && i === 0)));
+    const entries = (mood ? [entry('Mood', escProse(mood), true)] : []).concat(rows.map((row, i) => entry('Today', today(row), !mood && i === 0)));
     const opening = fullDay ? '<a class="oc-global-quiet-open" href="/logs/global/' + day + '">' :
         '<button type="button" class="oc-global-quiet-open" data-oc-ticker data-timeline-day="' + day + '">';
     const closing = fullDay ? '</a>' : '</button>';
