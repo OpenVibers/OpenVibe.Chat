@@ -1531,6 +1531,20 @@
       .then(function (r) { if (!r.ok) throw Error('refused'); if (button.getAttribute('data-held') === 'delete') li.remove(); else markHeld(li, null); })
       .catch(function () { off(false); showError('That did not work. Try again.'); });
   });
+  // ── A paid line (public/web/paid-lines.js reads it; server/web/pages.js draws the same): the amount is one solid chip
+  // before the words, the line sits on a calm ground with an edge in its platform's colour and is a step larger by tier.
+  // A gift and a membership's months are a quiet note. Nothing here moves.
+  function paidLine(li, t, m, slug) {
+    var p = window.OVPaidLines && window.OVPaidLines.read(m && m.metadata);
+    if (!p) return;
+    if (p.note) t.insertBefore(el('span', 'oc-paid-note', p.note), t.firstChild);
+    if (!p.chip) return;
+    li.classList.add('oc-paid', 'oc-paid--' + p.step);
+    var colour = slug && platformInfo(slug).colour;
+    if (/^#[0-9a-f]{6}$/i.test(colour || '')) li.style.setProperty('--pc', colour);
+    var chip = el('span', 'oc-paid-chip', p.chip); chip.title = p.kind;
+    t.insertBefore(chip, t.firstChild);
+  }
   function globalItem(m, room) {
     var ev = eventOf(m);
     if (ev) {
@@ -1585,7 +1599,7 @@
     var sourceStream = m.source_stream_id || m.stream_id;
     if (sourceStream) li.dataset.stream = sourceStream;
     if (m.channel_user_id) li.dataset.channelOwner = m.channel_user_id;
-    if (!soundPill) emotify(t, m.stream_id);
+    if (!soundPill) { emotify(t, m.stream_id); paidLine(li, t, m, plat && plat.slug); }
     if (m.edited_at && window.OVMessages) window.OVMessages.edited(t, m.edited_at);
     var attached = mediaAttachments(m.media_attachments); if (attached) li.appendChild(attached);
     addCard(li, m);

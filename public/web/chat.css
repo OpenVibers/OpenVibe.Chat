@@ -144,6 +144,16 @@ html[data-ov-motion=off] .oc-where:hover { transform: none; }
   font-size: .7em; font-weight: 800; color: var(--pc, var(--oc-muted)); background: color-mix(in srgb, var(--pc, var(--oc-muted)) 16%, transparent); }
 .oc-plat svg { width: 12px; height: 12px; fill: currentColor; }
 .oc-text { white-space: pre-wrap; }
+/* A paid line (chat.js paidLine): a calm ground and an edge in its platform's colour (the theme's accent without one), the
+   amount as one solid chip in the theme's accent before the words, the words a step larger by tier. The words keep the
+   theme's text colour; nothing moves and nothing is blurred. A gift or a membership's months is a quiet note. */
+.oc-msg.oc-paid { background: color-mix(in srgb, var(--pc, var(--oc-accent)) 8%, transparent); box-shadow: inset 3px 0 0 var(--pc, var(--oc-accent)); }
+.oc-msg.oc-paid:hover { background: color-mix(in srgb, var(--pc, var(--oc-accent)) 12%, transparent); }
+.oc-paid--2 .oc-text { font-size: 1.08em; }
+.oc-paid--3 .oc-text { font-size: 1.16em; font-weight: 600; }
+.oc-paid-chip { display: inline-block; max-width: 100%; margin-right: 6px; padding: 0 7px; border-radius: 6px; font-weight: 800; font-variant-numeric: tabular-nums;
+  color: var(--oc-on-accent); background: var(--oc-accent); overflow-wrap: anywhere; }
+.oc-paid-note { margin-right: 6px; font-size: .85em; color: var(--oc-muted); }
 /* Task CN: a channel !sound command relayed into Global keeps its pill and its channel chip. */
 .channel-sound-pill { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 6px; padding: 2px 10px; border-radius: 12px; background: color-mix(in srgb, var(--oc-accent, #e0a44a) 18%, transparent); color: var(--oc-accent, #e0a44a); font-weight: 600; font-size: .92em; }
 .channel-sound-pill .channel-sound-mod { display: inline-flex; align-items: center; gap: 3px; padding: 1px 7px; border-radius: 10px; background: color-mix(in srgb, #000 25%, transparent); font-size: .82em; }
