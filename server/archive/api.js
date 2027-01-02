@@ -24,6 +24,8 @@
  * default now the settings opt-out write path exists (CHAT_ARCHIVE_PAGES=0 turns it off).
  */
 const express = require('express');
+const { noTraining } = require('openvibe-shared/agent-layer');
+const aiTraining = require('./ai-training');
 const rateLimit = require('express-rate-limit');
 const { createChatArchive, timeBound } = require('./archive');
 const { mountRelayClaimRoutes } = require('./claims-api');
@@ -250,7 +252,12 @@ function createArchiveApi({ relayClaims = null, config = null } = {}) {
     }));
 
     const bad = (res, error) => { res.status(400).json({ ok: false, error }); };
-    const send = (res, body) => { res.json(body); };
+    // Check the same archive rows as /logs, before the v1 projection. A failed check must
+    // not suppress the public lines or let them be used for training.
+    const send = async (res, body, lines) => {
+        if (lines && lines.length && !await aiTraining.pageTrains(lines).catch(() => false)) noTraining(res);
+        res.json(body);
+    };
 
     function listOpts(query, accepted) {
         const error = queryError(query, accepted);
@@ -291,7 +298,7 @@ function createArchiveApi({ relayClaims = null, config = null } = {}) {
         const { opts, error } = listOpts(req.query, LIST_FIELDS);
         if (error) return bad(res, error);
         const page = await archive.messages(opts);
-        return send(res, { ok: true, messages: page.messages.map(messageV1), nextCursor: page.nextCursor });
+        return send(res, { ok: true, messages: page.messages.map(messageV1), nextCursor: page.nextCursor }, page.messages);
     }));
 
     router.get('/search', wrap(async (req, res) => {
@@ -300,7 +307,7 @@ function createArchiveApi({ relayClaims = null, config = null } = {}) {
         const q = (req.query.q || '').trim();
         if (!q) return bad(res, 'q is required');
         const page = await archive.search({ ...opts, q });
-        return send(res, { ok: true, messages: page.messages.map(messageV1), nextCursor: page.nextCursor });
+        return send(res, { ok: true, messages: page.messages.map(messageV1), nextCursor: page.nextCursor }, page.messages);
     }));
 
     // SSE tail of the listing (piece 3): same filters, same archive layer. Delivery is
@@ -418,7 +425,11 @@ function createArchiveApi({ relayClaims = null, config = null } = {}) {
         if (error) return bad(res, error);
         const resumed = opts.cursor ? decodeStreamCursor(opts.cursor) : null;
         if (opts.cursor && !resumed) return bad(res, 'cursor is invalid');
-        if (req.method === 'HEAD') return res.type('text/event-stream').end();
+        // Future authors are unknown when SSE flushes its headers. Protect the whole stream.
+        if (req.method === 'HEAD') {
+            noTraining(res);
+            return res.type('text/event-stream').end();
+        }
         if (streamConnections >= STREAM_MAX_CONNECTIONS) return res.set('Retry-After', '15').status(503).json({ ok: false, error: 'Archive stream is full right now' });
         streamConnections++;
         let stopped = false;
@@ -532,6 +543,7 @@ function createArchiveApi({ relayClaims = null, config = null } = {}) {
             'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store',
             'X-Accel-Buffering': 'no',
         });
+        noTraining(res);
         res.flushHeaders();
         async function tick() {
             if (busy || waitingForDrain || stopped || pendingBytes > STREAM_MAX_PENDING_BYTES) return;
@@ -650,7 +662,7 @@ function createArchiveApi({ relayClaims = null, config = null } = {}) {
             }
             return res.status(404).json({ ok: false, error: 'Message not found in the public archive' });
         }
-        return send(res, { ok: true, message: messageV1(found.message), before: found.before.map(messageV1), after: found.after.map(messageV1) });
+        return send(res, { ok: true, message: messageV1(found.message), before: found.before.map(messageV1), after: found.after.map(messageV1) }, [found.message, ...found.before, ...found.after]);
     }));
 
     router.get('/people/:name', wrap(async (req, res) => {
@@ -661,7 +673,7 @@ function createArchiveApi({ relayClaims = null, config = null } = {}) {
         const { opts, error } = pageOpts(req.query);
         if (error) return bad(res, error);
         const { person, messages, nextCursor } = await archive.personPage(name, opts);
-        return send(res, { ok: true, person: personV1(person), messages: messages.map(messageV1), nextCursor });
+        return send(res, { ok: true, person: personV1(person), messages: messages.map(messageV1), nextCursor }, messages);
     }));
 
     mountRelayClaimRoutes(router, relayClaims || undefined);

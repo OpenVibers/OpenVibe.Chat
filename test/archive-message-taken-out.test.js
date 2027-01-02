@@ -20,6 +20,9 @@ async function response({ config = null, removed = false, found = null } = {}) {
         if (name === './claims-api') return { mountRelayClaimRoutes() {} };
         if (name === '../auth/auth') return {};
         if (name === '../db/database') return {};
+        // Whether a page's people said no to AI training: nobody did here (archive-ai-training.test.js tries the real one).
+        if (name === 'openvibe-shared/agent-layer') return { noTraining() {} };
+        if (name === './ai-training') return { pageTrains: async () => true };
         throw Error('unexpected dependency ' + name);
     };
     vm.runInNewContext(source, { module, require: only, URL, URLSearchParams, process: { env: {} } });

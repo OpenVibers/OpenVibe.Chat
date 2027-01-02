@@ -96,6 +96,35 @@ t('network.ai_training.changed: one person off gives noai on the pages with thei
     for (const path of [`/logs/global/${D1}`, '/logs/u/annaon']) assert.ok(saysNothing(await req(path)), `${path} has no line of hers`);
 });
 
+t('archive API: only replies with opted-out lines say no, including neighbours and verified relays', async () => {
+    for (const [path, line] of [
+        ['messages?scope=global', 'bennline says hi'],
+        ['search?q=bennline', 'bennline says hi'],
+        ['messages/c9403?context=0', 'bennline says hi'],
+        ['messages/c9402?context=1', 'bennline says hi'],
+        ['people/bennoff', 'bennline says hi'],
+        ['search?q=provenline&scope=relay', 'provenline here'],
+    ]) {
+        const r = await req('/api/v1/archive/' + path);
+        assert.strictEqual(r.status, 200, path);
+        assert.ok(r.text.includes(line), path);
+        assert.match(r.xrobots, /noai, noimageai/, path);
+    }
+    for (const path of ['messages/c9402?context=0', 'people/annaon', 'search?q=missingword', 'status']) {
+        const r = await req('/api/v1/archive/' + path);
+        assert.strictEqual(r.status, 200, path);
+        assert.doesNotMatch(r.xrobots, /noai|noimageai/, path);
+    }
+});
+
+t('archive API: a stream can receive an opted-out line after headers are sent', async () => {
+    const r = await fetch(h.base + '/api/v1/archive/messages/stream');
+    try {
+        assert.strictEqual(r.status, 200);
+        assert.match(r.headers.get('x-robots-tag') || '', /noai, noimageai/);
+    } finally { await r.body.cancel(); }
+});
+
 t('a late or repeated older event cannot turn it back', async () => {
     const late = await changed(SB, true, 1);   // an "on" at the revision Chat already holds as off
     assert.strictEqual(late.body.outcome, 'unchanged');
