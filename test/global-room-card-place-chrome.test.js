@@ -1,5 +1,6 @@
 'use strict';
-// Global names a room once, "in Alex’s room", on the first line of the room's card (12-27). A name's card says where its
+// Global names a room once, "in Alex’s room", on the line of the room's card that is always shown (12-27): the first, or
+// the newest of a folded run (12-31). A name's card says where its
 // line was said; every line of the card was said in that room, not only the first, and all three cards ask the same
 // question: the relay card, the account card, and the shared Network card (the `where` it is handed).
 const assert = require('assert'), fs = require('fs'), os = require('os'), path = require('path'), http = require('http');
@@ -13,7 +14,7 @@ const OWNER = 'usr_' + '3'.padStart(26, '0'), BOB = 'usr_' + '2'.padStart(26, '0
 const ts = new Date().toISOString();
 const room = { is_global: false, stream_id: 901, stream_channel: 'alex', stream_channel_name: 'Alex', stream_channel_subject: OWNER, channel_user_id: 3 };
 const bob = (id, message) => ({ id, user_id: 2, subject: BOB, username: 'bob', display_name: 'Bob', timestamp: ts, message, ...room });
-const relay = (id, name) => ({ id, user_id: null, username: '[RS] ' + name, display_name: '[RS] ' + name, source_platform: 'rs', timestamp: ts, message: 'from RS', ...room });
+const relay = (id, name) => ({ id, user_id: null, username: '[Kick] ' + name, display_name: '[Kick] ' + name, source_platform: 'kick', timestamp: ts, message: 'from Kick', ...room });
 // Two room cards: Alex's room (its lines 1-4), then a line of Global's own, so the second card is not the last row either.
 const rows = [bob(1, 'first'), relay(2, 'early'), relay(3, 'later'), bob(4, 'fourth'),
     { id: 5, user_id: 2, subject: BOB, username: 'bob', display_name: 'Bob', timestamp: ts, message: 'global', is_global: true }];
@@ -49,7 +50,7 @@ const press = (p, sel) => p.evaluate(`document.querySelector(${JSON.stringify(se
         await p.goto(base, { maxMs: 8000 });
         await h.eventually(async () => assert.ok(await p.evaluate("!!document.querySelector('.oc-global-room [data-id=\"3\"] button.oc-relay-name')")));
         const tags = await p.evaluate("[...document.querySelectorAll('.oc-global-room .oc-msg')].map((li) => li.dataset.id + ':' + !!li.querySelector('.oc-global-room-link'))");
-        assert.deepStrictEqual(tags, ['1:true', '2:false', '3:false', '4:false'], 'the room is named once, on its first line');
+        assert.deepStrictEqual(tags, ['1:false', '2:false', '3:false', '4:true'], 'the room is named once, on the newest line of its fold');
         for (const id of [2, 3]) {
             await press(p, `.oc-msg[data-id="${id}"] button.oc-relay-name`);
             assert.strictEqual(await said(p), 'Said in Alex’s room', `the relay card of line ${id} says where it was said`);

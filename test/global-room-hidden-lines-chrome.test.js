@@ -1,7 +1,8 @@
 'use strict';
 /**
  * A folded room run in Global and the lines of a relay author the person hid (Chat #992 recheck): a "1 hidden line"
- * pill below the faded row stays folded with the run, and once the run is open it shows the line it says it shows.
+ * pill before the newest line stays folded with the run, and once the run is open it shows the line it says it shows.
+ * A pill for lines newer than the newest shown one stands with it (12-31: the card shows the newest line).
  */
 const assert = require('node:assert/strict');
 const path = require('node:path');
@@ -55,9 +56,8 @@ const SEEN = `Array.from([...document.querySelectorAll('#oc-feed > .oc-global-ro
         for (const f of [wire(901, 'one'), wire(902, 'two'), bot(903, 'bot a'), wire(904, 'three'), bot(905, 'bot b'),
             wire(906, 'four'), wire(907, 'five')]) await pg.evaluate('receiveChat(' + JSON.stringify(f) + ')');
 
-        // Folded: two lines, the pill between them and the faded third, then the fold. The pill for "bot b" (folded away
-        // under the fade) waits with the lines it belongs to.
-        await b.eventually(async () => assert.deepEqual(await pg.evaluate(SEEN), ['one', 'two', 'pill', 'three', 'toggle']), { timeout: 3000 });
+        // Folded: the newest line and the slim line. Both pills wait with the earlier lines they belong to.
+        await b.eventually(async () => assert.deepEqual(await pg.evaluate(SEEN), ['five', 'toggle']), { timeout: 3000 });
 
         // Open: every pill is where its line is, and pressing the lower one shows "bot b".
         await pg.evaluate("[...document.querySelectorAll('.oc-global-room')].at(-1).querySelector('.oc-global-room-toggle').click()");
@@ -65,10 +65,11 @@ const SEEN = `Array.from([...document.querySelectorAll('#oc-feed > .oc-global-ro
         await pg.evaluate("[...document.querySelectorAll('.oc-global-room')].at(-1).querySelectorAll('.oc-hidden-toggle')[1].click()");
         assert.deepEqual(await pg.evaluate(SEEN), ['one', 'two', 'pill', 'three', 'bot b', 'four', 'five', 'toggle']);
 
-        // Folded again, then a new hidden line arrives below the fold: still nothing loose under the fade.
+        // Folded again, then a new hidden line arrives after the newest: its pill stands under the newest line.
         await pg.evaluate("[...document.querySelectorAll('.oc-global-room')].at(-1).querySelector('.oc-global-room-toggle').click()");
+        assert.deepEqual(await pg.evaluate(SEEN), ['five', 'toggle']);
         await pg.evaluate('receiveChat(' + JSON.stringify(bot(908, 'bot c')) + ')');
-        assert.deepEqual(await pg.evaluate(SEEN), ['one', 'two', 'pill', 'three', 'toggle']);
+        assert.deepEqual(await pg.evaluate(SEEN), ['five', 'pill', 'toggle']);
         assert.equal(await pg.evaluate('document.documentElement.scrollWidth - document.documentElement.clientWidth'), 0);
         console.log('global-room-hidden-lines-chrome: a hidden-line pill folds with its run and opens with it');
     } finally {

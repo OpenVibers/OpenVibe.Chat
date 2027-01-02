@@ -12,7 +12,7 @@
   function originOf(card) {
     return { kind: 'room', owner: card.dataset.roomOwner || null, subject: card.dataset.roomSubject || null };
   }
-  function lines(card) { return card.querySelector('.oc-global-room-lines'); }
+  function lines(card) { return card.querySelector(':scope > .oc-global-room-lines'); }
   // The server's clock minus this one: the page's Server-Timing "clock" (a header, so the page's bytes and its ETag stay
   // the same) against the moment its response arrived here. 0 when there is none.
   function serverSkew() {
@@ -33,7 +33,7 @@
     var skew = serverSkew();
     // listed: the rooms the server counted (a time, "?", or "0" for a page room it knows is quiet). A room it did not list
     // waits out unknownUntil whatever this page hears later: a late replay of an old person's line does not settle it.
-    var people = new Map(), listed = new Set(), foldTimer = null, unknownUntil = 0;
+    var people = new Map(), listed = new Set(), foldTimer = null, unknownUntil = 0, regroup = false;
     function keysOf(o) { return [o.owner && 'o' + o.owner, o.subject && 's' + o.subject].filter(Boolean); }
     function heard(o, until) {
       keysOf(o).forEach(function (k) { if (!(people.get(k) >= until)) people.set(k, until); });
@@ -100,13 +100,84 @@
       clearTimeout(foldTimer);
       if (next < Infinity) foldTimer = setTimeout(fold, next - now + 50);
     }
+    // 12-31 (the owner: "show latest message from that room … better use of space"): a run of three or more lines is one
+    // row, the newest whole (three lines of text at most) with a stack's edge under it, and one slim line: the faces of
+    // who wrote before it and how many. Pressed, the earlier lines unfold above the newest, which stays where it is.
+    function motion() {
+      var m = document.documentElement.dataset.ovMotion;
+      return m === 'off' ? 0 : m === 'reduced' ? 0.35 : 1;
+    }
+    function scroller() {
+      return /auto|scroll/.test(getComputedStyle(feed).overflowY) ? feed : document.scrollingElement || document.documentElement;
+    }
+    function onScreen(n) {
+      var r = n.getBoundingClientRect(), box = scroller() === feed ? feed.getBoundingClientRect() : { top: 0, bottom: innerHeight };
+      return r.height > 0 && r.bottom > box.top && r.top < box.bottom;
+    }
+    function topOf(card) { return card.querySelector('.oc-global-room-lines > [data-room-top]'); }
+    // Who wrote before the newest, newest first, at most three, each with the face its first line shows (chat-shell.js).
+    function faces(card) {
+      var box = card.querySelector('.oc-global-room-faces');
+      if (!box) return;
+      var seen = new Set(), picked = [];
+      (card.__earlier || []).slice().reverse().forEach(function (row) {
+        var name = row.querySelector(':scope > .oc-name');
+        var key = Number(row.dataset.user) ? 'u' + row.dataset.user : row.dataset.relayId || row.dataset.roomAi || (name ? name.textContent.trim().toLowerCase() : '');
+        if (picked.length > 2 || seen.has(key)) return;
+        seen.add(key);
+        var head = row;
+        while (head && !head.hasAttribute('data-initial')) head = head.previousElementSibling;
+        picked.push(head);
+      });
+      while (box.children.length > picked.length) box.lastElementChild.remove();
+      while (box.children.length < picked.length) box.appendChild(node('i', 'oc-global-room-face'));
+      picked.forEach(function (head, i) {
+        var face = box.children[i];
+        face.dataset.initial = head ? head.dataset.initial : '';
+        ['--av-img', '--nc'].forEach(function (p) {
+          var v = head ? head.style.getPropertyValue(p) : '';
+          if (v) face.style.setProperty(p, v); else face.style.removeProperty(p);
+        });
+      });
+    }
+    // A new line while folded: the one on top goes back into the stack, the new one comes up from below, the count
+    // ticks. Lines that arrive together make one move (from what was on screen to the newest).
+    // Ends a move at once: the line that was leaving goes back to its place in the fold.
+    function settle(card) {
+      (card.__moving || []).forEach(function (a) { a.finish(); });
+      card.__moving = null;
+      var left = card.querySelectorAll('[data-room-leaving]');
+      Array.prototype.forEach.call(left, function (row) { row.removeAttribute('data-room-leaving'); });
+      if (left.length) update(card);
+    }
+    function move(card) {
+      card.__move = 0;
+      var from = card.__from, to = topOf(card), k = motion();
+      card.__from = null;
+      settle(card);
+      if (!k || !from || !to || from === to || !card.contains(from) || card.hasAttribute('data-expanded') || !onScreen(card)) return;
+      var ease = 'cubic-bezier(.2, .8, .2, 1)';
+      from.setAttribute('data-room-leaving', '');
+      from.hidden = false;
+      var out = from.animate([{ opacity: 1, transform: 'none' }, { opacity: 0, transform: 'translateY(' + 8 * k + 'px) scale(.94)' }],
+        { duration: 200, easing: 'ease-in' });
+      var n = card.querySelector('.oc-global-room-n');
+      card.__moving = [out, to.animate([{ opacity: 0, transform: 'translateY(' + 16 * k + 'px)' }, { opacity: 1, transform: 'none' }],
+        { duration: 240, easing: ease })];
+      if (n) card.__moving.push(n.animate([{ opacity: 0, transform: 'translateY(' + 6 * k + 'px)' }, { opacity: 1, transform: 'none' }],
+        { duration: 200, easing: ease }));
+      out.onfinish = out.oncancel = function () {
+        from.removeAttribute('data-room-leaving');
+        if (card.isConnected) update(card);
+      };
+    }
     function update(card) {
       var list = lines(card);
       var disclosure = card.querySelector(':scope > .oc-global-room-disclosure');
       var restoreFocus = disclosure && disclosure.querySelector('summary') === document.activeElement;
       if (disclosure) {
         card.toggleAttribute('data-expanded', disclosure.open);
-        list.append.apply(list, Array.from(lines(disclosure).children));
+        list.prepend.apply(list, Array.from(lines(disclosure).children));
         disclosure.remove();
       }
       var rows = Array.from(list.querySelectorAll(':scope > .oc-msg'));
@@ -114,8 +185,13 @@
       var off = document.documentElement.classList.contains('oc-admin-rows-off');   // an admin's view choice (chat-shell.js)
       var items = rows.filter(function (row) { return !row.classList.contains('oc-hidden-line') && !(off && row.classList.contains('oc-held')); });
       var label = card.dataset.roomLabel + '’s room';
+      var folds = items.length > 2, top = items[items.length - 1];
+      if (!folds) delete card.dataset.expanded;
+      var expanded = card.hasAttribute('data-expanded');
       var tag = list.querySelector('.oc-global-room-link');
       var subject = card.dataset.roomSubject;
+      // The room is named on the line that is always shown: the newest of a fold, else the first.
+      var named = folds ? top : items[0];
       if (items.length) {
         if (!tag || (tag.tagName === 'A') !== !!subject) {
           if (tag) tag.remove();
@@ -127,54 +203,103 @@
           tag.rel = 'noopener';
         }
         if (tag.textContent !== 'in ' + label) tag.textContent = 'in ' + label;
-        if (tag.parentNode !== items[0]) items[0].appendChild(tag);
+        if (tag.parentNode !== named) named.appendChild(tag);
       } else if (tag) tag.remove();
 
-      var showToggle = items.length > 2;
-      if (!showToggle) delete card.dataset.expanded;
-      var expanded = card.hasAttribute('data-expanded');
-      var fade = expanded ? null : items[2];
-      var hidden = new Set(expanded ? [] : items.slice(3));
+      card.toggleAttribute('data-room-fold', folds);
+      card.dataset.roomDepth = folds && items.length > 3 ? '2' : '1';
+      var was = card.__top;
       rows.forEach(function (row) {
-        row.hidden = hidden.has(row);
-        row.classList.toggle('oc-global-room-fade', row === fade);
+        row.toggleAttribute('data-room-top', folds && row === top);
+        row.hidden = folds && !expanded && row !== top && !row.hasAttribute('data-room-leaving');
       });
-      // A "N hidden lines" pill below the faded row belongs to the folded part: it waits there until the run opens
-      // (shown, it sat loose under the fade and revealed a line that stayed folded away).
-      var folded = false;
+      card.__top = folds ? top : null;
+      card.__earlier = folds ? items.slice(0, -1) : [];
+      // A "N hidden lines" pill before the newest belongs to the folded part; one after it is about lines newer than it.
+      var before = folds && !expanded;
       Array.prototype.forEach.call(list.children, function (n) {
-        if (n === fade) folded = true;
-        else if (n.classList.contains('oc-hidden-row')) n.hidden = folded;
+        if (n === top) before = false;
+        else if (n.classList.contains('oc-hidden-row')) n.hidden = before;
       });
-      var toggle = card.querySelector('.oc-global-room-toggle');
-      if (!toggle && showToggle) {
+      if (folds && was && was !== top && !expanded && was.isConnected) {
+        card.__from = card.__from || was;
+        if (!card.__move) card.__move = requestAnimationFrame(function () { move(card); });
+      }
+      // The newest line shows its name and face even when the same person wrote just before it (chat-shell.js groups).
+      if (folds && top.classList.contains('is-cont')) regroup = true;
+      var toggle = card.querySelector(':scope > .oc-global-room-toggle');
+      if (!toggle && folds) {
         toggle = node('button', 'oc-global-room-toggle');
         toggle.type = 'button';
+        toggle.appendChild(node('span', 'oc-global-room-faces')).setAttribute('aria-hidden', 'true');
+        var say = toggle.appendChild(node('span', 'oc-global-room-say'));
+        say.appendChild(node('span', 'oc-global-room-n'));
+        say.appendChild(node('span', 'oc-global-room-what'));
         card.appendChild(toggle);
       }
       if (toggle) {
-        toggle.hidden = !showToggle;
+        var earlier = items.length - 1, n = toggle.querySelector('.oc-global-room-n'), what = toggle.querySelector('.oc-global-room-what');
+        toggle.hidden = !folds;
         toggle.setAttribute('aria-expanded', String(expanded));
-        var text = expanded ? 'Show less' : '+' + (items.length - 2) + ' more from ' + label;
-        if (toggle.textContent !== text) toggle.textContent = text;
-        if (restoreFocus && showToggle) toggle.focus({ preventScroll: true });
+        if (n.textContent !== (expanded ? '' : String(earlier))) n.textContent = expanded ? '' : String(earlier);
+        var text = expanded ? 'Fold' : ' earlier in ' + label;
+        if (what.textContent !== text) what.textContent = text;
+        if (expanded) toggle.setAttribute('aria-label', 'Fold ' + earlier + ' earlier in ' + label);
+        else toggle.removeAttribute('aria-label');
+        if (restoreFocus && folds) toggle.focus({ preventScroll: true });
+        faces(card);
       }
     }
+    // Opens or folds a run: the newest line keeps its place on the screen (the scroll makes up what grows above it), the
+    // earlier lines come in above it one after the other, nearest first, 30 ms apart and 260 ms in all at most.
     function setExpanded(card, expanded, animate) {
-      var list = lines(card);
-      var motion = document.documentElement.dataset.ovMotion;
-      var duration = !animate || motion === 'off' ? 0 : motion === 'reduced' ? 120 : 240;
-      var previous = list.getBoundingClientRect().height;
-      list.__roomAnimation?.cancel();
-      card.toggleAttribute('data-expanded', expanded);
-      update(card);
-      var height = list.getBoundingClientRect().height;
-      if (duration && previous !== height) {
-        list.__roomAnimation = list.animate([
-          { height: previous + 'px', overflow: 'hidden' },
-          { height: height + 'px', overflow: 'hidden' },
-        ], { duration: duration, easing: 'ease-out' });
+      settle(card);
+      var top = topOf(card), k = animate ? motion() : 0;
+      (card.__unfold || []).forEach(function (a) { a.cancel(); });
+      card.__unfold = null;
+      var wasClosing = card.__closing;
+      card.__closing = false;
+      // The newest line at the moment of the change (a line may have come while the fold was closing).
+      var keep = function (change) {
+        var t = topOf(card), at = t && t.getBoundingClientRect().top;
+        change();
+        if (t && t.isConnected && t.getClientRects().length) scroller().scrollTop += t.getBoundingClientRect().top - at;
+      };
+      var shown = function () {
+        return Array.from(lines(card).children).filter(function (n) {
+          return n !== top && n.getClientRects().length && top && (n.compareDocumentPosition(top) & Node.DOCUMENT_POSITION_FOLLOWING);
+        }).reverse();
+      };
+      var play = function (rows, keyframes, done) {
+        rows = rows.filter(onScreen).slice(0, 40);
+        var duration = 170, step = rows.length > 1 ? Math.min(30, (260 - duration) / (rows.length - 1)) : 0;
+        card.__unfold = rows.map(function (row, i) {
+          return row.animate(keyframes, { duration: duration, delay: i * step, easing: 'cubic-bezier(.2, .8, .2, 1)', fill: 'both' });
+        });
+        var mine = card.__unfold;
+        Promise.all(mine.map(function (a) { return a.finished; })).then(function () {
+          if (card.__unfold !== mine) return;
+          card.__unfold = null;
+          if (done) done();
+          mine.forEach(function (a) { a.cancel(); });
+        }, function () {});
+      };
+      var hidden = [{ opacity: 0, transform: 'translateY(' + 10 * k + 'px) scale(.98)' }, { opacity: 1, transform: 'none' }];
+      if (expanded) {
+        keep(function () { card.toggleAttribute('data-expanded', true); update(card); });
+        if (k && !wasClosing) play(shown(), hidden);
+      } else {
+        var close = function () { card.__closing = false; keep(function () { card.toggleAttribute('data-expanded', false); update(card); }); };
+        if (k && card.hasAttribute('data-expanded')) { card.__closing = true; play(shown().reverse(), hidden.slice().reverse(), close); }
+        else close();
       }
+      regrouped();
+    }
+    // Asks chat-shell.js to group the lines again when a newest line still stands as a follow-up.
+    function regrouped() {
+      if (!regroup) return;
+      regroup = false;
+      feed.dispatchEvent(new Event('oc-regroup'));
     }
     function fill(card, origin, label) {
       card.dataset.roomOwner = origin.owner || '';
@@ -190,13 +315,14 @@
     function visualAnchor(row) {
       var card = cardOf(row);
       if (isFolded(row)) return foldLine();
-      return card && (row.hidden || row.classList.contains('oc-global-room-fade') || row.classList.contains('oc-hidden-line'))
+      return card && (row.hidden || row.classList.contains('oc-hidden-line'))
         ? card.querySelector('.oc-global-room-toggle:not([hidden])') || card : row;
     }
     function reveal(row) {
       var card = cardOf(row);
       if (isFolded(row)) foldLine().querySelector('details').open = true;
-      if (card && (row.hidden || row.classList.contains('oc-global-room-fade') || card.querySelector('.oc-global-room-toggle:not([hidden])'))) {
+      // Every caller is a jump to this line. The newest of a fold is on screen but cut after three lines: it opens too.
+      if (card && card.hasAttribute('data-room-fold') && (row.hidden || card.__closing || !card.hasAttribute('data-expanded'))) {
         setExpanded(card, true, false);
       }
     }
@@ -267,19 +393,18 @@
     }
     function refresh() {
       Array.prototype.forEach.call(feed.querySelectorAll(':scope > .oc-global-room'), update);
+      regrouped();
       fold();
     }
     feed.addEventListener('click', function (e) {
-      var row = e.target.closest('.oc-global-room-fade');
-      var toggle = e.target.closest('button.oc-global-room-toggle');
-      var card = cardOf(row || toggle);
+      var card = cardOf(e.target.closest('button.oc-global-room-toggle'));
       if (!card) return;
       e.preventDefault();
-      setExpanded(card, !card.hasAttribute('data-expanded'), true);
+      setExpanded(card, !!card.__closing || !card.hasAttribute('data-expanded'), true);
     }, true);
-    feed.addEventListener('focusin', function (e) {
-      var row = e.target.closest('.oc-global-room-fade');
-      if (row) reveal(row);
+    // chat-shell.js has drawn the faces of the lines: the slim lines take them up.
+    feed.addEventListener('oc-grouped', function () {
+      Array.prototype.forEach.call(feed.querySelectorAll(':scope > .oc-global-room[data-room-fold]'), faces);
     });
     var message = new URLSearchParams(location.search).get('message');
     if (message && /^\d{1,15}$/.test(message)) {

@@ -66,4 +66,4 @@ async function draft(inbox, text, to, deps = {}) {
     return { text: await ask(inbox, body, lang, deps), lang };
 }
 
-module.exports = { TranslateError, message, draft, langOf };
+module.exports = { TranslateError, message, draft, langOf, nameOf, NAMES };

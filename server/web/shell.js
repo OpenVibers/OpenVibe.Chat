@@ -27,6 +27,10 @@ const { nameAttr, SUBJECT_RE } = require('./names');
 const { ICONS: IC } = require('./icons');
 const kit = require('openvibe-shared/kit');
 
+/** The Logs place is there while the public log is open to everybody (config.archivePages): before it opens, nobody but
+ * staff has a log to look in, and staff use /logs. */
+const logsOpen = () => !!require('../config').archivePages.enabled;
+
 /** The five places of the phone's bottom bar: Shared's app bar draws them (appbar.js). */
 const APP_BAR = [
     { label: 'Home', href: '/messages', icon: 'chat', page: 'messages' },
@@ -75,7 +79,7 @@ ${owns ? `<details class="oc-ssheet-danger" data-s="delete"><summary class="oc-p
  * carries its name: beside the tile on a phone, where the rail is a strip of chips, and as a label that follows the
  * pointer's tile on a computer (chat-shell.js). On a phone Home, Vibe and Explore are the bottom bar's, so the strip
  * leaves them out while that bar is there (chat-shell.css).
- * o: { servers: railServers(mine, activeSlug), dmUnread, home, global, vibe, explore, list }
+ * o: { servers: railServers(mine, activeSlug), dmUnread, home, global, vibe, logs, explore, list }
  */
 function rail(o = {}) {
     const servers = o.servers || [];
@@ -86,6 +90,7 @@ function rail(o = {}) {
 ${place('oc-rail-home', o.anon ? '/auth/login?next=%2Fmessages' : '/messages', 'Home', IC.chat, o.home, dot(o.dmUnread))}
 ${place('oc-rail-global', '/', 'Global', IC.globe, o.global)}
 ${place('oc-rail-vibe', '/vibe', 'Vibe', IC.spark, o.vibe)}
+${logsOpen() ? place('oc-rail-logs', '/logs/look', 'Logs', IC.logs, o.logs) : ''}
 <span class="oc-rail-divider" role="separator" aria-hidden="true"></span>
 ${servers.map(server).join('')}
 ${place('oc-rail-add', o.anon ? '/auth/login?next=%2Fservers%23oc-new-server' : '/servers#oc-new-server', 'New', IC.plus, false)}
@@ -122,7 +127,8 @@ function personRow(person, { href = '', extra = '', title = '', sub = '' } = {})
  */
 function sideHome(o = {}) {
     const dms = o.dms || [];
-    const dmRow = (d) => `<li class="oc-row${d.unread ? ' oc-unread' : ''}"><a href="/messages/${d.id}"${d.current ? ' aria-current="page"' : ''}>${ui.initials(d.title, d.presence, { avatarUrl: d.avatarUrl })}<span class="oc-row-main"><span class="oc-row-top"><strong${d.who ? nameAttr(d.who, d.who.username) : ''}>${esc(d.title)}</strong>${d.unread ? `<span class="oc-dot" aria-label="${d.unread} new">${d.unread > 9 ? '9+' : d.unread}</span>` : ''}</span><span class="oc-row-sub">${esc(d.preview || '')}</span></span></a></li>`;
+    // A covered row (server/chat/dm-cover.js) has a soft bar where its line was; the eye at the head fills it 15 seconds.
+    const dmRow = (d) => `<li class="oc-row${d.unread ? ' oc-unread' : ''}${d.covered ? ' oc-row-covered' : ''}"${d.covered ? ` data-conv="${Number(d.id)}"` : ''}><a href="/messages/${d.id}"${d.current ? ' aria-current="page"' : ''}>${ui.initials(d.title, d.presence, { avatarUrl: d.avatarUrl })}<span class="oc-row-main"><span class="oc-row-top"><strong${d.who ? nameAttr(d.who, d.who.username) : ''}>${esc(d.title)}</strong>${d.unread ? `<span class="oc-dot" aria-label="${d.unread} new">${d.unread > 9 ? '9+' : d.unread}</span>` : ''}</span><span class="oc-row-sub">${d.covered && d.preview !== 'No messages yet' ? '<span class="oc-cover-bar" aria-hidden="true"></span>' : ''}<span class="oc-cover-says">${esc(d.preview || '')}</span></span></span></a></li>`;
     const friends = o.friends || [];
     const requests = o.requests || [];
     const agent = String(o.agentName || 'Actor').slice(0, 40);
@@ -131,11 +137,14 @@ function sideHome(o = {}) {
             // Nothing at all yet (owner ask 81): the kit's empty state, not a bare line.
             : `<div class="oc-side-empty">${kit.empty({ icon: 'user', title: 'No friends yet', text: 'Start a conversation and add the people you talk to.' })}</div>`;
     const showRequests = requests.length || !dms.length;
+    // The eye (public/web/chat.js startEye): the last lines of every covered row on the page for 15 seconds, a ring running down.
+    const eye = dms.some((d) => d.covered) ? `<button type="button" class="oc-icon-btn oc-eye" id="oc-eye" aria-pressed="false" aria-label="Show the last lines for 15 seconds" title="Show the last lines">${IC.eye}<svg class="oc-eye-ring" viewBox="0 0 36 36" aria-hidden="true" focusable="false"><circle cx="18" cy="18" r="16" pathLength="100"/></svg></button>` : '';
     return `<div class="oc-side-top">
 <a class="oc-side-find" href="/messages#oc-new">${IC.pencil}<span>Find or start a conversation</span></a>
 </div>
 <ul class="oc-side-list oc-side-agent"><li class="oc-row"><a href="/vibe">${IC.spark}<span class="oc-row-main"><span class="oc-row-top"><strong>${esc(agent)}</strong></span><span class="oc-row-sub">Your agent: ask anything</span></span></a></li></ul>
-<section class="oc-side-sec" aria-labelledby="oc-side-dms"><h2 class="oc-side-group" id="oc-side-dms">Direct messages <span class="oc-muted">${dms.length || ''}</span></h2>
+<section class="oc-side-sec" aria-labelledby="oc-side-dms">${eye ? '<div class="oc-side-dms-head">' : ''}<h2 class="oc-side-group" id="oc-side-dms">Direct messages <span class="oc-muted">${dms.length || ''}</span></h2>${eye ? `${eye}</div>` : ''}
+${o.coverNote ? '<p class="oc-cover-note" role="status">You\'re live, so messages are covered.</p>' : ''}
 ${dms.length ? `<ul class="oc-side-list">${dms.map(dmRow).join('')}</ul>` : `<div class="oc-side-empty">${kit.empty({ icon: 'chat', title: 'No conversations yet', text: 'Message anyone by their username.', action: { href: '/messages#oc-new', label: 'New message' } })}</div>`}
 </section>
 ${showRequests ? `<section class="oc-side-sec" aria-labelledby="oc-side-requests"><h2 class="oc-side-group" id="oc-side-requests">Requests <span class="oc-muted">${requests.length || ''}</span></h2>
@@ -197,7 +206,7 @@ function sideServer(o = {}) {
     const cat = (c) => `<section class="oc-side-sec oc-side-cat"><details open><summary class="oc-side-group">${esc(c.name)}</summary>
 <ul class="oc-side-list">${c.channels.map((ch) => (ch.kind === 'voice' || ch.kind === 'stage'
         ? voiceRow({ name: ch.name, href: ch.href, active: ch.active, unread: ch.unread, occupants: (o.occupants || {})[ch.slug] || [], joinChannel: ch.joinChannel || null, talk: ch.talk })
-        : `<li><a class="oc-chan${ch.active ? ' is-active' : ''}${ch.unread ? ' is-unread' : ''}" href="${esc(ch.href)}"${ch.active ? ' aria-current="page"' : ''}><span class="oc-chan-hash" aria-hidden="true">#</span><span class="oc-chan-name">${esc(ch.name)}</span>${ch.unread ? `<span class="oc-chan-dot" aria-label="${ch.unread} unread">${ch.unread > 99 ? '99+' : ch.unread}</span>` : ''}</a></li>`)).join('')}</ul></details></section>`;
+        : `<li><a class="oc-chan${ch.active ? ' is-active' : ''}${ch.unread ? ' is-unread' : ''}" href="${esc(ch.href)}"${ch.kind === 'text' ? ' data-oc-text-channel' : ''}${ch.active ? ' aria-current="page"' : ''}><span class="oc-chan-hash" aria-hidden="true">#</span><span class="oc-chan-name">${esc(ch.name)}</span>${ch.unread ? `<span class="oc-chan-dot" aria-label="${ch.unread} unread">${ch.unread > 99 ? '99+' : ch.unread}</span>` : ''}</a></li>`)).join('')}</ul></details></section>`;
     return `<header class="oc-side-head">
 <h1 class="oc-side-name">${esc(server.name || '')}</h1>${server.official ? '<span class="oc-badge oc-badge-official">official</span>' : ''}${server.visibility === 'private' ? `<span class="oc-badge">${IC.lock}<span class="oc-sr">private</span></span>` : ''}
 <p class="oc-muted oc-side-meta">${Number(server.member_count) || 0} member${Number(server.member_count) === 1 ? '' : 's'}${can.role ? ` · you are ${esc(can.role)}` : ''}</p>

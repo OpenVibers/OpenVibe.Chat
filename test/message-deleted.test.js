@@ -12,7 +12,6 @@
  */
 const assert = require('assert');
 const fs = require('fs');
-const net = require('net');
 const path = require('path');
 const nodeHttp = require('http');
 const { validate, serviceAuth } = require('openvibe-contracts');
@@ -44,13 +43,7 @@ function assertDeletion(env, ids) {
     assert.deepStrictEqual(env.payload, { message_ids: ids, redacts: { subject_type: 'chat_message', subject_ids: ids.map(String) } });
 }
 
-async function freePort() {
-    const s = net.createServer();
-    await new Promise((r) => s.listen(0, '127.0.0.1', r));
-    const { port } = s.address();
-    await new Promise((r) => s.close(r));
-    return port;
-}
+const { freePort } = require('./helpers/free-port');
 
 t('boot (a real OpenVibe.Events on a reserved port when one is checked out next to this repo)', async () => {
     eventsPort = await freePort();

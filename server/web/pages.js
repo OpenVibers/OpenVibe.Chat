@@ -46,7 +46,7 @@ const frame = require('openvibe-shared/frame');
 const cache = require('openvibe-shared/cache-policy');
 const { renderPage, legalPages, contentSecurityPolicy, inlineScriptHashes, assetVersion, esc, SITE_NAME } = require('./layout');
 const { insightBlock, insightTicker, dayStrip } = require('./insight-block');
-const { globalTitle, globalToolbar, globalNavigation } = require('./global-toolbar');
+const { globalTitle, globalToolbar, globalNavigation, langButton } = require('./global-toolbar');
 const { createSessionRoutes } = require('./session');
 const { createDiscoveryRoutes, homeJsonLd } = require('./discovery');
 const home = require('./home');
@@ -58,6 +58,8 @@ const historyStore = require('../chat/history-store');
 const aiTraining = require('../archive/ai-training');
 const { noTraining } = require('openvibe-shared/agent-layer');
 const dm = require('../chat/dm');
+const cover = require('../chat/dm-cover');
+const { previewOf: coverPreview, modeOf: coverModeOf, setMode: setCoverMode } = cover;
 const dmCallConfirm = require('./dm-call-confirm');
 const prefs = require('../prefs/chat-preferences');
 const prefStores = require('../prefs/stores');
@@ -153,22 +155,15 @@ function hatOnly(m) {
 // stream chat carries a chip: a screen glyph and their channel, linking to it. A line Live relayed from another platform
 // arrives named "[Twitch] someone": the platform is its logo (openvibe-shared/brands), the name is the person's.
 const WHERE_ICON = '<svg viewBox="0 0 24 24" width="12" height="12" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="5" width="19" height="13" rx="2.5"/><path d="M8 21h8"/><path d="m10 9.5 4.5 2.5-4.5 2.5z" fill="currentColor" stroke="none"/></svg>';
-const PLATFORM_NAMES = { twitch: 'Twitch', kick: 'Kick', youtube: 'YouTube', tiktok: 'TikTok', x: 'X', facebook: 'Facebook', discord: 'Discord', rs: 'RobotStreamer' };
-const PLATFORM_ALIAS = { yt: 'youtube', robotstreamer: 'rs' };
-const PLATFORM_MARK = { rs: 'RS', youtube: 'YT' };
-const PLATFORM_RE = /^\[(twitch|kick|youtube|yt|tiktok|x|facebook|discord|rs|robotstreamer)\]\s*/i;
-function platformSlug(raw) {
-    const s = String(raw || '').toLowerCase();
-    return PLATFORM_ALIAS[s] || s;
-}
-function platformOf(name) {
-    const m = PLATFORM_RE.exec(String(name || ''));
-    return m ? { slug: platformSlug(m[1]), rest: String(name).slice(m[0].length) } : null;
-}
+// Every platform, its spellings, name, mark and colour: the one list (server/chat/platforms.js); public/web/chat.js reads it too.
+const platforms = require('../chat/platforms');
+const platformSlug = (raw) => platforms.canon(raw, { unknown: true });
+const platformOf = (name) => platforms.tagOf(name);
 function platformBadge(slug) {
-    const b = brands.get(slug);
-    const title = `From ${PLATFORM_NAMES[slug] || slug}`;
-    return `<span class="oc-plat" style="--pc:${b ? b.hex : 'currentColor'}" title="${esc(title)}">${b ? brands.svg(slug, { size: 12, title }) : esc(PLATFORM_MARK[slug] || (PLATFORM_NAMES[slug] || slug).charAt(0))}</span>`;
+    const p = platforms.get(slug) || { id: slug, name: slug, mark: String(slug).slice(0, 2).toUpperCase(), colour: '' };
+    const b = brands.get(p.id);
+    const title = `From ${p.name}`;
+    return `<span class="oc-plat" style="--pc:${b ? b.hex : p.colour || 'currentColor'}" title="${esc(title)}">${b ? brands.svg(p.id, { size: 12, title }) : esc(p.mark)}</span>`;
 }
 /**
  * Where a Global line was said (12-16, the owner: "not using my display name formatting/capitalization", "it should show
@@ -255,8 +250,10 @@ function globalMessage(m, { room = false, tag = '', typed = false } = {}) {
     const handle = m.core_username || (m.user_id ? m.username : null);
     const shownName = m.display_name || m.username || m.anon_id || 'someone';
     const sp = platformSlug(m.source_platform);
-    const plat = (PLATFORM_NAMES[sp] ? { slug: sp, rest: shownName } : null) || platformOf(shownName) || platformOf(m.username);
-    const bare = plat ? (platformOf(shownName) ? platformOf(shownName).rest : shownName) || 'someone' : shownName;
+    const plat = (sp ? { slug: sp, rest: shownName } : null) || platformOf(shownName) || platformOf(m.username);
+    // Only the line's own platform's label comes off: a Vaughn Live writer's own "[Twitch] Sam" is their name, whole.
+    const ownTag = platformOf(shownName);
+    const bare = plat ? (ownTag && ownTag.slug === plat.slug ? ownTag.rest : shownName) || 'someone' : shownName;
     // A marked name wears its items through shared 4.457.0's navbar: the old per-message hat/effect is not drawn beside
     // it (12-16, the owner: "users are still missing their hats/equips/name effects … on user's names everywhere").
     // The old drawing stays only for a sender that cannot be marked: anonymous, or a relayed platform name.
@@ -274,7 +271,7 @@ function globalMessage(m, { room = false, tag = '', typed = false } = {}) {
         if (tagged && tagged.slug === plat.slug) raw = tagged.rest.trim();
         else {
             const label = /^([a-z]+):(.+)$/i.exec(raw);
-            if (label && platformSlug(label[1]) === plat.slug) raw = label[2].trim();
+            if (label && platforms.canon(label[1]) === plat.slug) raw = label[2].trim();
         }
         if (raw) relayAuthor = `${plat.slug}:${raw.toLowerCase()}`;
     }
@@ -518,7 +515,7 @@ ${about ? `<p>${esc(about)}</p>
         // Not the lines of people this reader blocked on the network (chat/network-blocks.js).
         const hidden = actor.kind === 'user' ? await require('../chat/network-blocks').blockedUserIds(actor.user) : new Set();
         // And not what OpenVibe's global room does not show of other rooms' lines (chat/global-standard.js).
-        // Its racist lines are held back: a signed-in writer still finds their own, an admin finds them all, in red (chat/held-lines.js).
+        // Held lines: a signed-in writer still finds their own, an admin those said in Global itself, in red (chat/held-lines.js).
         const mine = await heldLines.forReader({ messages, more: historyMore }, heldLines.readerOf(actor.kind === 'user' ? actor.user : null, null), { before: message ? message + 24 : null });
         const shown = heldLines.stamp(mine.messages.map((m) => ({ ...m })), mine.marks)
             // 12-16: the announcements Global carries (live, a saved broadcast, updates, a Rundown story) show as their cards.
@@ -610,7 +607,7 @@ ${about ? `<p>${esc(about)}</p>
                 const others = participants[i].filter((p) => p.id !== me.id);
                 return {
                     id: c.id, title: c.name || others.map((p) => p.display_name || p.username).join(', ') || 'Just you',
-                    preview: c.last_message ? String(c.last_message).slice(0, 120) : 'No messages yet',
+                    preview: coverPreview(c),
                     unread: Number(c.unread_count) || 0, presence: others.length === 1 ? others[0].presence : null,
                     avatarUrl: others.length === 1 ? others[0].avatar_url : '', who: others.length === 1 ? others[0] : null,
                 };
@@ -646,7 +643,7 @@ ${composer}`,
 ${parts.stats}</header>
 ${parts.vibe}
 <section class="oc-room" aria-labelledby="oc-h">
-<div class="oc-room-title oc-global-public-toolbar"><h2 id="oc-h">${globalTitle()} <span class="oc-live" id="oc-live" hidden>● live</span></h2><button type="button" class="oc-icon-btn oc-find-btn" id="oc-find" aria-haspopup="dialog" aria-expanded="false" aria-label="Search Global" title="Search Global" hidden><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg></button><button type="button" class="oc-here-btn" id="oc-here" aria-haspopup="dialog" aria-expanded="false" aria-controls="oc-here-pop" hidden><span class="oc-here-faces" aria-hidden="true"></span><span class="oc-here-n"></span></button>${insightHtml}${filters}</div>${dayLineHtml}
+<div class="oc-room-title oc-global-public-toolbar"><h2 id="oc-h">${globalTitle()} <span class="oc-live" id="oc-live" hidden>● live</span></h2><button type="button" class="oc-icon-btn oc-find-btn" id="oc-find" aria-haspopup="dialog" aria-expanded="false" aria-label="Search Global" title="Search Global" hidden><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg></button>${langButton()}<button type="button" class="oc-here-btn" id="oc-here" aria-haspopup="dialog" aria-expanded="false" aria-controls="oc-here-pop" hidden><span class="oc-here-faces" aria-hidden="true"></span><span class="oc-here-n"></span></button>${insightHtml}${filters}</div>${dayLineHtml}
 ${error}
 ${feedList}
 ${composer}
@@ -720,11 +717,16 @@ ${foldBlock({ id: 'more', head: '<h2 id="oc-h-more">More on OpenVibe</h2>', html
             + '</div></details>';
     };
     /** One conversation in a list: initials, name and time on one line, the last message under it, unread marked. */
-    const convRow = ({ href, title, preview, at, unread = 0, badge = '', personPresence = null, avatarUrl = '', who = null }) => {
+    const convRow = ({ href, title, preview, at, unread = 0, badge = '', personPresence = null, avatarUrl = '', who = null, covered = null }) => {
         const t = ui.when(at);
-        return `<li class="oc-row${unread ? ' oc-unread' : ''}"><a href="${esc(href)}">${ui.initials(title, personPresence, { avatarUrl })}<span class="oc-row-main"><span class="oc-row-top"><strong${who ? nameAttr(who, who.username) : ''}>${esc(title)}</strong>${badge}${t.text ? `<time datetime="${t.iso}">${esc(t.text)}</time>` : ''}</span>`
-            + `<span class="oc-row-sub">${esc(preview)}${unread ? `<span class="oc-dot" aria-label="${unread} new">${unread > 9 ? '9+' : unread}</span>` : ''}</span></span></a></li>`;
+        // A covered row (server/chat/dm-cover.js) has a soft bar where its line was; the eye fills it for 15 seconds.
+        const bar = covered && at ? '<span class="oc-cover-bar" aria-hidden="true"></span>' : '';
+        return `<li class="oc-row${unread ? ' oc-unread' : ''}${covered ? ' oc-row-covered' : ''}"${covered ? ` data-conv="${Number(covered)}"` : ''}><a href="${esc(href)}">${ui.initials(title, personPresence, { avatarUrl })}<span class="oc-row-main"><span class="oc-row-top"><strong${who ? nameAttr(who, who.username) : ''}>${esc(title)}</strong>${badge}${t.text ? `<time datetime="${t.iso}">${esc(t.text)}</time>` : ''}</span>`
+            + `<span class="oc-row-sub">${bar}<span class="oc-cover-says">${esc(preview)}</span>${unread ? `<span class="oc-dot" aria-label="${unread} new">${unread > 9 ? '9+' : unread}</span>` : ''}</span></span></a></li>`;
     };
+    // ── Logs (the rail's place): the public log as a tool in the app (./logs-tool.js) ──
+    require('./logs-tool').mountLogsTool(router, { config, page, viewerOf });
+
     // ── Activity (the bottom bar's fourth place): what is waiting for you, in one page. People who asked to be your
     // friend, conversations with something new, and the channels and rooms with unread messages, each a row that opens
     // the place. Nothing waiting is said as that, with the two places most people go next. ──
@@ -740,7 +742,7 @@ ${foldBlock({ id: 'more', head: '<h2 id="oc-h-more">More on OpenVibe</h2>', html
             const others = participants[i].filter((p) => p.id !== me.id);
             return {
                 id: c.id, title: c.name || others.map((p) => p.display_name || p.username).join(', ') || 'Just you',
-                preview: c.last_message ? String(c.last_message).slice(0, 120) : 'No messages yet', at: c.last_message_at,
+                preview: coverPreview(c), at: c.last_message_at,
                 unread: Number(c.unread_count) || 0, presence: others.length === 1 ? others[0].presence : null,
                 avatarUrl: others.length === 1 ? others[0].avatar_url : '', who: others.length === 1 ? others[0] : null,
             };
@@ -806,7 +808,7 @@ ${foldBlock({ id: 'more', head: '<h2 id="oc-h-more">More on OpenVibe</h2>', html
             const others = participants[i].filter((p) => p.id !== me.id);
             const title = c.name || others.map((p) => p.display_name || p.username).join(', ') || 'Just you';
             const personPresence = others.length === 1 ? others[0].presence : null;
-            return convRow({ href: `/messages/${c.id}`, title, preview: c.last_message ? String(c.last_message).slice(0, 120) : 'No messages yet', at: c.last_message_at, unread: Number(c.unread_count) || 0, personPresence, avatarUrl: others.length === 1 ? others[0].avatar_url : '', who: others.length === 1 ? others[0] : null });
+            return convRow({ href: `/messages/${c.id}`, title, preview: coverPreview(c), at: c.last_message_at, unread: Number(c.unread_count) || 0, personPresence, avatarUrl: others.length === 1 ? others[0].avatar_url : '', who: others.length === 1 ? others[0] : null, covered: c.covered ? c.id : null });
         });
         const recentPeople = [...new Map(participants.flat().filter((person) => person.id !== me.id).map((person) => [person.id, person])).values()].slice(0, 6);
         const recentPicker = recentPeople.map((person) => `<li><form method="post" action="/messages/new"><input type="hidden" name="subject_id" value="${isSubject(person.subject_id) ? person.subject_id : ''}"><button type="submit">${ui.initials(person.display_name || person.username, person.presence, { avatarUrl: person.avatar_url })}<span><span${nameAttr(person, person.username)}>${esc(person.display_name || person.username)}</span>${person.username ? ` <small>@${esc(person.username)}</small>` : ''}</span></button></form></li>`).join('');
@@ -815,6 +817,8 @@ ${foldBlock({ id: 'more', head: '<h2 id="oc-h-more">More on OpenVibe</h2>', html
         const blocked = await dm.getBlockedUsers(me.id);
         const blockedList = blocked.length ? `<details class="oc-blocked"><summary>People you blocked (${blocked.length})</summary><ul class="oc-members">${blocked.map((b) => `<li><strong${nameAttr(b, b.username)}>${esc(b.display_name || b.username)}</strong> <span class="oc-muted">@${esc(b.username || '')}</span><form class="oc-inline" method="post" action="/messages/unblock/${Number(b.id)}"><button type="submit" class="oc-link">Unblock</button></form></li>`).join('')}</ul></details>` : '';
         const unread = convs.reduce((n, c) => n + (Number(c.unread_count) || 0), 0);
+        // Covered because of a stream (server/chat/dm-cover.js): the list says why, once a stream.
+        const coverNote = convs.some((c) => c.covered) && cover.tellOnce(me.id, await cover.stateOf(me.id));
         // Support conversations with sites' chats, where they signed in to OpenVibe (server/inbox/: theirs to follow up).
         const support = await require('../inbox/inbox').mySupport(me, { limit: 20 }).catch(() => []);
         const STATUS = { bot: 'Vibe', waiting: 'Waiting', open: 'Open', resolved: 'Resolved' };
@@ -826,7 +830,7 @@ ${foldBlock({ id: 'more', head: '<h2 id="oc-h-more">More on OpenVibe</h2>', html
             const others = participants[i].filter((p) => p.id !== me.id);
             const title = c.name || others.map((p) => p.display_name || p.username).join(', ') || 'Just you';
             return {
-                id: c.id, title, preview: c.last_message ? String(c.last_message).slice(0, 120) : 'No messages yet',
+                id: c.id, title, preview: coverPreview(c), covered: !!c.covered,
                 unread: Number(c.unread_count) || 0, presence: others.length === 1 ? others[0].presence : null,
                 avatarUrl: others.length === 1 ? others[0].avatar_url : '', who: others.length === 1 ? others[0] : null,
             };
@@ -836,7 +840,7 @@ ${foldBlock({ id: 'more', head: '<h2 id="oc-h-more">More on OpenVibe</h2>', html
             page: { view: 'inbox', unread, me: me.id },
             body: shell.shell({
                 rail: shell.rail({ home: true, dmUnread: unread, servers: shell.railServers(mineServers) }),
-                side: shell.sideHome({ dms, friends: contacts.friends, requests: contacts.requests, you: { name: me.display_name || me.username, status: 'Online', avatarUrl: me.avatar_url || '' } }),
+                side: shell.sideHome({ dms, coverNote, friends: contacts.friends, requests: contacts.requests, you: { name: me.display_name || me.username, status: 'Online', avatarUrl: me.avatar_url || '' } }),
                 sideLabel: 'Home',
                 main: `${ui.head({ title: 'Messages', sub: `<span id="oc-inbox-status" aria-live="polite">${unread ? `${unread} unread` : 'All caught up'}</span>`, actions: [`<details class="oc-new-picker" id="oc-new"><summary class="oc-icon-btn" aria-label="New message" title="New message">${IC.pencil}<span>New</span></summary><div class="oc-new-pop"><label for="oc-people-search">Find someone</label><input id="oc-people-search" type="search" minlength="2" autocomplete="off" placeholder="Search people"><ul id="oc-people-results" aria-live="polite">${recentPicker || '<li class="oc-muted">Search by name or username</li>'}</ul></div></details>`] })}${error}${done}
 <ul class="oc-list" id="oc-convs">${rows.join('\n') || '<li class="oc-row-empty"><span class="oc-muted">No conversations yet.</span> <button type="button" class="oc-button" data-oc-open-new>New message</button></li>'}</ul>
@@ -1067,7 +1071,10 @@ ${dmCallConfirm.render(other, { dismiss: clean })}<ol class="oc-feed oc-room-fee
         await presence.attachTo(me.subject_id, others);
         const conv = await dm.getConversation(id);
         const title = (conv && conv.name) || others.map((p) => p.display_name || p.username).join(', ') || 'Conversation';
-        const dmPage = await dm.getMessagesPage(id, { limit: 50 });
+        // Covered (server/chat/dm-cover.js): no message is read for the page; the writer's name and "Show this conversation".
+        const coverOn = (await cover.stateOf(me.id)).on;
+        const covered = coverOn && await cover.coveredFor(me.id, id);
+        const dmPage = covered ? { messages: [], more: false } : await dm.getMessagesPage(id, { limit: 50 });
         const msgs = dmPage.messages.slice().reverse();
         const savedView = await db.get('SELECT view FROM dm_view_preferences WHERE user_id = ? AND conversation_id = ?', [me.id, id]).catch(() => null);
         const viewKind = others.length <= 1 ? 'one_to_one' : 'group';
@@ -1093,7 +1100,8 @@ ${dmCallConfirm.render(other, { dismiss: clean })}<ol class="oc-feed oc-room-fee
         // 11-15 (the owner: DMs on the shared composer, "file support and images … all file types"): the box sends the
         // files it takes to Media as they are picked and puts their ids on the form, like a room's.
         let composer = shell.composer({ action: `/messages/${id}`, label: 'Reply', placeholder: 'Write a message', media: true });
-        if (iBlocked) composer = `${notice('error', `You blocked ${other.display_name || other.username}. Neither of you can message the other.`)}<form class="oc-inline" method="post" action="/messages/unblock/${Number(other.id)}"><input type="hidden" name="back" value="/messages/${id}"><button type="submit">Unblock ${otherName}</button></form>`;
+        if (covered) composer = '';
+        else if (iBlocked) composer = `${notice('error', `You blocked ${other.display_name || other.username}. Neither of you can message the other.`)}<form class="oc-inline" method="post" action="/messages/unblock/${Number(other.id)}"><input type="hidden" name="back" value="/messages/${id}"><button type="submit">Unblock ${otherName}</button></form>`;
         else if (closed) composer = notice('error', 'You cannot message this person.');
         // Blocking is in the conversation's "more" menu: one tap on an icon in the header should never block someone.
         // The network's own drop-down (kit.css .ovk-more/.ovk-pop, 12-12; the owner's phone: "all messed up"): it was
@@ -1106,6 +1114,9 @@ ${dmCallConfirm.render(other, { dismiss: clean })}<ol class="oc-feed oc-room-fee
         const named = selected && canCall && (await require('../chat/references').forNames([selected], me.subject_id))?.[0];
         const callPrompt = named && named.subject_id === other.subject_id
             ? dmCallConfirm.render(other, { conversationId: id, dismiss: `/messages/${id}` }) : '';
+        // Shown while covering: one press covers it again.
+        const coverAgain = coverOn && !covered ? `<form class="oc-inline" method="post" action="/messages/${id}/cover"><button type="submit" class="oc-icon-btn" aria-label="Cover this conversation" title="Cover this conversation">${IC.eyeOff}</button></form>` : '';
+        const coveredBlock = `<li class="oc-covered" id="oc-covered"><strong>${other ? `<span${nameAttr({ subject: other.subject_id }, other.username)}>${otherName}</span>` : esc(title)}</strong><form method="post" action="/messages/${id}/show"><button type="submit" class="oc-button oc-button--quiet">${IC.eye}<span>Show this conversation</span></button></form></li>`;
         const callForm = canCall && !callPrompt
             ? `<form class="oc-inline oc-dm-call" method="post" action="/messages/${id}/call"><button type="submit" class="oc-icon-btn" aria-label="Call ${otherName}" title="Call ${otherName}">${IC.phone}<span class="oc-call-label">Call</span></button></form>` : '';
         // The DMs down the side, so the conversation can be swapped without going back (the app shell).
@@ -1116,7 +1127,7 @@ ${dmCallConfirm.render(other, { dismiss: clean })}<ol class="oc-feed oc-room-fee
             const others = parts[i].filter((p) => p.id !== me.id);
             const name = c.name || others.map((p) => p.display_name || p.username).join(', ') || 'Just you';
             return {
-                id: c.id, title: name, preview: c.last_message ? String(c.last_message).slice(0, 120) : 'No messages yet',
+                id: c.id, title: name, preview: coverPreview(c), covered: !!c.covered,
                 unread: Number(c.unread_count) || 0, presence: others.length === 1 ? others[0].presence : null,
                 avatarUrl: others.length === 1 ? others[0].avatar_url : '', current: Number(c.id) === Number(id), who: others.length === 1 ? others[0] : null,
             };
@@ -1129,13 +1140,13 @@ ${dmCallConfirm.render(other, { dismiss: clean })}<ol class="oc-feed oc-room-fee
             scripts: callPrompt ? ['dm-call-confirm.js'] : [],
             // A DM never gets a view ref and never writes a room audience row (views plan step 5, Task 20): a DM is
             // private to its two people, so no DM id is ever put in Media or in room_audience_opens.
-            page: { view: 'dm', conversation: id, messageView: view, latest: msgs.length ? msgs[msgs.length - 1].id : 0, historyMore: dmPage.more, me: me.id, other: other ? { id: other.id, username: other.username || '' } : null },
+            page: { view: 'dm', conversation: id, covered, messageView: view, latest: msgs.length ? msgs[msgs.length - 1].id : 0, historyMore: dmPage.more, me: me.id, other: other ? { id: other.id, username: other.username || '' } : null },
             body: shell.shell({
                 rail: shell.rail({ home: true, dmUnread, servers: shell.railServers(mineServers) }),
                 side: shell.sideHome({ dms, friends: contacts.friends, requests: contacts.requests, you: { name: me.display_name || me.username, status: 'Online', avatarUrl: me.avatar_url || '' } }),
                 sideLabel: 'Home',
-                main: `${ui.head({ title: other ? `<span${nameAttr({ subject: other.subject_id }, other.username)}>${esc(other.display_name || other.username)}</span>` : esc(title), sub: `<span id="oc-dm-status">${subLine}</span>`, avatar, back: { href: '/messages', label: 'All chats', list: true }, actions: [callForm, tools].filter(Boolean), cls: 'oc-dm-head' })}${callPrompt}${error}
-<ol class="oc-feed oc-room-feed${view === 'bubbles' ? ' oc-bubbles' : ''}" id="oc-feed" aria-live="polite" aria-label="Messages"><li id="oc-history-state" class="oc-muted" hidden aria-live="polite"></li>${msgs.map((m) => dmMessage(m, me, view)).join('\n') || '<li class="oc-empty oc-muted">No messages yet.</li>'}</ol>
+                main: `${ui.head({ title: other ? `<span${nameAttr({ subject: other.subject_id }, other.username)}>${esc(other.display_name || other.username)}</span>` : esc(title), sub: `<span id="oc-dm-status">${subLine}</span>`, avatar, back: { href: '/messages', label: 'All chats', list: true }, actions: [coverAgain, callForm, tools].filter(Boolean), cls: 'oc-dm-head' })}${callPrompt}${error}
+<ol class="oc-feed oc-room-feed${view === 'bubbles' ? ' oc-bubbles' : ''}" id="oc-feed" aria-live="polite" aria-label="Messages"><li id="oc-history-state" class="oc-muted" hidden aria-live="polite"></li>${covered ? coveredBlock : msgs.map((m) => dmMessage(m, me, view)).join('\n') || '<li class="oc-empty oc-muted">No messages yet.</li>'}</ol>
 ${composer}`,
                 mainLabel: title,
             }),
@@ -1204,6 +1215,14 @@ ${composer}`,
         });
     });
 
+    // "Show this conversation" while covered, and cover it again (server/chat/dm-cover.js): until the cover ends.
+    for (const [action, on] of [['show', true], ['cover', false]]) router.post(`/messages/:id/${action}`, formLimit, sameSite, async (req, res) => {
+        const actor = await needUser(req, res); if (!actor) return;
+        const id = parseInt(req.params.id, 10);
+        if (!Number.isInteger(id) || !await dm.isParticipant(id, actor.user.id)) return res.redirect(303, '/messages');
+        cover.setShown(actor.user.id, id, on);
+        res.redirect(303, `/messages/${id}`);
+    });
     router.post('/messages/:id/block', formLimit, sameSite, async (req, res) => {
         const actor = await needUser(req, res); if (!actor) return;
         const me = actor.user;
@@ -1229,7 +1248,16 @@ ${composer}`,
     });
 
     // ── Settings: the chat.* user modules (server/prefs/stores.js), the same records Live's chat reads ──
-    const TTS_SOURCES = [['native', 'OpenVibe chat'], ['robotstreamer', 'RobotStreamer'], ['kick', 'Kick'], ['youtube', 'YouTube'], ['twitch', 'Twitch']];
+    // Speech reads lines from OpenVibe and from each platform the log has a line of (server/chat/platforms.js seen), and keeps
+    // offering one turned off, so it can be turned on again. The form says which it showed: one it did not stays as it was.
+    // Only the sources the record can keep are offered: chat.tts_defaults names each one (openvibe-contracts), and a save
+    // with any other is refused whole, so a platform's box comes once the contract has it.
+    const TTS_KEEPS = new Set(Object.keys(require('openvibe-contracts').modules.get('chat.tts_defaults').schema.properties.sources.properties));
+    const ttsSource = (k) => TTS_KEEPS.has(k) && (k === 'native' || platforms.canon(k, { unknown: true }) === k);
+    const ttsSources = (seen, src = {}) => ['native', ...new Set([...seen, ...Object.keys(src).filter((k) => src[k] === false)])].filter(ttsSource);
+    // A page opened before the one list names nothing it showed: it showed these.
+    const TTS_SOURCES_BEFORE = ['native', 'kick', 'youtube', 'twitch'];
+    const ttsLabel = (k) => (k === 'native' ? 'OpenVibe chat' : platforms.nameOf(k));
     router.get('/settings', async (req, res) => {
         const actor = await needUser(req, res); if (!actor) return;
         const sid = actor.user.subject_id;
@@ -1239,6 +1267,8 @@ ${composer}`,
         const shownStores = Object.entries({ preferences: p, dm: dmSet, presence: pres, tts }).filter(([, v]) => v).map(([k]) => k).join(' ');
         const unavailableRow = (label) => `<div class="oc-set-row"><span class="oc-set-text">${label}<small>We could not load these right now, so they stay as they were. Try again in a minute.</small></span><span class="oc-set-actions"><span class="oc-pill" aria-disabled="true">Unavailable</span></span></div>`;
         const dmPreviews = await require('../chat/dm-preview-settings').enabledFor(actor.user.id);
+        const coverMode = await coverModeOf(actor.user.id);
+        const covers = [['live', 'While I am live'], ['always', 'Always'], ['never', 'Never']].map(([v, label]) => `<label class="oc-seg-opt"><input type="radio" name="dm_cover" value="${v}"${v === coverMode ? ' checked' : ''}><span>${label}</span></label>`).join('');
         // Archive visibility state, isolated: a lookup failure (or a subjectless account,
         // which has no opt-out identity) shows the control as unavailable — never as on,
         // and never takes the rest of Settings down with it.
@@ -1252,6 +1282,7 @@ ${composer}`,
         try { notesChoice = await require('../ai/person-memory').visibility(actor.user.id); }
         catch (err) { console.warn('[Settings] AI notes lookup failed:', err.message); }
         const src = (tts && tts.sources) || {};
+        const shownSources = ttsSources(await platforms.seen(require('../db/database')), src);
         // A settings row: what it does on the left (with one muted line when it needs saying), the switch on the right.
         const box = (name, label, on, hint = '') => `<label class="oc-set-row"><span class="oc-set-text">${label}${hint ? `<small>${hint}</small>` : ''}</span><input type="checkbox" class="oc-switch" name="${name}" value="1"${on ? ' checked' : ''}></label>`;
         const volume = (name, label, v) => { const val = Number.isInteger(v) ? v : 80; return `<label class="oc-set-row oc-set-range"><span class="oc-set-text">${label}</span><input type="range" name="${name}" min="0" max="100" step="5" value="${val}" aria-valuetext="${val} percent"></label>`; };
@@ -1292,6 +1323,7 @@ ${[['one_to_one','One-to-one chats','bubbles'],['ai','Chats with Vibe','bubbles'
 ${dmSet ? `<label class="oc-set-row"><span class="oc-set-text">Who can start one with you</span><select name="new_conversations"><option value="everyone"${dmSet.new_conversations !== 'nobody' ? ' selected' : ''}>Everyone</option><option value="nobody"${dmSet.new_conversations === 'nobody' ? ' selected' : ''}>Nobody</option></select></label>
 ${box('group_invites', 'People can add me to groups', dmSet.group_invites !== false)}
 ${box('previews', 'Message text in notifications', dmSet.previews !== false)}` : unavailableRow('Who can start one with you, group invites and message text in notifications')}
+<div class="oc-set-row"><span class="oc-set-text" id="oc-cover-l">Hide what messages say<small id="oc-cover-d">On a stream nobody reads along.</small></span><span class="oc-seg" role="radiogroup" aria-labelledby="oc-cover-l" aria-describedby="oc-cover-d">${covers}</span></div>
 ${box('dm_link_previews', 'Link previews in direct messages', dmPreviews, 'Only when everyone in the conversation has them on')}
 ${pres ? box('show_in_user_list', 'My name in chat user lists', pres.show_in_user_list !== false, 'Off: you are counted, not named') : unavailableRow('My name in chat user lists')}
 </section>
@@ -1305,7 +1337,7 @@ ${box('tts_send_while_live', 'Also while I broadcast', tts.send_while_live !== f
 ${volume('tts_volume', 'Speech volume', tts.volume)}
 ${box('tts_sounds', 'Chat sounds', tts.sounds !== false)}
 ${volume('tts_sound_volume', 'Sound volume', tts.sound_volume)}
-<div class="oc-set-row oc-set-chips"><span class="oc-set-text">Read messages from</span><span class="oc-chips">${TTS_SOURCES.map(([k, label]) => `<label class="oc-chip"><input type="checkbox" name="tts_src_${k}" value="1"${src[k] !== false ? ' checked' : ''}><span>${label}</span></label>`).join('')}</span></div>` : unavailableRow('Speech and sounds')}
+<div class="oc-set-row oc-set-chips"><span class="oc-set-text">Read messages from</span><span class="oc-chips"><input type="hidden" name="tts_src_shown" value="${esc(shownSources.join(' '))}">${shownSources.map((k) => `<label class="oc-chip"><input type="checkbox" name="tts_src_${k}" value="1"${src[k] !== false ? ' checked' : ''}><span>${esc(ttsLabel(k))}</span></label>`).join('')}</span></div>` : unavailableRow('Speech and sounds')}
 </section>
 <p class="oc-set-save"><button type="submit">Save settings</button></p>
 </form>
@@ -1429,10 +1461,13 @@ ${key ? `<form class="oc-inline oc-danger-row" method="post" action="/settings/a
         };
         const on = (k) => b[k] === '1';
         const pct = (k) => { const n = Math.round(Number(b[k])); return Number.isFinite(n) && n >= 0 && n <= 100 && n !== 80 ? n : null; };
-        const sources = Object.fromEntries(TTS_SOURCES.filter(([k]) => !on(`tts_src_${k}`)).map(([k]) => [k, false]));
+        const shownSrc = typeof b.tts_src_shown === 'string' ? [...new Set(b.tts_src_shown.split(' '))].filter(ttsSource) : TTS_SOURCES_BEFORE;
+        const sources = Object.fromEntries(shownSrc.filter((k) => !on(`tts_src_${k}`)).map((k) => [k, false]));
         const sid = actor.user.subject_id;
         try {
             await require('../chat/dm-preview-settings').setEnabled(actor.user.id, on('dm_link_previews'));
+            // A form without the choice (a page opened before it existed) leaves it as it was.
+            if (typeof b.dm_cover === 'string') await setCoverMode(actor.user.id, b.dm_cover);
             if (shown.has('preferences')) await prefs.update(sid, patch);
             // The view defaults are Chat's own (server/chat/view-defaults.js): the Network module has no field for
             // them yet, and a refused patch would lose the whole save.
@@ -1479,7 +1514,7 @@ ${key ? `<form class="oc-inline oc-danger-row" method="post" action="/settings/a
     const roomRoutes = require('../rooms/routes');
     const roomsOrError = (fn) => async (req, res, next) => {
         try { return await fn(req, res, next); } catch (err) {
-            if (err instanceof rooms.RoomError || err instanceof require('../rooms/memory').MemoryError) return res.redirect(303, `${req.roomBack || '/rooms'}?error=${encodeURIComponent(err.message)}`);
+            if (err instanceof rooms.RoomError || err instanceof require('../rooms/memory').MemoryError) return res.redirect(303, `${req.roomBack || '/rooms'}${(req.roomBack || '').includes('?') ? '&' : '?'}error=${encodeURIComponent(err.message)}`);
             return next(err);
         }
     };
@@ -1828,7 +1863,9 @@ ${composer}${work ? `</div>${queuePanel(room, can, me, work)}</div>` : ''}`,
         const room = await rooms.bySlug(req.params.slug);
         if (!room || !(await rooms.access(room, actor.user)).read) return res.redirect(303, '/rooms');
         const back = String((req.body && req.body.back) || '');
-        req.roomBack = /^\/(r|s)\/[a-z0-9-]+(\/[a-z0-9-]+)?$/.test(back) ? back : `/r/${room.slug}`;
+        // A room, a server channel, or a server channel's text pane (a page that keeps a strip call): the picture lands
+        // where it was sent from.
+        req.roomBack = /^\/(r|s)\/[a-z0-9-]+(\/[a-z0-9-]+)?$|^\/s\/[a-z0-9-]+\/[a-z0-9-]+\?text-pane=1$/.test(back) ? back : `/r/${room.slug}`;
         const f = req.file;
         await roomRoutes.postPicture(room, actor.user, { token: actor.token, buffer: f ? f.buffer : null, contentType: f ? f.mimetype : '', caption: req.body && req.body.caption, ip: req.ip });
         res.redirect(303, `${req.roomBack}#oc-compose`);
@@ -2258,7 +2295,7 @@ ${notice('ok', 'Copy the secret now: it is not shown again. Anyone with the addr
                 body: `<div class="oc-channel-page">${shell.shell({
                     side: '<button type="button" class="oc-channel-return" data-oc-panel="main">Back to channel chat</button>' + shell.sideHome({ dms: [], friends: null, requests: null, you: me ? { name: me.display_name || me.username, status: 'Online', avatarUrl: me.avatar_url || '' } : null }),
                     sideLabel: 'Home',
-                    main: `${ui.head({ title: `<span${nameAttr({ subject: owner.subject_id }, owner.username)}>${esc(name)}</span>`, sub: liveRow && liveRow.is_live ? '<span id="oc-channel-status">Live now</span>' : `<span id="oc-channel-status">@${esc(owner.username)}</span>`, avatar, actions: [require('./admin-rows').switchHtml(me), '<button type="button" class="oc-button oc-tolist oc-channel-nav" data-oc-panel="side" aria-expanded="false">All chats</button>'], cls: 'oc-dm-head' })}
+                    main: `${ui.head({ title: `<span${nameAttr({ subject: owner.subject_id }, owner.username)}>${esc(name)}</span>`, sub: liveRow && liveRow.is_live ? '<span id="oc-channel-status">Live now</span>' : `<span id="oc-channel-status">@${esc(owner.username)}</span>`, avatar, actions: ['<button type="button" class="oc-button oc-tolist oc-channel-nav" data-oc-panel="side" aria-expanded="false">All chats</button>'], cls: 'oc-dm-head' })}
 <ol class="oc-feed oc-room-feed" id="oc-feed" aria-live="polite" aria-label="Channel chat">${rows.slice().reverse().map((m) => globalMessage(m, { typed: true })).join('\n') || '<li class="oc-empty oc-muted">No messages yet.</li>'}</ol>
 <p class="oc-muted oc-channel-note" id="oc-channel-note" role="status" hidden></p>
 ${composer}`,

@@ -55,22 +55,22 @@ t('boot', async () => {
     await db.run('UPDATE room_messages SET message = ?, edited_at = ? WHERE id = 98102', ['orchid room line, edited', `${DAY}T11:05:00.000Z`]);
     await rm(98103, 9852, 'orchid private room line', 3, 1);
     await rm(98104, 9851, 'orchid room line removed', 4, 1);
-    await db.logRelayMessage({ platform: 'rs', channel: '9747', channelName: 'Desktop', username: 'LogFan', message: 'orchid relay log line', sentAt: `${DAY}T12:00:42Z` });
+    await db.logRelayMessage({ platform: 'twitch', channel: '9747', channelName: 'Desktop', username: 'LogFan', message: 'orchid relay log line', sentAt: `${DAY}T12:00:42Z` });
     await db.run("INSERT INTO relay_log (platform, username, username_key, message, sent_at, source_ref) VALUES ('twitch', 'TwFan', 'twfan', 'orchid copied from chat', ?, 'c98006')", [`${DAY}T12:01:00.000Z`]);
-    await db.logRelayMessage({ platform: 'rs', channel: '9747', channelName: 'Desktop', username: 'GoneFan', message: 'orchid relay removed', sentAt: `${DAY}T12:02:00Z` });
+    await db.logRelayMessage({ platform: 'twitch', channel: '9747', channelName: 'Desktop', username: 'GoneFan', message: 'orchid relay removed', sentAt: `${DAY}T12:02:00Z` });
     await db.run("UPDATE relay_log SET archive_removed_at = ov_now() WHERE username_key = 'gonefan'");
     // OffFan switched the log off for its name from 10:00 to 13:00 (/logs/mine): its lines said then were never public, so
     // a moderator's delete or a removal of one later is not "taken out". Its deleted line from before the switch is.
-    await cm(98010, null, 'OffFan', 'orchid said while the log was off', 14, { deleted: 1, platform: 'rs', subject: null });
-    await cm(98011, null, 'OffFan', 'orchid said before the log was off', 15, { deleted: 1, platform: 'rs', subject: null });
+    await cm(98010, null, 'OffFan', 'orchid said while the log was off', 14, { deleted: 1, platform: 'twitch', subject: null });
+    await cm(98011, null, 'OffFan', 'orchid said before the log was off', 15, { deleted: 1, platform: 'twitch', subject: null });
     await db.run('UPDATE chat_messages SET timestamp = ? WHERE id = 98011', [`${DAY}T09:00:00.000Z`]);
-    await db.logRelayMessage({ platform: 'rs', channel: '9747', channelName: 'Desktop', username: 'OffFan', message: 'orchid off relay removed', sentAt: `${DAY}T12:03:00Z` });
+    await db.logRelayMessage({ platform: 'twitch', channel: '9747', channelName: 'Desktop', username: 'OffFan', message: 'orchid off relay removed', sentAt: `${DAY}T12:03:00Z` });
     await db.run("UPDATE relay_log SET archive_removed_at = ov_now() WHERE sender_key = 'offfan'");
-    await db.run("INSERT INTO archive_name_offs (claim_id, platform, name_key, off_at, on_at) VALUES (1, 'rs', 'offfan', ?, ?)", [`${DAY}T10:00:00.000Z`, `${DAY}T13:00:00.000Z`]);
+    await db.run("INSERT INTO archive_name_offs (claim_id, platform, name_key, off_at, on_at) VALUES (1, 'twitch', 'offfan', ?, ?)", [`${DAY}T10:00:00.000Z`, `${DAY}T13:00:00.000Z`]);
     await require('../server/archive/blackouts').createBlackouts({ database: db }).add({ words: 'Jane Roe' });
     // Lines the public log never let in, whatever their removal: an account with no Network subject, a relayed name an
     // admin hid, a relayed copy from a stream that is not known, and a room line by the account with no subject. Each
-    // has a twin that was never deleted, which reads "Not in the public archive" too; deleted, they are not "taken out".
+    // has a twin that was never deleted, which reads "Oops, this one isn’t here anymore" too; deleted, they are not "taken out".
     await db.run('INSERT INTO ctx_users (id, username, display_name, subject_id) VALUES (9802, ?, ?, NULL)', ['nosubject', 'No Subject']);
     await cm(98012, 9802, 'nosubject', 'orchid from an account with no subject', 16, { deleted: 1, subject: null });
     await cm(98013, 9802, 'nosubject', 'orchid kept from an account with no subject', 17, { subject: null });
@@ -101,7 +101,7 @@ t('off by default: strangers and the writer see the page as before, staff see wh
             assert.ok(!page.text.includes('Where this line came from'), 'off: no origin section');
             const removed = await go('/logs/m/c98002', who, base);
             assert.strictEqual(removed.status, 404);
-            assert.ok(removed.text.includes('Not in the public archive') && !removed.text.includes('taken out'), 'off: a removed line reads as before');
+            assert.ok(removed.text.includes('Oops, this one isn’t here anymore') && !removed.text.includes('taken out'), 'off: a removed line reads as before');
         }
         assert.ok((await go('/logs/m/c98001', staff, base)).text.includes('Where this line came from'), 'off: staff see it');
         assert.ok((await go('/logs/m/c98002', staff, base)).text.includes('This line was taken out of the log'), 'off: staff see the removed page');
@@ -133,10 +133,10 @@ t('a relayed line, a relay log line, its copy and a room line say where they cam
     assert.ok(rowOf(kick, 'Copied from').includes("<code>c98006</code> on OpenVibe.Chat. We did not keep Kick's own id for it."));
     const logRef = `l${(await h.db.get("SELECT id FROM relay_log WHERE username_key = 'logfan'")).id}`;
     const log = section((await go(`/logs/m/${logRef}`)).text);
-    assert.strictEqual(rowOf(log, 'Site'), 'RobotStreamer');
+    assert.strictEqual(rowOf(log, 'Site'), 'Twitch');
     assert.strictEqual(rowOf(log, 'Room'), 'Desktop');
     assert.ok(rowOf(log, 'Sent').includes('at 12:00:42 UTC'));
-    assert.strictEqual(rowOf(log, 'Copied from'), `We did not keep RobotStreamer's own id for it. In this log it is <code>${logRef}</code>.`);
+    assert.strictEqual(rowOf(log, 'Copied from'), `We did not keep Twitch's own id for it. In this log it is <code>${logRef}</code>.`);
     const copyRef = `l${(await h.db.get("SELECT id FROM relay_log WHERE username_key = 'twfan'")).id}`;
     const copy = section((await go(`/logs/m/${copyRef}`)).text);
     assert.ok(rowOf(copy, 'Copied from').startsWith('The message <code>c98006</code> on OpenVibe.Chat.'), 'a copy names the message it was copied from');
@@ -163,6 +163,9 @@ t('covered words are said; a bar the writer typed is not a cover', async () => {
 t('a line taken out says so, without its words, name or time; a line that was never public does not', async () => {
     const logGone = `l${(await h.db.get("SELECT id FROM relay_log WHERE username_key = 'gonefan'")).id}`;
     const logOff = `l${(await h.db.get("SELECT id FROM relay_log WHERE sender_key = 'offfan'")).id}`;
+    const notice = await fetch(h.base + '/api/v1/archive/messages/c98003');
+    assert.strictEqual(notice.status, 404);
+    assert.deepStrictEqual(await notice.json(), { ok: false, error: 'This line was taken out of the log', removed: true });
     const gone = { c98002: 'orchid deleted line', c98003: 'orchid taken out on request', c98004: 'orchid from a person who left the log', r98104: 'orchid room line removed', [logGone]: 'orchid relay removed',
         c98011: 'orchid said before the log was off' };
     for (const who of [null, writer]) {
@@ -178,7 +181,7 @@ t('a line taken out says so, without its words, name or time; a line that was ne
         for (const ref of ['c98005', 'c98009', 'r98103', 'c98010', logOff, 'c98012', 'c98013', 'c98014', 'c98015', 'c98016', 'c98017', 'r98105', 'r98106', 'c1', 'nope']) {
             const page = await go(`/logs/m/${ref}`, who);
             assert.strictEqual(page.status, 404, ref);
-            assert.ok(page.text.includes('Not in the public archive') && !page.text.includes('taken out'), `${ref} was never public: no "taken out"`);
+            assert.ok(page.text.includes('Oops, this one isn’t here anymore') && !page.text.includes('taken out'), `${ref} was never public: no "taken out"`);
         }
     }
 });
@@ -189,7 +192,7 @@ t('a lookup that fails is an error, never "not in the archive"', async () => {
     try {
         const page = await go('/logs/m/c98002');
         assert.strictEqual(page.status, 500);
-        assert.ok(!page.text.includes('Not in the public archive'));
+        assert.ok(!page.text.includes('Oops, this one isn’t here anymore'));
     } finally { db.get = real; }
 });
 

@@ -53,12 +53,12 @@ t('a proof posted as a relay chat copy is suppressed and verifies the claim', as
 });
 
 t('a proof arriving as the log first is suppressed there and then as a chat copy', async () => {
-    const { code } = await claims.issue({ subjectId: SUBJECT, platform: 'rs', name: 'RoboFan' });
+    const { code } = await claims.issue({ subjectId: SUBJECT, platform: 'twitch', name: 'RoboFan' });
     const text = `verify me ${code}`;
-    const logged = await postLog({ key: 'proof:log:2', action: 'relay-log', platform: 'rs', channel: '9747', username: 'RoboFan', message: text });
+    const logged = await postLog({ key: 'proof:log:2', action: 'relay-log', platform: 'twitch', channel: '9747', username: 'RoboFan', message: text });
     assert.strictEqual(logged.status, 200, logged.text);
     assert.strictEqual(await logRows(text), 0);
-    const r = await postMessage({ key: 'proof:copy:2', stream_id: streamId, source_platform: 'rs', username: '[RS] RoboFan', message: text });
+    const r = await postMessage({ key: 'proof:copy:2', stream_id: streamId, source_platform: 'twitch', username: '[Twitch] RoboFan', message: text });
     assert.strictEqual(r.status, 200, r.text);
     assert.strictEqual(r.body.suppressed, true, 'the already-consumed code still suppresses the copy');
     assert.strictEqual(await chatRows(text), 0);

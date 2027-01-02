@@ -71,6 +71,13 @@ module.exports = {
     // OpenVibe.Food (server/rooms/food-context.js): a household's pantry and plan for a room's AI member, read
     // server-side with Chat's service token. The loopback address in production.
     food: { internalUrl: strip(process.env.CHAT_FOOD_INTERNAL_URL || 'http://127.0.0.1:4970') },
+    // "Show chat in my language" (server/chat/reader-translate.js): off until CHAT_READER_TRANSLATION=1. A line's words go to a
+    // model only in the chat of a streamer who turned it on (reader_translation), at most perStream new ones for each stream
+    // (a channel off stream: each UTC day), the cheap model first; Global's own lines get globalPerDay a UTC day (0: none).
+    readerTranslation: { enabled: process.env.CHAT_READER_TRANSLATION === '1',
+        perStream: Math.max(0, int(process.env.CHAT_READER_TRANSLATIONS_PER_STREAM, 2000)),
+        globalPerDay: Math.max(0, int(process.env.CHAT_READER_TRANSLATIONS_GLOBAL_PER_DAY, 0)),
+        cheapModel: process.env.CHAT_READER_TRANSLATION_MODEL || 'openvibe/cheapest' },
     // Support inboxes (server/inbox/inbox.js): Vibe answers at most this many visitors' messages per inbox a UTC day.
     // ...and tells the inbox's people when a visitor waits for one of them (server/inbox/notify.js; 0 turns it off).
     // A verified visitor's token is derived with CHAT_INBOX_IDENTITY_KEY (else Chat's OAuth secret): rotating it moves
@@ -194,6 +201,16 @@ module.exports = {
         subscribe: bool(process.env.CHAT_EVENTS_SUBSCRIBE, true),
         // Where Events delivers. Default http://127.0.0.1:<PORT>/internal/events.
         endpoint: strip(process.env.CHAT_EVENTS_ENDPOINT || ''),
+        // The lines of every platform OpenRestream reads (server/chat/openre-lines.js): off by default. On, boot
+        // also subscribes to openre.session.* and openre.chat.*, and each line goes the way a line from Live's relay goes.
+        openreLines: bool(process.env.CHAT_OPENRE_LINES, false),
+    },
+
+    // OpenRestream (openre.stream): One chat everywhere (server/chat/one-chat-out.js). Off by default; it works only with
+    // CHAT_OPENRE_LINES on too (the session events name each stream's slot), and only for a streamer who switched it on.
+    openre: {
+        url: strip(process.env.OV_OPENRE_INTERNAL_URL || 'http://127.0.0.1:4500'),
+        chatOut: bool(process.env.CHAT_OPENRE_OUT, false),
     },
 
     // Voice/video calls (server/calls/): Live's call server, moved. Off until the calls cutover
@@ -221,7 +238,10 @@ module.exports = {
     // staff: for everybody else there is no such page and no link to it.
     // CHAT_LOGS_MINE_OFF=1 lets a proven name switch the log off for its new lines too; off by default (only signed-in
     // staff see the switch, and a name whose log is already off can still switch it back on).
-    logsMine: { open: bool(process.env.CHAT_LOGS_MINE, true), logOff: bool(process.env.CHAT_LOGS_MINE_OFF, false) },
+    // CHAT_LOGS_MINE_ROOMS=1 lets the owner of a channel on an outside platform prove it with a room code and take the
+    // whole channel out of the public log; off by default (staff only, and a channel already out can be put back). The same
+    // setting lists a signed-in streamer's own OpenVibe.Live channel there, no code needed.
+    logsMine: { open: bool(process.env.CHAT_LOGS_MINE, true), logOff: bool(process.env.CHAT_LOGS_MINE_OFF, false), rooms: bool(process.env.CHAT_LOGS_MINE_ROOMS, false) },
     // "Where this line came from" on a line's page (/logs/m/:ref): the site, the room, the time to the second, the id it was
     // copied from, "we never edit a line", covered words, and "taken out" for a line that was public and was removed. Off by
     // default: CHAT_LOGS_ORIGIN=1 shows it to everybody; off, signed-in staff see it and the page is as before for the rest.

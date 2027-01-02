@@ -53,7 +53,7 @@ t('a relayed line gets its link card, and the same address again keeps its line 
         ? { status: 200, headers: { 'content-type': 'application/json' }, body: JSON.stringify({ title: 'You Wanna See My Hands', author_name: 'Viper', provider_name: 'YouTube' }) }
         : { status: 404, headers: {}, body: '' }));
     try {
-        const line = (key, message, extra = {}) => post('messages', { key: `ingress:card:${key}`, stream_id: streamId, username: '[RS] Patrick', message, source_platform: 'rs', ...extra });
+        const line = (key, message, extra = {}) => post('messages', { key: `ingress:card:${key}`, stream_id: streamId, username: '[Twitch] Patrick', message, source_platform: 'twitch', ...extra });
         const first = await line(1, 'https://www.youtube.com/watch?v=GTt0jfKBz00');
         const card = await room.next((m) => m.type === 'chat_embeds' && m.id === first.body.id);
         assert.strictEqual(card.embeds[0].title, 'You Wanna See My Hands');
@@ -246,9 +246,9 @@ t('a filtered ingress frame persists is_filtered=1 while an ordinary line stays 
     assert.strictEqual(Number((await h.db.get('SELECT is_filtered FROM chat_messages WHERE id = ?', [clean.body.id])).is_filtered), 0);
 });
 
-t('RobotStreamer bans suppress live messages and every public history surface', async () => {
+t('Twitch bans suppress live messages and every public history surface', async () => {
     const insert = async (scope, username) => h.db.run(
-        "INSERT INTO hidden_relay_users (channel_id, platform, external_username, action, created_by) VALUES (?, 'rs', ?, 'ban', ?)",
+        "INSERT INTO hidden_relay_users (channel_id, platform, external_username, action, created_by) VALUES (?, 'twitch', ?, 'ban', ?)",
         [scope, username, streamer.id]);
     const unrelated = h.addUser('relay-other-channel');
     const otherChannel = h.addChannel(unrelated.id);
@@ -258,8 +258,8 @@ t('RobotStreamer bans suppress live messages and every public history surface', 
     await insert(otherChannel, 'relay-allowed');
 
     const send = async (key, name) => post('messages', {
-        key: `ingress:relay-moderation:${key}`, stream_id: streamId, source_platform: 'rs', mirror: true,
-        username: `[RS] ${name}`, message: `relay fixture ${key}`, frame: { role: 'external' },
+        key: `ingress:relay-moderation:${key}`, stream_id: streamId, source_platform: 'twitch', mirror: true,
+        username: `[Twitch] ${name}`, message: `relay fixture ${key}`, frame: { role: 'external' },
     });
     const hidden = [await send('sitewide', 'Relay-Sitewide'), await send('channel', 'Relay-Channel')];
     const allowed = await send('allowed', 'Relay-Allowed');

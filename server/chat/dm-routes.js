@@ -8,6 +8,7 @@
  * GET  /api/dm/conversations/:id/messages — paginated messages
  * POST /api/dm/conversations/:id/messages — send a message
  * POST /api/dm/conversations/:id/read — mark conversation read
+ * POST|DELETE /api/dm/conversations/:id/shown — show a covered conversation, or cover it again (server/chat/dm-cover.js)
  * POST /api/dm/conversations/:id/participants — add participant to group
  * DELETE /api/dm/conversations/:id/participants/:userId — remove participant
  * PATCH /api/dm/conversations/:id     — rename group
@@ -120,7 +121,9 @@ setInterval(() => {
 // List conversations for current user
 router.get('/conversations', async (req, res) => {
     try {
-        const conversations = await dm.getConversations(req.user.id);
+        // ?peek=1: the eye at the head of the list (the last lines for 15 seconds, asked for by the person).
+        const conversations = await dm.getConversations(req.user.id, { peek: req.query.peek === '1' });
+        if (req.query.peek === '1') res.set('Cache-Control', 'private, no-store');
         // Attach participant info to each conversation: one query for all of them
         const people = await dm.getParticipantsOf(conversations.map((c) => c.id));
         for (const conv of conversations) conv.participants = people.get(Number(conv.id)) || [];
@@ -257,6 +260,8 @@ router.get('/conversations/:id/messages', async (req, res) => {
         if (!await dm.isParticipant(convId, req.user.id)) {
             return res.status(403).json({ error: 'Not a participant' });
         }
+        // Covered while the reader hides what messages say (server/chat/dm-cover.js): no message is read at all.
+        if (await require('./dm-cover').coveredFor(req.user.id, convId)) return res.set('Cache-Control', 'private, no-store').json({ messages: [], more: false, covered: true });
         const limit = pageInt(req.query.limit, 50, 100) || 50;
         const after = parseInt(req.query.after) || null;
         if (after != null) {
@@ -269,6 +274,14 @@ router.get('/conversations/:id/messages', async (req, res) => {
         console.error('[DM] Get messages error:', err.message);
         res.status(500).json({ error: 'Failed to load messages' });
     }
+});
+
+// "Show this conversation" while covered (POST), or cover it again (DELETE): until the cover ends.
+for (const [verb, on] of [['post', true], ['delete', false]]) router[verb]('/conversations/:id/shown', async (req, res) => {
+    const convId = parseInt(req.params.id, 10);
+    if (!Number.isSafeInteger(convId) || !await dm.isParticipant(convId, req.user.id)) return res.status(403).json({ error: 'Not a participant' });
+    require('./dm-cover').setShown(req.user.id, convId, on);
+    res.json({ shown: on });
 });
 
 // Send a message
@@ -646,11 +659,29 @@ router.patch('/conversations/:id/messages/:msgId', sendLimit, async (req, res) =
     } catch (err) { return res.status(err.status || 500).json({ error: err.status ? err.message : 'Failed to edit message' }); }
 });
 
+// Earlier versions of a DM line, for staff. A staff member outside the conversation reading them is reading someone
+// else's private messages: recorded as a moderation action first (moderation_actions → chat.moderation.action → the
+// network audit log), and refused when it cannot be recorded. A staff member in it reads them as a participant, so a
+// conversation covered for them (server/chat/dm-cover.js) has no versions either.
 router.get('/conversations/:id/messages/:msgId/edits', async (req, res) => {
     if (!['admin', 'global_mod'].includes(req.user.role)) return res.status(403).json({ error: 'Moderators only' });
-    const row = await database.get('SELECT edit_history FROM dm_messages WHERE id = ? AND conversation_id = ?', [Number(req.params.msgId), Number(req.params.id)]);
+    const convId = Number(req.params.id), msgId = Number(req.params.msgId);
+    if (!Number.isSafeInteger(convId) || !Number.isSafeInteger(msgId)) return res.status(404).json({ error: 'No such message' });
+    const row = await database.get('SELECT sender_id, edit_history FROM dm_messages WHERE id = ? AND conversation_id = ?', [msgId, convId]);
     if (!row) return res.status(404).json({ error: 'No such message' });
-    return res.set('Cache-Control', 'private, no-store').json({ versions: row.edit_history || [] });
+    res.set('Cache-Control', 'private, no-store');
+    if (await dm.isParticipant(convId, req.user.id)) {
+        if (await require('./dm-cover').coveredFor(req.user.id, convId)) return res.json({ versions: [], covered: true });
+    } else {
+        try {
+            await database.logModerationAction({ scope_type: 'dm', scope_id: convId, actor_user_id: req.user.id, target_user_id: Number(row.sender_id) || null,
+                action_type: 'dm_edit_history_view', details: { conversation_id: convId, message_id: msgId } });
+        } catch (err) {
+            console.warn('[DM] edit history audit failed:', err.message);
+            return res.status(503).json({ error: 'Could not record this read; try again' });
+        }
+    }
+    return res.json({ versions: row.edit_history || [] });
 });
 
 module.exports = router;

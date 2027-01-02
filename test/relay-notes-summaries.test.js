@@ -175,17 +175,22 @@ async function channelLine(channelUserId, o) {
         o.user ? o.user.subject_id : null, o.platform || null])).lastInsertRowid;
 }
 
-t('a channel whose lines are all an off name: not sent, counted as read, and the next channel is summarised', async () => {
+t('a channel whose lines are all an off name: not picked, not sent, counted as read, and the next channel is summarised', async () => {
     await save('off');
     let last = 0;
     for (let i = 0; i < 40; i++) last = await channelLine(QUIET_CH, { username: '[Twitch] QuietFan', platform: 'twitch', text: `quiet only ${i}` });
     for (let i = 0; i < 31; i++) await channelLine(OTHER_CH, { user: alice, text: `alice elsewhere ${i}` });
     const sent = [];
     stub(sent);
-    try { await chatAi._channelPass(); await chatAi._channelPass(); } finally { aiClient._reset(); }
+    try {
+        await chatAi._channelPass();
+        const other = await db.getChatAiSummary('channel', OTHER_CH, 'rolling');
+        assert.ok(other && /^summary/.test(other.overview), 'the next channel had its turn on the first pass');
+        assert.strictEqual(await db.getChatAiSummary('channel', QUIET_CH, 'rolling'), null, 'the off-only channel was not picked');
+        // Read anyway (the discovery's name rule is only close for a rare spelling): nothing is sent, the window counts as read.
+        assert.strictEqual(await chatAi._refreshChannel({ channel_id: QUIET_CH, max_id: last }), false);
+    } finally { aiClient._reset(); }
     assert.ok(!sent.some((s) => s.includes('quiet only')), 'its lines never went to the AI');
-    const other = await db.getChatAiSummary('channel', OTHER_CH, 'rolling');
-    assert.ok(other && /^summary/.test(other.overview), 'the next channel had its turn');
     const quiet = await db.getChatAiSummary('channel', QUIET_CH, 'rolling');
     assert.deepStrictEqual([Number(quiet.last_message_id), quiet.overview, Number(quiet.people)], [Number(last), '', 0], 'read, nothing written');
 });
