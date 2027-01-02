@@ -131,6 +131,31 @@ async function mounted(event) {
         const previous = line(9, { thumb: `${prefix}/api/thumbnails/first-201.jpg` });
         await cards.attach([previous]);
         assert.equal(previous.live_card?.live, false, 'distinct later broadcast has its own card');
+        // The later stream's own card cannot be read: that is not proof it has none. The ended broadcast must not
+        // take the later stream in as its resumed part and turn live again (no Watch into a stream that ended).
+        failLegacy = true;
+        const unread = line(9, { thumb: `${prefix}/api/thumbnails/first-201.jpg` });
+        await cards.attach([unread]);
+        failLegacy = false;
+        assert.equal(unread.live_card?.live, false, 'a failed later lookup does not revive the ended broadcast');
+        assert.equal(unread.live_card.seconds, 900);
+        // Two receipts name the later line: it is unresolved, not absent, so the chain stops there as well.
+        await stream(301, 9, 0, '2026-12-15 12:00:00', '2026-12-15 12:15:00');
+        await stream(302, 9, 1, '2026-12-15 12:20:00');
+        await stream(303, 10, 1, '2026-12-15 12:20:00');
+        const twoReceipts = line(12, { timestamp: '2026-12-15 12:21:00' });
+        await receipt(12, 302);
+        await receipt(12, 303);
+        await pg.query('INSERT INTO chat_messages VALUES ($1,NULL,$2,1,\'system\',0,$3,NULL)', [twoReceipts.id, twoReceipts.metadata, twoReceipts.timestamp]);
+        const before = line(13, { thumb: `${prefix}/api/thumbnails/first-301.jpg` });
+        await cards.attach([before]);
+        assert.equal(before.live_card?.live, false, 'an ambiguous later card is not read as no card');
+        // Control: a later stream with truly no card of its own is still the broadcast's resumed part.
+        await stream(401, 11, 0, '2026-12-15 12:00:00', '2026-12-15 12:15:00');
+        await stream(402, 11, 1, '2026-12-15 12:20:00');
+        const resumed = line(14, { thumb: `${prefix}/api/thumbnails/first-401.jpg` });
+        await cards.attach([resumed]);
+        assert.equal(resumed.live_card?.live, true, 'a resumed part with no card keeps the broadcast live');
         if (process.argv.includes('--chrome')) await mounted(event);
         console.log('legacy-no-picture-live-cards: exact identity, ordinary state, renderer, unknown controls and separate broadcast passed');
     } finally { await pg.close(); }

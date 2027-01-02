@@ -9,8 +9,9 @@
  * read, so old rows are right too, and it is pushed to open pages as a `live-card` frame when a stream ends or starts,
  * and when a go-live or recording line comes in:
  *   live     its stream is live, or a later stream of the same channel is. That later stream must be in the same
- *            slot, start within RESUME_MS of the last one's end, and have no card of its own. This is how Live joins a
- *            resumed part to its broadcast (Live's broadcastPath), and a resumed part gets no new card.
+ *            slot, start within RESUME_MS of the last one's end, and be proved to have no card of its own (an old line
+ *            whose receipt cannot be read, or names two streams, proves nothing: the broadcast stops before it). This is
+ *            how Live joins a resumed part to its broadcast (Live's broadcastPath), and a resumed part gets no new card.
  *   ended    "<name> was live · 15 min". Its button leads to the recording when the channel's chat was told of one,
  *            else to the channel. A Global recording line said within JOIN_MS of the end joins the card.
  *   unknown  the stream is not in the copy, or a read failed: the card stays as Live posted it (never "ended" by error).
@@ -42,9 +43,14 @@ const isLiveCard = (m) => isGlobalSystem(m) && kindOf(m) === 'live_link';
 const cardOf = (m) => (isLiveCard(m) ? streamIdOf(metaOf(m)) : null);
 const LEGACY_NO_PICTURE_BEFORE = Date.parse('2026-12-16T00:00:00Z');
 
-/** Resolve old lines from the receipt Live wrote with the message, never by guessing a channel or a time. */
+/**
+ * Resolve old lines from the receipt Live wrote with the message, never by guessing a channel or a time.
+ * → { ids: Map(message id → stream id), unsure: Set(stream id) | null }. `unsure` is what an old line might name but was
+ * not proved to: the streams of competing receipts, and null (anything) when the receipt read failed. A stream not in
+ * `ids` is only known to have no card when `unsure` is a set without it.
+ */
 async function cardIds(cards) {
-    const ids = new Map(), missing = new Set();
+    const ids = new Map(), missing = new Set(), unsure = new Set();
     for (const m of cards) {
         if (!isLiveCard(m)) continue;
         const id = Number(m.id), streamId = cardOf(m);
@@ -52,7 +58,7 @@ async function cardIds(cards) {
         const thumb = metaOf(m)?.thumb;
         if (Number.isSafeInteger(id) && id > 0 && (thumb == null || thumb === '') && msOf(m.timestamp) < LEGACY_NO_PICTURE_BEFORE) missing.add(id);
     }
-    if (!missing.size) return ids;
+    if (!missing.size) return { ids, unsure };
     // The old Live producer's Global key named the stream exactly. Use the existing message-ID receipt index
     // (0103), only completed Live message receipts, and never return the receipt as public card metadata.
     const candidates = new Map();
@@ -71,16 +77,19 @@ async function cardIds(cards) {
     } catch (err) {
         // The picture-backed cards still work when the legacy lookup is unavailable.
         console.warn('[LiveCards] legacy identity read failed');
-        return ids;
+        return { ids, unsure: null };
     }
-    for (const [id, possible] of candidates) if (possible.size === 1) ids.set(id, possible.values().next().value);
-    return ids;
+    for (const [id, possible] of candidates) {
+        if (possible.size === 1) ids.set(id, possible.values().next().value);
+        else for (const streamId of possible) unsure.add(streamId);
+    }
+    return { ids, unsure };
 }
 
 /** card rows → Map(message id → state). A card left out is unknown. */
 async function statesOf(cards, now = Date.now()) {
     const out = new Map();
-    const resolved = await cardIds(cards);
+    const { ids: resolved } = await cardIds(cards);
     const list = cards.map((m) => ({ m, id: Number(m.id), streamId: resolved.get(Number(m.id)) })).filter((c) => c.streamId && c.id);
     if (!list.length) return out;
     const ids = [...new Set(list.map((c) => c.streamId))];
@@ -95,13 +104,18 @@ async function statesOf(cards, now = Date.now()) {
     for (const [u, first] of from) parts.set(u, await db.all('SELECT id, managed_stream_id, is_live, started_at, ended_at, COALESCE(unlisted, 0) AS unlisted FROM ctx_streams WHERE user_id = ? AND id >= ? ORDER BY id LIMIT 200', [u, first]));
     // A later stream with a Global card of its own starts a broadcast of its own. Live says it about a minute after the
     // stream starts, so only the lines of that hour are read (the timestamp index), and only for a stream that follows.
+    // true: it has one; false: proved it has none; null: an old line's receipt could not be read or names more than one
+    // stream, so it may have one. Only a proved "none" joins it to the broadcast: an unknown one ends the chain, else a
+    // broadcast that ended would turn live again on a later stream's failed read (and its Watch lead into the past).
     const carded = new Set(list.map((c) => c.streamId));
     const ownCard = async (s) => {
         if (carded.has(Number(s.id))) return true;
         const t = msOf(s.started_at);
         const rows = await db.all(`SELECT id, metadata, timestamp, is_global, message_type FROM chat_messages WHERE timestamp >= ? AND timestamp <= ? AND is_global = 1
             AND message_type = 'system' AND is_deleted = 0 AND metadata LIKE '%live_link%'`, [stamp(t - 60_000), stamp(t + 3600_000)]);
-        return [...(await cardIds(rows)).values()].includes(Number(s.id));
+        const { ids: named, unsure } = await cardIds(rows);
+        if ([...named.values()].includes(Number(s.id))) return true;
+        return unsure && !unsure.has(Number(s.id)) ? false : null;
     };
     const ended = [];
     for (const c of list) {
@@ -113,7 +127,7 @@ async function statesOf(cards, now = Date.now()) {
         for (const s of streams.slice(at + 1)) {
             const prev = chain[chain.length - 1];
             if (Number(s.managed_stream_id || 0) !== Number(prev.managed_stream_id || 0) || !(msOf(s.started_at) - msOf(prev.ended_at) <= RESUME_MS)
-                || Number(s.unlisted) === 1 || await ownCard(s)) break;
+                || Number(s.unlisted) === 1 || (await ownCard(s)) !== false) break;
             chain.push(s);
         }
         if (chain.some((s) => Number(s.is_live) === 1)) { out.set(c.id, { live: true, checked_at: now }); continue; }
