@@ -13,6 +13,7 @@ const { esc } = require('../web/layout');
 
 const platforms = require('../chat/platforms');
 const platformName = (slug) => platforms.nameOf(slug);
+const relayLines = require('openvibe-shared/ov-relay-lines');
 
 const CSS = `.ov-logs{--l:color-mix(in srgb,currentColor 13%,transparent);--soft:color-mix(in srgb,currentColor 6%,transparent);--dim:color-mix(in srgb,currentColor 66%,transparent);max-width:46rem;margin:0 auto;padding:1.25rem 1rem 3rem}
 .ov-logs a{text-decoration:none}
@@ -29,6 +30,7 @@ const CSS = `.ov-logs{--l:color-mix(in srgb,currentColor 13%,transparent);--soft
 .ov-logs-author{font-weight:650;margin-right:.25rem}
 .ov-logs-author a{color:inherit}
 .ov-logs-author .nc{color:color-mix(in oklab,var(--nc,currentColor) 50%,currentColor)}
+.ov-logs-author .ov-logs-as{font-weight:500;color:var(--dim);overflow-wrap:anywhere}
 .ov-logs-text{overflow-wrap:anywhere;white-space:pre-wrap}
 .ov-logs-black{display:inline-block;height:1.05em;line-height:1.05em;border-radius:.2em;background:currentColor;opacity:.8;vertical-align:-.16em;user-select:none;overflow:hidden;white-space:nowrap}
 .ov-logs-list.ov-logs-words .ov-logs-line{grid-template-columns:minmax(0,1fr) auto;align-items:center}.ov-logs-words form{margin:0}.ov-logs-words small{display:block;color:var(--dim)}
@@ -94,6 +96,7 @@ html:not([data-ov-motion=off]) .ov-logs-oops-lines i:nth-child(2){animation:ov-l
 .ov-logs-pick label:has(:checked){border-color:var(--accent,currentColor);background:color-mix(in srgb,var(--accent,currentColor) 16%,transparent);font-weight:650}
 .ov-logs-pick label:has(:focus-visible){outline:2px solid var(--accent,currentColor);outline-offset:2px}
 .ov-logs-form button{min-height:2.75rem;justify-self:start}
+.ov-logs-check{grid-column:1/-1;display:flex;align-items:center;gap:.55rem;min-height:2.75rem;font-size:.95rem;cursor:pointer}.ov-logs-check input{width:1.25rem;height:1.25rem;margin:0}
 .ov-logs mark{background:color-mix(in srgb,#f5c542 42%,transparent);color:inherit;padding:0 .1em;border-radius:.2em}
 .ov-logs .ov-term{color:inherit;text-decoration:underline dotted;text-underline-offset:2px}
 .ov-logs-removal{margin-top:1.6rem;border-top:1px solid var(--l)}
@@ -254,7 +257,11 @@ function authorHtml(m, tz = null) {
     const a = m.author || {}, href = authorHref(a, tz), shown = m.shown, name = bars(esc(shown ? shown.name : authorLabel(a)));
     const handle = shown && shown.name !== a.name && !String(a.name || '').includes(BAR) ? ` title="@${esc(a.name)}"` : '';
     const look = shown ? ` class="nc"${shown.color ? ` style="--nc:${esc(shown.color)}"` : ''}` : '';
-    return `${a.kind === 'relay' ? `${platformMark(a.platform)} ` : ''}${href ? `<a href="${esc(href)}"${look}${handle}>${name}</a>` : shown ? `<span${look}>${name}</span>` : name}`;
+    // A linked writer's line (archive.js `linked`, while Network shows the link): the platform's name as it came, then who
+    // that is on OpenVibe, to their own log page.
+    const linked = a.kind === 'relay' && m.linked && !String(m.linked.name).includes(BAR)
+        ? ` <span class="ov-logs-as">· <a href="${esc(`${personPath(m.linked.subjectId)}${tzQuery(tz)}`)}" title="Their OpenVibe account">@${esc(m.linked.name)}</a></span>` : '';
+    return `${a.kind === 'relay' ? `${platformMark(a.platform)} ` : ''}${href ? `<a href="${esc(href)}"${look}${handle}>${name}</a>` : shown ? `<span${look}>${name}</span>` : name}${linked}`;
 }
 
 /** Covered words (server/archive/blackouts.js) as a bar, with a name for a screen reader. Takes escaped text. */
@@ -336,11 +343,21 @@ function linkedTexts(rows, link) {
     return { texts, mentions: out.mentions || [] };
 }
 
+// A paid line as the room draws it: openvibe-shared's ov-relay-lines.js paid(), the same chip, ground and note as the room
+// (server/web/pages.js) and Live's chat; the layout loads its ov-relay-lines.css.
+function paidOf(m) {
+    const colour = m.author && m.author.platform ? (platforms.get(m.author.platform) || {}).colour : '';
+    const p = m.paid ? relayLines.paid(m.paid, colour) : null;
+    return p ? { cls: p.rowClass ? ` ${p.rowClass}` : '', attr: p.style ? ` style="${esc(p.style)}"` : '', words: p.textClass ? ` ${p.textClass}` : '', html: p.html }
+        : { cls: '', attr: '', words: '', html: '' };
+}
+
 function line(m, { q = '', target = false, tz = null, text = null } = {}) {
     const href = `/logs/m/${esc(m.ref)}${tzQuery(tz)}`;
     const at = `<a class="ov-logs-at" href="${href}" title="Open this line"><time datetime="${esc(isoOf(m.timestamp))}">${esc(clockOf(m.timestamp, tz))}</time></a>`;
-    return `<li class="ov-logs-line${target ? ' ov-logs-target" id="target"' : `" id="${esc(m.ref)}"`}>${at}`
-        + `<div class="ov-logs-body"><span class="ov-logs-author">${authorHtml(m, tz)}</span> <span class="ov-logs-text">${text == null ? bars(markedText(m.text, q)) : text}</span></div>`
+    const paid = paidOf(m);
+    return `<li class="ov-logs-line${paid.cls}${target ? ' ov-logs-target" id="target"' : `" id="${esc(m.ref)}"`}${paid.attr}>${at}`
+        + `<div class="ov-logs-body"><span class="ov-logs-author">${authorHtml(m, tz)}</span> <span class="ov-logs-text${paid.words}">${paid.html}${text == null ? bars(markedText(m.text, q)) : text}</span></div>`
         + `<a class="ov-logs-remove-link" href="${href}#request-removal" title="Request removal">${icon('flag')}<span class="ov-logs-vh">Request removal</span></a></li>`;
 }
 

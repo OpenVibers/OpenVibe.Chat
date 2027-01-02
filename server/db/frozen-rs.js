@@ -62,10 +62,25 @@ const KEYED = [
 // One mover at a time, whichever process: the cursor is read and moved on under it.
 const one = (database) => database.get("SELECT 1 AS locked FROM (SELECT pg_advisory_xact_lock(hashtext('ov-frozen-rs'))) l");
 
+// The columns a table and its frozen copy both have, named: the copy was made once (0178), and a column the table got
+// since (relay_log.paid, 0185) would otherwise stop every move. Read once per table and process.
+const shared = new Map();
+async function columnsOf(database, table) {
+    if (!shared.has(table)) {
+        const rows = await database.all(`SELECT f.column_name AS name FROM information_schema.columns f JOIN information_schema.columns p
+            ON p.table_schema = 'public' AND p.table_name = f.table_name AND p.column_name = f.column_name
+            WHERE f.table_schema = 'frozen_rs' AND f.table_name = ? ORDER BY f.ordinal_position`, [table]);
+        if (!rows.length) throw new Error(`frozen_rs.${table} has no column of public.${table}`);
+        shared.set(table, rows.map((c) => `"${c.name}"`).join(', '));
+    }
+    return shared.get(table);
+}
+
 /** Moves the rows of `table` that `where` picks into its frozen copy. → how many. */
 async function freeze(database, table, where, params = []) {
+    const columns = await columnsOf(database, table);
     const r = await database.get(`WITH moved AS (DELETE FROM public.${table} WHERE ${where} RETURNING *),
-        kept AS (INSERT INTO frozen_rs.${table} SELECT * FROM moved RETURNING 1) SELECT COUNT(*) AS n FROM kept`, params);
+        kept AS (INSERT INTO frozen_rs.${table} (${columns}) SELECT ${columns} FROM moved RETURNING 1) SELECT COUNT(*) AS n FROM kept`, params);
     return Number(r && r.n) || 0;
 }
 

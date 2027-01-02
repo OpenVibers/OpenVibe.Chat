@@ -351,6 +351,7 @@ ${INSTALL_LINKS}
 <link rel="stylesheet" href="${asset('chat.css')}">
 ${chatAiMark ? `<link rel="stylesheet" href="${ovServe.url('chat-ai-mark.css')}">` : ''}
 <link rel="stylesheet" href="${ovServe.url('messages.css')}">
+${o.script || o.relayLines || String(o.body || '').includes('ovln-') ? `<link rel="stylesheet" href="${ovServe.url('ov-relay-lines.css')}">` : ''}
 ${o.shell ? `<link rel="stylesheet" href="${asset('chat-shell.css')}">` : ''}
 <link rel="stylesheet" href="${ovServe.url('items.css')}">
 <script src="${ovServe.url('items.js')}" defer></script>
@@ -370,6 +371,7 @@ ${String(o.body || '').includes('id="oc-compose"') || o.app ? `<script src="${ov
 ${String(o.body || '').includes('oc-msg') || String(o.body || '').includes('oc-feed') || o.app ? `<link rel="stylesheet" href="${ovServe.url('ov-linkcard.css')}">\n<script src="${ovServe.url('ov-linkcard.js')}" defer></script>` : ''}
 ${composerStyles ? `<link id="ovc-styles" rel="stylesheet" href="${ovServe.url('ov-composer.css')}">` : ''}
 ${personCard || String(o.body || '').includes('oc-msg') || String(o.body || '').includes('oc-feed') ? `<script src="${ovServe.url('user-card.js')}" defer></script>\n` : ''}${personCard ? `<script src="${ovServe.url('ov-user.js')}" defer></script>\n` : ''}${String(o.body || '').includes('id="oc-compose"') ? `<script src="${ovServe.url('ov-composer.js')}" defer></script>\n<script src="${asset('composer.js')}" defer></script>` : ''}
+${o.relayLines ? `<script src="${ovServe.url('ov-relay-lines.js')}" defer></script>` : ''}
 ${(o.scripts || []).map((n) => `<script src="${asset(n)}" defer></script>`).join('\n')}
 <script src="${ovServe.url('theme-loader.js')}" defer></script>
 ${personCard ? `<script src="${ovServe.url('ov-glyphs.js')}" defer></script>` : ''}
@@ -384,7 +386,7 @@ ${String(o.body || '').includes('data-ov-days') ? `<script src="${ovServe.url('o
 ${o.script && chatAiMark ? `<script src="${ovServe.url('chat-ai-mark-client.js')}" defer></script>` : ''}
 ${o.page?.roomCards ? `<script src="${asset('global-room-feed.js')}" defer></script>` : ''}
 ${o.script ? `${RELAY_NAMES()}<script src="${asset('relay-platforms.js')}" defer></script>
-<script src="${asset('paid-lines.js')}" defer></script>
+<script src="${ovServe.url('ov-relay-lines.js')}" defer></script>
 <script src="${asset('chat-history.js')}" defer></script>
 <script src="${asset('chat.js')}" defer></script>` : ''}
 ${(o.shell || o.page?.roomCards) ? `<script src="${asset('chat-shell.js')}" defer></script>` : ''}
