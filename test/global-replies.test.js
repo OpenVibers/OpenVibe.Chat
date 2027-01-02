@@ -29,7 +29,7 @@ assert.ok(/stopReply\(\);\s*input\.value = ''/.test(js), 'sending ends it');
 assert.ok(/words\.appendChild\(document\.createTextNode\('Replying to '\)\)/.test(js), 'Replying to <name>');
 // global-room-cards-chrome.test.js exercises the actual human quote and collapsed AI-parent redaction.
 assert.ok(/function resolveReplies\(\)/.test(js) && /if \(cfg\.view === 'global' \|\| cfg\.view === 'room'\) \{ resolveReplies\(\)/.test(js), 'the first page too');
-assert.ok(/p\.scrollIntoView\(\{ block: 'center'/.test(js) && /p\.classList\.add\('oc-flash'\)/.test(js), 'a tap goes to it');
+assert.ok(/p\.scrollIntoView\(\{ block: 'center'/.test(js) && /flashRow\(p\)/.test(js), 'a tap goes to it');
 assert.ok(/navigator\.clipboard\.writeText\(words\)/.test(js), 'Copy');
 const server = fs.readFileSync(path.join(__dirname, '..', 'server', 'chat', 'chat-server.js'), 'utf8');
 assert.ok(/const replyToId = !msg\.reply_ref && msg\.reply_to_id \? parseInt\(msg\.reply_to_id\) : null;/.test(server) && /if \(replyTo\) chatMsg\.reply_to = replyTo;/.test(server), 'the chat server keeps it and sends the parent');

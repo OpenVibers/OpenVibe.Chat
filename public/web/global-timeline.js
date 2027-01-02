@@ -1,6 +1,31 @@
 /* The Global overview & timeline, mounted by Chat on its own page and in its embeds. */
 (function () {
   'use strict';
+  function flashRow(row) {
+      const pending = flashRow.pending || (flashRow.pending = new WeakMap());
+      const previous = pending.get(row);
+      if (previous) previous();
+      else row.classList.remove('oc-flash');
+      if (document.documentElement.getAttribute('data-ov-motion') === 'off') return;
+      let timer;
+      function clear(event) {
+          if (event && (event.target !== row || event.animationName !== 'ocFlash')) return;
+          // A jump can restart the animation before the old cancellation event arrives.
+          if (event && row.getAnimations().some(a => a.animationName === 'ocFlash' && (a.pending || a.playState === 'running'))) return;
+          clearTimeout(timer);
+          row.classList.remove('oc-flash');
+          row.removeEventListener('animationend', clear);
+          row.removeEventListener('animationcancel', clear);
+          pending.delete(row);
+      }
+      void row.offsetWidth;
+      pending.set(row, clear);
+      row.addEventListener('animationend', clear);
+      row.addEventListener('animationcancel', clear);
+      row.classList.add('oc-flash');
+      // Folded rows can stop painting without delivering an animation event. Never keep their flash class.
+      timer = setTimeout(clear, 1800);
+  }
   var message = new URLSearchParams(location.search).get('message');
   if (message && /^\d{1,15}$/.test(message)) {
     window.addEventListener('load', function () {
@@ -8,7 +33,7 @@
       if (!row) return;
       var group = row.closest('.oc-global-room > details');
       if (group) group.open = true;
-      row.classList.add('oc-flash');
+      flashRow(row);
       row.scrollIntoView({ block: 'center' });
     }, { once: true });
   }
