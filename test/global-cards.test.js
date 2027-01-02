@@ -74,5 +74,5 @@ if (grouping.mark) {
         'the real SSR renderer keeps the announcement card outside the room run');
     assert.match(grouped, /data-id="4"[^>]*data-room-announcement[\s\S]*channel-sound-pill/, 'the visible sound announcement stays a room event');
 }
-/* Realtime and recovered announcements, including sound, are exercised in global-room-cards-chrome.test.js. */
+/* Realtime and recovered announcements, including sound, are exercised in the global-room-cards Chrome tests. */
 console.log("global-cards: Global's announcements are cards: live, a saved broadcast, updates shipped, a Rundown story");
