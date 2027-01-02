@@ -19,12 +19,11 @@ function roomRowAttrs(m, presentation = mark) {
         (announcement ? ' data-room-announcement' : '');
 }
 
-// `extra`: one more choice after the three (server/web/admin-rows.js), for an admin only.
-function filterHtml(extra = '') {
+function filterHtml() {
     return '<div class="oc-global-filters" id="oc-global-filters" role="group" aria-label="Show in Global chat" hidden>' +
         ['All', 'Global only', 'Rooms'].map((label, i) => '<button type="button" data-room-filter="' +
             ['all', 'global', 'rooms'][i] + '" aria-pressed="' + (i === 0) + '" aria-controls="oc-feed">' +
-            '<span class="oc-global-filter-label">' + label + '</span></button>').join('') + extra + '</div>';
+            '<span class="oc-global-filter-label">' + label + '</span></button>').join('') + '</div>';
 }
 
 // A room's keys: its owner and its owner's subject (a run is grouped by either, see canGroupRoomMessages).

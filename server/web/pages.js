@@ -592,10 +592,8 @@ ${about ? `<p>${esc(about)}</p>
         const heardAt = globalRooms.mark ? await globalRooms.peopleHeard(shown, { read: historyStore.roomPeopleSince, hidden, now: foldNow, quietMs }) : null;
         const rows = globalRooms.renderRows(shown.slice().reverse(), globalMessage, globalRooms.mark, heardAt && { heardAt, now: foldNow, quietMs });
         if (heardAt) res.append('Server-Timing', 'clock;dur=' + foldNow);
-        // An admin's one more view choice sits with the filters (server/web/admin-rows.js); nobody else's page has it.
-        const adminRows = require('./admin-rows').switchHtml(signedIn ? actor.user : null);
-        const filters = globalRooms.mark ? globalRooms.filterHtml(adminRows)
-            : adminRows && `<div class="oc-global-filters" role="group" aria-label="Show in Global chat">${adminRows}</div>`;
+        // An admin's one more view choice (its switch is in Chat settings, server/web/admin-rows.js) is read before the rows.
+        const filters = (globalRooms.mark ? globalRooms.filterHtml() : '') + require('./admin-rows').bootHtml(signedIn ? actor.user : null);
         const feedList = `<ol class="oc-feed${signedIn ? ' oc-srv-feed' : ''}" id="oc-feed" data-oc-global-feed${globalRooms.mark ? ` data-room-filter="all" data-ai-quiet="${quietMs}" data-ai-heard="${esc(globalRooms.heardAttr(heardAt))}"` : ''} aria-live="polite" aria-label="Messages"><li id="oc-history-state" class="oc-muted" hidden aria-live="polite"></li>${rows || '<li class="oc-empty oc-muted">No messages yet. Say hello.</li>'}</ol>`;
         // Someone signed in gets the app shell (the plan, 2026-11-09, stage V2): Global chat is a destination on the
         // rail, the side column is Home's, and the feed fills the middle with the composer at its foot.
@@ -1306,6 +1304,8 @@ ${composer}`,
             { href: '#oc-set-data', label: 'Your data' },
         ];
         if (require('../rooms/ai-members').enabled()) sections.push({ href: '#oc-ai-key', label: 'Your AI key' });
+        const adminRows = require('./admin-rows'), adminSection = adminRows.settingsHtml(actor.user);   // '' for anybody but an admin
+        if (adminSection) sections.splice(sections.findIndex((x) => x.href === '#oc-set-data'), 0, { href: `#${adminRows.ANCHOR}`, label: 'Admin' });   // where it stands on the page
         await page(req, res, 200, {
             actor, title: 'Chat settings', path: '/settings', active: 'settings', robots: 'noindex, nofollow', shell: true, footer: 'none',
             body: shell.shell({
@@ -1346,6 +1346,7 @@ ${volume('tts_sound_volume', 'Sound volume', tts.sound_volume)}
 </section>
 <p class="oc-set-save"><button type="submit">Save settings</button></p>
 </form>
+${adminSection}
 <section class="oc-set" aria-labelledby="oc-set-data"><h2 id="oc-set-data">Your data</h2>
 <div class="oc-set-row"><span class="oc-set-text">Every message you sent that is still visible<small>In Live chat and here</small></span><span class="oc-set-actions"><a class="oc-pill" href="/api/chat/me/export" download>${IC.download}<span>JSON</span></a><a class="oc-pill" href="/api/chat/me/export?format=csv" download>${IC.download}<span>CSV</span></a></span></div>
 ${archiveUnavailable
