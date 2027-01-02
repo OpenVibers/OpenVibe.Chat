@@ -78,6 +78,9 @@ const WORDS = 'the gate code is 88231';
         assert.deepStrictEqual(await p.evaluate(`(() => { const rail = document.querySelector('.oc-app > .oc-rail'), main = document.querySelector('.oc-app > .oc-col-main').getBoundingClientRect(); return [rail ? getComputedStyle(rail).display : 'none', Math.round(main.left), Math.round(main.width)]; })()`), ['none', 0, 390], 'a covered conversation takes the whole width');
         await p.evaluate(`document.querySelector('#oc-covered button').click(); 1`);
         assert.ok(await has(`!document.getElementById('oc-covered') && ${words}`), 'pressed: the conversation is shown');
+        // Leave it before covering it again: left open, its next poll would reload it covered, and that reload could land
+        // on top of the navigation to the list below (goto then never sees /messages commit).
+        assert.strictEqual(await p.goto('about:blank', { maxMs: 30000 }), true);
         cover.setShown(ann.id, conv, false);
 
         // The list: bars where the lines were, and the eye.
