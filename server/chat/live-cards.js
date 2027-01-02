@@ -17,14 +17,17 @@
  *            the card is left out of every Global read and delta, and open pages are told to take it down.
  */
 const db = require('../db/database');
-const { listedSql, isStreamListed } = require('../live-context');
+const { listedSql, isStreamListed, publicStreamStates } = require('../live-context');
 
 const RESUME_MS = 30 * 60_000;
 const JOIN_MS = 10 * 60_000;
+const priorJoin = new WeakMap(); // keep an existing merged announcement merged during an incomplete recording read
 const RECENT_MS = 24 * 3600_000;   // how far back a push looks for a channel's cards on open pages
 
 const metaOf = (m) => { const v = m && m.metadata; if (!v) return null; if (typeof v === 'object') return v; try { return JSON.parse(v); } catch { return null; } };
 const httpsUrl = (u) => (typeof u === 'string' && /^https:\/\/[^\s"'<>]+$/.test(u) ? u : null);
+// Public recording page aliases used by the old and new card writers; no arbitrary destination inspection.
+const vodIdOf = (u) => Number(/^https:\/\/(?:openvibe\.live\/vod\/|openvibe\.video\/v\/)([1-9]\d*)$/.exec(String(u || ''))?.[1]) || null;
 const msOf = (s) => { if (!s) return NaN; const t = String(s); return Date.parse(/[zZ]|[+-]\d\d:?\d\d$/.test(t) ? t : `${t.replace(' ', 'T')}Z`); };
 const stamp = (ms) => new Date(ms).toISOString().replace('T', ' ').slice(0, 19);
 const marks = (n) => Array(n).fill('?').join(', ');
@@ -64,12 +67,12 @@ async function statesOf(cards, now = Date.now()) {
             AND message_type = 'system' AND is_deleted = 0 AND metadata LIKE '%live_link%'`, [stamp(t - 60_000), stamp(t + 3600_000)]);
         return rows.some((r) => streamIdOf(metaOf(r)) === Number(s.id));
     };
-    const ended = [];
+    const ended = [], chains = new Map();
     for (const c of list) {
         if (out.has(c.id)) continue;
         const streams = parts.get(userOf.get(c.streamId)) || [];
         const at = streams.findIndex((s) => Number(s.id) === c.streamId);
-        if (at < 0) continue;
+        if (at < 0) { chains.set(c.id, [c.streamId]); continue; }
         const chain = [streams[at]];
         for (const s of streams.slice(at + 1)) {
             const prev = chain[chain.length - 1];
@@ -77,6 +80,7 @@ async function statesOf(cards, now = Date.now()) {
                 || Number(s.unlisted) === 1 || await ownCard(s)) break;
             chain.push(s);
         }
+        chains.set(c.id, chain.map((s) => Number(s.id)));
         if (chain.some((s) => Number(s.is_live) === 1)) { out.set(c.id, { live: true, checked_at: now }); continue; }
         const end = msOf(chain[chain.length - 1].ended_at), start = msOf(chain[0].started_at);
         const st = { live: false, ended_at: Number.isFinite(end) ? new Date(end).toISOString() : null,
@@ -99,13 +103,39 @@ async function statesOf(cards, now = Date.now()) {
             if (Number(meta.duration) > 0) e.st.rec_seconds = Math.round(Number(meta.duration));
         }
     }
+    // Fresh public playback answers complement the local channel chain. An unknown answer keeps the old
+    // projection; a resumed stream is live if its current part is live, not because the original part ended.
+    const newest = [...chains.values()].reverse();
+    const fresh = await publicStreamStates([...newest.map((chain) => chain[chain.length - 1]), ...newest.flatMap((chain) => chain.slice(0, -1).reverse())]);
+    mergePublicStates(out, chains, fresh, now);
     return out;
+}
+
+// Apply only the returned presentation facts. Missing rows are not a statement about the stream.
+function mergePublicStates(out, chains, fresh, now) {
+    for (const [id, chain] of chains) {
+        const last = fresh.get(chain[chain.length - 1]);
+        if (chain.some((sid) => fresh.get(sid)?.live === true)) { out.set(id, { live: true, checked_at: now, public_state: true }); continue; }
+        if (!last) continue;
+        const old = out.get(id);
+        const replay = [...chain].reverse().map((sid) => fresh.get(sid)).find((st) => st && !st.live && st.vod_id);
+        const state = old && old.live === false ? { ...old } : { live: false, checked_at: now };
+        state.live = false; state.public_state = true;
+        // Only a returned public recording is named by this fresh answer. Preserve the prior display
+        // metadata when it describes the same recording; otherwise use the card's own first picture.
+        const url = replay ? `https://openvibe.video/v/${replay.vod_id}` : null;
+        if (state.url !== url && !(replay && vodIdOf(state.url) === replay.vod_id)) { delete state.thumb; delete state.rec_seconds; }
+        state.settled = chain.every((sid) => fresh.get(sid)?.settled === true);
+        if (!url && !state.settled && state.url) priorJoin.set(state, state.url);
+        state.url = url;
+        out.set(id, state);
+    }
 }
 
 /** Does this Global recording line join an ended card's state? */
 function joins(vod, st) {
-    const meta = metaOf(vod);
-    if (!st || st.live || !st.url || !st.ended_at || !meta || meta.kind !== 'vod_link' || meta.url !== st.url) return false;
+    const meta = metaOf(vod), url = st && (st.url || priorJoin.get(st));
+    if (!st || st.live || !url || !st.ended_at || !meta || meta.kind !== 'vod_link' || (meta.url !== url && !(vodIdOf(meta.url) && vodIdOf(meta.url) === vodIdOf(url)))) return false;
     const said = msOf(vod.timestamp);
     return Number.isFinite(said) && said - msOf(st.ended_at) <= JOIN_MS;
 }

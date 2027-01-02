@@ -1,0 +1,45 @@
+'use strict';
+// Public, inert presentation facts only: no socket, user, recording, traffic or services.
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const read = f => fs.readFileSync(path.join(__dirname, '..', f), 'utf8');
+const src = read('server/live-context.js');
+const from = src.indexOf('async function publicStreamStates(');
+assert.ok(from >= 0, 'the public state reader exists');
+const code = src.slice(from, src.indexOf('async function latestStreamIdForUser', from));
+let calls = [], fail = true;
+const fetch = async (url) => {
+    const ids = url.split('ids=')[1].split(',').map(Number); calls.push(ids);
+    if (fail) throw Error('example unavailable');
+    return {ok:true,json:async()=>({streams:{1:{live:true},2:{live:false,vod_id:7,settled:true},3:{live:false,vod_id:null,settled:false},4:{live:'unknown'}}})};
+};
+const publicStreamStates = new Function('_fetch','config',code+'\nreturn publicStreamStates;')(fetch,{live:{internalUrl:'http://fixture'}});
+const mergeSrc = read('server/chat/live-cards.js');
+const alias = mergeSrc.match(/^const vodIdOf = .*;$/m)[0];
+const merge = mergeSrc.slice(mergeSrc.indexOf('function mergePublicStates('),mergeSrc.indexOf('/** Does this Global recording line'));
+const join = mergeSrc.slice(mergeSrc.indexOf('function joins('),mergeSrc.indexOf('/** A Global read'));
+const metaOf = mergeSrc.match(/^const metaOf = .*;$/m)[0], msOf = mergeSrc.match(/^const msOf = .*;$/m)[0];
+const {mergePublicStates,joins} = new Function('const priorJoin = new WeakMap(); const JOIN_MS=600000;\n'+alias+'\n'+metaOf+'\n'+msOf+'\n'+merge+'\n'+join+'\nreturn {mergePublicStates,joins};')();
+(async()=>{
+    assert.equal((await publicStreamStates([1,2])).size,0,'unavailable is unknown'); fail=false;
+    const fresh=await publicStreamStates([1,2,3,4,...Array.from({length:22},(_,i)=>i+5)]);
+    assert.deepEqual(calls.map(x=>x.length),[2,24,2]);
+    assert.deepEqual([...fresh.keys()],[1,2,3],'missing and malformed decide nothing');
+    calls=[];await publicStreamStates(Array.from({length:121},(_,i)=>i+1));assert.deepEqual(calls.map(x=>x.length),[24,24,24,24,24],'bounded per-read batches');
+    const out=new Map([[10,{live:true}],[11,{live:true}],[12,{live:true}],[13,{live:true}]]);
+    const chains=new Map([[10,[2]],[11,[3]],[12,[4]],[13,[2,1]]]);
+    mergePublicStates(out,chains,fresh,100);
+    assert.deepEqual([out.get(10).live,out.get(10).url,out.get(10).settled],[false,'https://openvibe.video/v/7',true]);
+    assert.deepEqual([out.get(11).live,out.get(11).url,out.get(11).settled],[false,null,false]);
+    assert.deepEqual(out.get(12),{live:true},'unknown preserves prior projection');
+    assert.deepEqual(out.get(13),{live:true,checked_at:100,public_state:true},'a resumed current part stays live');
+    const prior=new Map([[14,{live:false,url:'https://openvibe.live/vod/7',thumb:'fixture',rec_seconds:60}]]);
+    mergePublicStates(prior,new Map([[14,[2]]]),fresh,100);
+    assert.deepEqual([prior.get(14).url,prior.get(14).thumb,prior.get(14).rec_seconds],['https://openvibe.video/v/7','fixture',60]);
+    const pending=new Map([[15,{live:false,url:'https://openvibe.live/vod/7',ended_at:'2027-01-02T00:00:00Z'}]]);
+    mergePublicStates(pending,new Map([[15,[3]]]),fresh,101);
+    assert.equal(pending.get(15).url,null,'unconfirmed replay is not exposed');
+    assert.equal(joins({metadata:{kind:'vod_link',url:'https://openvibe.live/vod/7'},timestamp:'2027-01-02T00:01:00Z'},pending.get(15)),true,'previously joined announcement stays joined during an incomplete answer');
+    console.log('global live cards public states: failure, retry, 24/25, ended/replay, unknown, resumed part');
+})().catch(e=>{console.error(e);process.exitCode=1});

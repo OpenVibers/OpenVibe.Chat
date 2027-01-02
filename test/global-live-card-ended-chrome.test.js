@@ -69,7 +69,7 @@ const LIVE = 'https://openvibe.live';
                 const look = () => pg.evaluate(`(() => { const r = document.querySelector('${sel}'); const a = r && r.querySelector('.oc-ev');
                     return r && { live: !!r.querySelector('.oc-ev-live'), red: a.classList.contains('oc-ev--live'), ended: a.classList.contains('oc-ev--ended'),
                         title: r.querySelector('.oc-ev-title').textContent, kick: r.querySelector('.oc-ev-kick').textContent, href: a.getAttribute('href'),
-                        go: r.querySelector('.oc-ev-go').textContent, at: !!r.querySelector('.oc-ev-at'),
+                        go: r.querySelector('.oc-ev-go')?.textContent || '', at: !!r.querySelector('.oc-ev-at'),
                         overflow: Math.max(0, document.documentElement.scrollWidth - document.documentElement.clientWidth) }; })()`);
                 await b.eventually(async () => { const s = await look(); assert.ok(s && s.red && !s.ended, JSON.stringify(s)); }, { timeout: 6000 });
 
@@ -78,10 +78,10 @@ const LIVE = 'https://openvibe.live';
                 await b.eventually(async () => {
                     const s = await look();
                     assert.ok(s && s.ended && !s.live && !s.red, JSON.stringify(s));
-                    assert.equal(s.title, `${name} was live · 15 min`);
+                    assert.equal(s.title, name);
                     assert.equal(s.href, meta.url);
-                    assert.equal(s.go, 'Visit channel');
-                    assert.ok(s.at && /^Ended/.test(s.kick), 'the kicker keeps its time: ' + s.kick);
+                    assert.equal(s.go, '');
+                    assert.ok(s.at && /^stream ended/.test(s.kick), 'the kicker keeps its time: ' + s.kick);
                     assert.equal(s.overflow, 0, 'no sideways scroll');
                 }, { timeout: 6000 });
                 // Twice or late: the newest frame twice, then the older "live" one arriving last, change nothing.
@@ -90,7 +90,8 @@ const LIVE = 'https://openvibe.live';
                 assert.ok(older && newest && newest.message.live_card.live === false, 'the server said it live, then ended');
                 for (const f of [newest, newest, older]) await pg.evaluate(`receiveFrame(${JSON.stringify(JSON.stringify(f))})`);
                 assert.equal(await pg.evaluate(`document.querySelectorAll('${sel}').length`), 1);
-                assert.equal((await look()).title, `${name} was live · 15 min`, 'a late frame never brings it back');
+                const retained = await look();
+                assert.deepEqual([retained.title, retained.ended, retained.live, retained.go], [name, true, false, ''], 'a late frame never brings Watch back');
 
                 const rec ={ kind: 'vod_link', url: `${LIVE}/vod/${900 + n}`, vod_id: 900 + n, title: 'Fixing a lamp', name, duration: 900 };
                 const line = { user_id: null, username: 'OpenVibe.Live', message_type: 'system', metadata: rec, message: `\u{1F4FC} ${name} saved a broadcast: “Fixing a lamp” (15 min) at ${rec.url}` };
@@ -99,7 +100,7 @@ const LIVE = 'https://openvibe.live';
                 await b.eventually(async () => {
                     const s = await look();
                     assert.equal(s.href, rec.url);
-                    assert.equal(s.go, 'Watch again');
+                    assert.equal(s.go, 'Replay');
                 }, { timeout: 6000 });
                 await new Promise((r) => setTimeout(r, 300));
                 assert.equal(await pg.evaluate(`document.querySelectorAll('#oc-feed [data-id="${vod}"]').length`), 0, 'the recording line joined the card');

@@ -509,6 +509,30 @@ async function refreshStream(id) {
     try { await _streamFetch.refresh(sid); } catch (err) { console.warn(`[LiveContext] stream ${sid}: ${err.message}`); }
     return await db.get(`${STREAM_SELECT} WHERE s.id = ?`, [sid]) || null;
 }
+// Public presentation state only, in the producer's bounded batch size. No credentials or arbitrary URLs.
+async function publicStreamStates(ids) {
+    const wanted = [...new Set(ids.map(Number).filter((id) => Number.isSafeInteger(id) && id > 0))].slice(0, 120); // at most five public batches per Global read
+    const batches = [];
+    for (let i = 0; i < wanted.length; i += 24) batches.push(wanted.slice(i, i + 24));
+    const out = new Map();
+    await Promise.all(batches.map(async (batch) => {
+        try {
+            const response = await _fetch(`${config.live.internalUrl}/api/streams/states?ids=${batch.join(',')}`, {
+                headers: { Accept: 'application/json' }, redirect: 'error', signal: AbortSignal.timeout(1500),
+            });
+            if (!response.ok) return;
+            const data = await response.json();
+            for (const id of batch) {
+                const st = data?.streams?.[id];
+                if (!st || typeof st.live !== 'boolean') continue;
+                const vod = Number(st.vod_id);
+                out.set(id, { live: st.live, vod_id: !st.live && Number.isSafeInteger(vod) && vod > 0 ? vod : null, settled: st.settled === true });
+            }
+        } catch (_) { /* Unknown is not ended, and no negative answer is cached. */ }
+    }));
+    return out;
+}
+
 async function latestStreamIdForUser(userId) {
     if (!userId) return null;
     return (await db.get('SELECT id FROM ctx_streams WHERE user_id = ? ORDER BY id DESC LIMIT 1', [userId]))?.id || null;
@@ -1345,7 +1369,7 @@ module.exports = {
     authenticate, authAnswered, authFailureReason, upsertUser, refreshUser, reconcileUserNames, invalidateUser, subjectFor,
     getUserById, getUserByUsername, getUserBySubject, getUserByDisplayName, ensureUsers, ensureUserByUsername,
     // streams + channels
-    getStreamById, ensureStream, refreshStream, latestStreamIdForUser, getLiveStreamsByUserId, liveElsewhere, freshActive, getStreamsByUserId, getManagedStreamsByUserId, liveStreamForSlot, listedSql, isStreamListed,
+    getStreamById, ensureStream, refreshStream, publicStreamStates, latestStreamIdForUser, getLiveStreamsByUserId, liveElsewhere, freshActive, getStreamsByUserId, getManagedStreamsByUserId, liveStreamForSlot, listedSql, isStreamListed,
     getChannelById, getChannelByUserId, ensureChannelForUser, createChannel,
     emoteSources, setChannelEmoteSources,
     // policy
