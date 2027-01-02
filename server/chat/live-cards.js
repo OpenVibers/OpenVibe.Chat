@@ -7,9 +7,9 @@
  * card's state comes from Chat's copy of Live's streams (ctx_streams, live-context.js). It is read again on every Global
  * read, so old rows are right too, and it is pushed to open pages as a `live-card` frame when a stream ends or starts,
  * and when a go-live or recording line comes in:
- *   live     its stream is live, or a later stream of the same channel is. That later stream must be in the same
- *            slot, start within RESUME_MS of the last one's end, and have no card of its own. This is how Live joins a
- *            resumed part to its broadcast (Live's broadcastPath), and a resumed part gets no new card.
+ *   live     its stream is live, or a later part of the same broadcast is. Live's broadcast_id names the first
+ *            stream in that broadcast. For older rows without either id, keep the slot and RESUME_MS check.
+ *            A resumed part gets no card of its own.
  *   ended    "<name> was live · 15 min". Its button leads to the recording when the channel's chat was told of one,
  *            else to the channel. A Global recording line said within JOIN_MS of the end joins the card.
  *   unknown  the stream is not in the copy, or a read failed: the card stays as Live posted it (never "ended" by error).
@@ -28,6 +28,14 @@ const httpsUrl = (u) => (typeof u === 'string' && /^https:\/\/[^\s"'<>]+$/.test(
 const msOf = (s) => { if (!s) return NaN; const t = String(s); return Date.parse(/[zZ]|[+-]\d\d:?\d\d$/.test(t) ? t : `${t.replace(' ', 'T')}Z`); };
 const stamp = (ms) => new Date(ms).toISOString().replace('T', ' ').slice(0, 19);
 const marks = (n) => Array(n).fill('?').join(', ');
+// ID strings (including PostgreSQL bigint) are compared without losing integer precision.
+const broadcastKey = (s) => /^[1-9]\d*$/.test(String(s.broadcast_id || '')) ? String(s.broadcast_id) : null;
+function sameBroadcast(prev, next) {
+    const a = broadcastKey(prev), b = broadcastKey(next);
+    if (a || b) return a !== null && a === b;
+    return Number(next.managed_stream_id || 0) === Number(prev.managed_stream_id || 0)
+        && msOf(next.started_at) - msOf(prev.ended_at) <= RESUME_MS;
+}
 const isGlobalSystem = (m) => !!m && m.message_type === 'system' && (m.is_global === true || Number(m.is_global) === 1);
 const kindOf = (m) => (metaOf(m) || {}).kind;
 
@@ -53,7 +61,7 @@ async function statesOf(cards, now = Date.now()) {
     const from = new Map();   // channel → its oldest card's stream
     for (const c of list) { const u = userOf.get(c.streamId); if (u) from.set(u, Math.min(from.get(u) || Infinity, c.streamId)); }
     const parts = new Map();
-    for (const [u, first] of from) parts.set(u, await db.all('SELECT id, managed_stream_id, is_live, started_at, ended_at, COALESCE(unlisted, 0) AS unlisted FROM ctx_streams WHERE user_id = ? AND id >= ? ORDER BY id LIMIT 200', [u, first]));
+    for (const [u, first] of from) parts.set(u, await db.all('SELECT id, managed_stream_id, broadcast_id, is_live, started_at, ended_at, COALESCE(unlisted, 0) AS unlisted FROM ctx_streams WHERE user_id = ? AND id >= ? ORDER BY id LIMIT 200', [u, first]));
     // A later stream with a Global card of its own starts a broadcast of its own. Live says it about a minute after the
     // stream starts, so only the lines of that hour are read (the timestamp index), and only for a stream that follows.
     const carded = new Set(list.map((c) => c.streamId));
@@ -73,8 +81,7 @@ async function statesOf(cards, now = Date.now()) {
         const chain = [streams[at]];
         for (const s of streams.slice(at + 1)) {
             const prev = chain[chain.length - 1];
-            if (Number(s.managed_stream_id || 0) !== Number(prev.managed_stream_id || 0) || !(msOf(s.started_at) - msOf(prev.ended_at) <= RESUME_MS)
-                || Number(s.unlisted) === 1 || await ownCard(s)) break;
+            if (!sameBroadcast(prev, s) || Number(s.unlisted) === 1 || await ownCard(s)) break;
             chain.push(s);
         }
         if (chain.some((s) => Number(s.is_live) === 1)) { out.set(c.id, { live: true, checked_at: now }); continue; }
