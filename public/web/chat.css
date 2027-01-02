@@ -152,7 +152,7 @@ html[data-ov-motion=off] .oc-where:hover { transform: none; }
 .oc-paid--2 .oc-text { font-size: 1.08em; }
 .oc-paid--3 .oc-text { font-size: 1.16em; font-weight: 600; }
 .oc-paid-chip { display: inline-block; max-width: 100%; margin-right: 6px; padding: 0 7px; border-radius: 6px; font-weight: 800; font-variant-numeric: tabular-nums;
-  color: var(--oc-on-accent); background: var(--oc-accent); overflow-wrap: anywhere; }
+  color: var(--on-accent-strong, var(--oc-on-accent)); background: var(--accent-strong, var(--oc-accent)); overflow-wrap: anywhere; }
 .oc-paid-note { margin-right: 6px; font-size: .85em; color: var(--oc-muted); }
 /* Task CN: a channel !sound command relayed into Global keeps its pill and its channel chip. */
 .channel-sound-pill { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 6px; padding: 2px 10px; border-radius: 12px; background: color-mix(in srgb, var(--oc-accent, #e0a44a) 18%, transparent); color: var(--oc-accent, #e0a44a); font-weight: 600; font-size: .92em; }
