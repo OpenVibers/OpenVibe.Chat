@@ -2540,12 +2540,16 @@ class ChatServer {
                     );
                     // Neither is shown to the room: a correlated send is refused with the same words (its draft is kept).
                     if (queued && !queued.queued && queued.reason === 'full') {
-                        reply('refused', audioQueueRefusal(queued));
+                        const message = audioQueueRefusal(queued);
+                        if (commandReply) reply('refused', message);
+                        else refuse({ type: 'system', message });
                         break;
                     }
                     // Queueing it failed (the database): it will not be read, so the room is not shown it either.
                     if (queued && !queued.queued && queued.reason === 'error') {
-                        reply('refused', 'Could not queue that TTS right now: try again.');
+                        const message = 'Could not queue that TTS right now: try again.';
+                        if (commandReply) reply('refused', message);
+                        else refuse({ type: 'system', message });
                         break;
                     }
                     await this._broadcastToRoom(client, ttsMsg);
