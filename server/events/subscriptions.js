@@ -24,7 +24,8 @@ const SCOPE = 'events.subscription.manage';
 const BOOT_RETRY_MS = [0, 10_000, 60_000, 5 * 60_000, 15 * 60_000];
 
 // OpenRestream's lines are subscribed to only while CHAT_OPENRE_LINES is on (../chat/openre-lines.js).
-const topicsFor = (config) => (config.events.openreLines ? [...TOPICS, ...require('../chat/openre-lines').TOPICS] : TOPICS);
+const topicsFor = (config) => (config.events.openreLines ? [...TOPICS, ...require('../chat/openre-lines').TOPICS,
+    ...(config.events.linkedPeople ? require('../chat/linked-people').TOPICS : [])] : TOPICS);
 const normalize = (u) => { try { return new URL(String(u)).toString(); } catch { return String(u || ''); } };
 
 /** The endpoint Events delivers to: CHAT_EVENTS_ENDPOINT, else loopback on the port Chat listens on. */
