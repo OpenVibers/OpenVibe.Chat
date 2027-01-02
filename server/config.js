@@ -204,6 +204,9 @@ module.exports = {
         // The lines of every platform OpenRestream reads (server/chat/openre-lines.js): off by default. On, boot
         // also subscribes to openre.session.* and openre.chat.*, and each line goes the way a line from Live's relay goes.
         openreLines: bool(process.env.CHAT_OPENRE_LINES, false),
+        // One person, known everywhere (server/chat/linked-people.js): off by default. On, with the lines of OpenRestream on
+        // too, a line from a Twitch, Kick or YouTube account its person linked and shows in chats shows as that person.
+        linkedPeople: bool(process.env.CHAT_LINKED_PEOPLE, false),
     },
 
     // OpenRestream (openre.stream): One chat everywhere (server/chat/one-chat-out.js). Off by default; it works only with

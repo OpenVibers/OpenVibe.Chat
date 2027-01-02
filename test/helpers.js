@@ -147,6 +147,8 @@ async function boot({ env = {} } = {}) {
     const netFriends = { circle: new Map(), names: new Map(), calls: [], down: false };
     // Known in stream chats (Network server/identity/in-chats.js): '<platform>:<id>' -> subject, linked and shown only.
     const netChatters = { people: new Map(), calls: [] };
+    // Linked people (Network server/identity/linked-people.js): '<platform>:<id>' -> the person as it answers; down: no answer.
+    const netLinked = { people: new Map(), calls: [], down: false, delayMs: 0 };
     netIdentity.userId = (subject) => {
         const key = String(subject || '');
         if (!netIdentity.ids.has(key)) netIdentity.ids.set(key, 4000 + netIdentity.ids.size + 1);
@@ -234,6 +236,19 @@ async function boot({ env = {} } = {}) {
             const people = {};
             for (const id of (Array.isArray(body.ids) ? body.ids : [])) if (netChatters.people.has(`${body.platform}:${id}`)) people[id] = netChatters.people.get(`${body.platform}:${id}`);
             return res.end(JSON.stringify({ people }));
+        }
+        if (req.url === '/internal/identity/linked-people') {
+            const v = serviceAuth2(req.headers.authorization);
+            if (!v.ok) { res.statusCode = 401; return res.end(JSON.stringify({ error: v.code })); }
+            if (!(v.claims.cap || []).includes('network.identity.linked.read')) { res.statusCode = 403; return res.end(JSON.stringify({ error: 'capability.denied' })); }
+            let body = {}; try { body = JSON.parse(raw || '{}'); } catch { body = {}; }
+            netLinked.calls.push(body);
+            if (netLinked.down) { res.statusCode = 503; return res.end(JSON.stringify({ error: 'unavailable' })); }
+            const accounts = Array.isArray(body.accounts) ? body.accounts : [];
+            if (accounts.length > 100) { res.statusCode = 413; return res.end(JSON.stringify({ error: 'too_many' })); }
+            const answer = JSON.stringify({ people: accounts.map((a) => (a && a.id && netLinked.people.get(`${body.platform}:${a.id}`)) || null) });
+            if (netLinked.delayMs) return void setTimeout(() => res.end(answer), netLinked.delayMs);   // worked out when asked, sent later
+            return res.end(answer);
         }
         if (req.url === '/internal/identity/resolve-batch') {
             const v = serviceAuth2(req.headers.authorization);
@@ -534,6 +549,7 @@ async function boot({ env = {} } = {}) {
         netIdentity,
         netFriends,
         netChatters,
+        netLinked,
         userSeq: 0,
         /** Add a Live user (projection row) with a browser token; returns { id, token, ...row }. */
         addUser(username, { role = 'user', subject = null, created_at = sqliteNow(-30 * 86400e3), apiScopes = null, is_owner = 0, display_name = null } = {}) {

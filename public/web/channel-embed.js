@@ -191,6 +191,7 @@
         var body = el('span', 'oc-text');
         fillText(body, String(m.message || ''));
         li.appendChild(body);
+        paidLine(li, body, m);
         // The saved and live ingress shapes carry the same system metadata. Do not turn a
         // chatter's arbitrary text into a recording link, or accept non-HTTPS destinations.
         var meta = m.metadata;
@@ -208,6 +209,15 @@
         if (m.edited_at) markEdited(li, m.edited_at);
         if (m.held && m.held.why) markHeld(li, m.held.why);
         return li;
+    }
+    // What the platform says was paid, gifted or a membership's months: drawn as server/web/pages.js globalMessage draws the
+    // served rows (public/web/paid-lines.js decorate), with the edge in the line's platform's colour; a sound row has none.
+    function paidLine(li, body, m) {
+        var paid = window.OVPaidLines, list = window.OVRelayPlatforms;
+        if (!paid || m.message_type === 'channel-sound') return;
+        var slug = list ? list.canon(m.source_platform, { unknown: true }) : '';
+        if (!slug && list) slug = ((list.tagOf(m.display_name || m.username || '') || list.tagOf(m.username || '')) || {}).slug || '';
+        paid.decorate(li, body, m.metadata, slug && list ? (list.get(slug) || {}).colour : '');
     }
     // A line Anti-Slur Nudge holds back (server/chat/held-lines.js): only the streamer, their moderators and staff get `held`.
     var HELD_WHY = { word: 'Anti-Slur Nudge', name: 'Anti-Slur Nudge, for the name it was said under', sender: 'Anti-Slur Nudge, they kept trying' };
@@ -263,7 +273,8 @@
             var keep = old.get(id);
             // Keep server-rendered decorations/recording cards and revealed spoilers when the
             // authoritative version is unchanged, but refresh the separately resolved quote.
-            if (keep && rowVersion(keep) === String(m.edited_at || '')) { replyData(keep, m); next.set(id, keep); }
+            // A kept row that came before its paid metadata is drawn now (paidLine leaves a drawn one as it is).
+            if (keep && rowVersion(keep) === String(m.edited_at || '')) { replyData(keep, m); var kb = keep.querySelector('.oc-text'); if (kb) paidLine(keep, kb, m); next.set(id, keep); }
             else next.set(id, rowFor(m));
         }
         var frag = document.createDocumentFragment();
