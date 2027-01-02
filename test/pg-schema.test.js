@@ -53,6 +53,7 @@ const TABLES = [
     'archive_removal_requests',              // 0102: public-archive message removal requests
     'channel_send_receipts',                 // 0133: private send acknowledgement keys
     'archive_self_removals',                 // 0115: lines a proven name took out by itself (undo for a day)
+    'relay_name_reviews',   // 0185
     'archive_room_offs', 'relay_room_claims',   // 0172: a channel proven by its owner, and the times it was out of the public log
     'archive_name_offs',                     // 0121: times a proven name switched the log off for its new lines
     'relay_name_claims',                     // 0114: relayed-name claims (one-time code hashes only)
@@ -90,6 +91,7 @@ const INDEXES = [
     'global_message_attachments_id', 'global_message_attachments_message',
     'idx_dm_message_reads_message', 'idx_dm_messages_conv_id',   // 0109: DM read rows
     'views_ownership_outbox_ref',   // 0164: the ownership outbox by ref
+    'idx_relay_name_reviews_open', 'idx_relay_name_reviews_queue',   // 0185
     'idx_relay_room_claims_waiting', 'idx_relay_room_claims_room', 'idx_relay_room_claims_code', 'idx_archive_room_offs_room', 'idx_archive_room_offs_open',   // 0172
     'idx_chat_messages_deleted_unforgotten', 'idx_room_messages_deleted_unforgotten',   // 0169/0170: deleted lines the AI summaries still owe a forget
     'idx_relay_log_channel_id',   // 0174: a channel taken out of the log, forgotten by the AI a batch of its lines at a time

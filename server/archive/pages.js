@@ -75,7 +75,9 @@ const listed = (v) => platforms.LIST.find((p) => p.id === String(v || '')) || nu
 const proves = (v, what = 'name') => !!(listed(v) && listed(v).code[what]);
 // "My channel" offers only the places where a channel code works.
 const NO_ROOM_CODE = [...platforms.LIST.filter((p) => (p.code.name || p.ask) && !p.code.channel).map((p) => p.id), 'guest'];
-const MINE_CSS = `.ov-mine-code{font:700 clamp(1.6rem,8vw,2.4rem)/1.2 ui-monospace,monospace;letter-spacing:.04em;margin:.2rem 0 1rem;padding:.8rem 1rem;border:1px solid var(--l);border-radius:.8rem;background:var(--soft);overflow-wrap:anywhere;user-select:all}
+const MINE_CSS = `.ov-mine-code.ov-mine-review{font-size:clamp(1rem,4vw,1.6rem)}
+.ov-logs-form [data-review-name],.ov-logs-note bdi{overflow-wrap:anywhere}
+.ov-mine-code{font:700 clamp(1.6rem,8vw,2.4rem)/1.2 ui-monospace,monospace;letter-spacing:.04em;margin:.2rem 0 1rem;padding:.8rem 1rem;border:1px solid var(--l);border-radius:.8rem;background:var(--soft);overflow-wrap:anywhere;user-select:all}
 .ov-mine-pick{display:grid;grid-template-columns:2.75rem 4.4rem minmax(0,1fr);align-items:start;column-gap:.4rem;min-height:2.75rem;padding:.2rem .3rem;border-radius:.55rem;cursor:pointer;line-height:1.5}
 .ov-mine-pick:hover,.ov-mine-pick:has(:focus-visible){background:var(--soft)}
 .ov-mine-pick input{width:1.25rem;height:1.25rem;margin:.55rem auto 0;accent-color:var(--accent,currentColor)}
@@ -753,9 +755,27 @@ function createLogRoutes({ config, terms = null }) {
     const askPerson = (ref) => ref ? chip(`/logs/m/${encodeURIComponent(ref)}#request-removal`, 'flag', 'Ask a person instead') : '';
     const issueLimit = rateLimit({ windowMs: 60 * 60 * 1000, max: 10, standardHeaders: true, legacyHeaders: false, message: 'Too many codes from this address, try again later' });
 
+    // A staff decision here only clears the queue. It never grants or transfers a name.
+    router.get('/logs/mine/reviews', wrap(async (req, res) => {
+        if (!staffOf(req.mineActor)) return res.status(404).end();
+        const rows = await claims.reviews();
+        return mineSend(req, res, {
+            title: 'Name proofs for review',
+            body: '<h1>Name proofs for review</h1><p class="ov-logs-sub">These names have a second proof. Marking a proof reviewed does not change who holds the name.</p>'
+                + (rows.length ? rows.map((r) => `<form class="ov-logs-form" method="post" action="/logs/mine/reviews/${r.id}/close"><p class="wide" data-review-name="${esc(r.name_key)}">#${r.id} · ${esc(platformName(r.platform))} · <bdi>${esc(r.name_key)}</bdi> · ${esc(r.proven_at)}</p><button type="submit">Mark reviewed</button></form>`).join('') : '<p>No proofs waiting.</p>')
+                + chip('/logs/mine', 'arrow-left', 'Back'),
+        });
+    }));
+    router.post('/logs/mine/reviews/:id/close', ours, wrap(async (req, res) => {
+        if (!staffOf(req.mineActor) || !/^[1-9][0-9]{0,17}$/.test(req.params.id)) return res.status(404).end();
+        await claims.closeReview(req.params.id);
+        return res.redirect(303, '/logs/mine/reviews');
+    }));
+
     router.get('/logs/mine', wrap(async (req, res) => {
         const owner = ownerOf(req, res), pf = String(req.query.platform || ''), name = nameOf(req.query.name) || '', ref = canonicalRef(req.query.ref);
         const held = owner ? await claims.listForSubject(owner) : [];
+        const waiting = owner ? await claims.reviews(owner) : [];
         const chans = owner && roomFor(req.mineActor) ? await rooms.rooms(owner) : [];
         const own = await ownChannelOf(req.mineActor);
         if (own && roomFor(req.mineActor, await mine.roomOffSince(OWN_CHANNELS, own.id))) chans.unshift({ platform: OWN_CHANNELS, channel: own.id, channel_name: own.name, own: true });
@@ -763,6 +783,8 @@ function createLogRoutes({ config, terms = null }) {
         const said = { 'room-on': 'Your channel is back in the public log.', 'room-off': 'Your channel is out of the public log.' }[req.query.done];
         return mineSend(req, res, {
             body: `<h1>Your lines in the log</h1>${said ? `<p class="ov-logs-note" role="status">${esc(said)}</p>` : ''}<p class="ov-logs-sub">${kind ? 'Prove a name or a channel is yours, then take your own lines, or the whole channel, out of the public log.' : 'Prove a name is yours, then take your own lines out of the public log.'} You do not need an OpenVibe account.</p>`
+                + (staffOf(req.mineActor) ? chip('/logs/mine/reviews', 'user', 'Review name proofs') : '')
+                + waiting.map((r) => `<p class="ov-logs-note">Waiting for staff review: ${platformMark(r.platform)} <bdi>${esc(r.name_key)}</bdi></p>`).join('')
                 + (held.length ? `<h2>${icon('user')} Your names</h2><ul class="ov-logs-rooms">${held.map((c) => `<li><a href="${esc(minePath(c.platform, c.name))}">${platformMark(c.platform)} ${esc(c.name)} <span>${c.verified ? 'Proven' : String(c.expires_at) > new Date().toISOString() ? 'Waiting for the code' : 'The code ran out'}</span></a></li>`).join('')}</ul>` : '')
                 + (chans.length ? `<h2>${icon('hash')} Your channels</h2><ul class="ov-logs-rooms">${chans.map((c) => `<li><a href="${esc(roomPath(c.platform, c.channel))}">${placeMark(c.platform)} ${esc(c.channel_name || c.channel)} <span>${c.own ? 'Yours on OpenVibe.Live' : 'Proven'}</span></a></li>`).join('')}</ul>` : '')
                 + (held.length || chans.length ? `<h2>${icon('plus')} Prove another</h2>` : '')
@@ -799,10 +821,14 @@ function createLogRoutes({ config, terms = null }) {
                     + `<div class="ov-logs-acts">${chip(wait, 'check', 'I typed it')}</div>` + MINE_SCRIPT,
             });
         }
-        let out;
-        try { out = await claims.issue({ subjectId: ownerOf(req, res, true), platform: pf, name }); } catch (err) {
-            if (err && err.status === 409) return plain(409, 'Somebody else has this name', 'Another person already proved this name, or is proving it now. If it is yours, a person will look at it.');
-            throw err;
+        const out = await claims.issue({ subjectId: ownerOf(req, res, true), platform: pf, name, reviewOnConflict: true });
+        if (out.review) {
+            if (!out.code) return res.redirect(303, '/logs/mine');
+            return mineSend(req, res, {
+                body: `<h1>Ask staff to review this name</h1><p class="ov-logs-sub">This name already has a claim. Post this code as <bdi>${esc(name)}</bdi> in a ${esc(platformName(pf))} chat that OpenVibe shows within 30 minutes. When we see it, staff will get your proof. This does not transfer the name.</p>`
+                    + `<p class="ov-mine-code ov-mine-review">${esc(out.code)}</p>`
+                    + `<div class="ov-logs-acts">${chip('/logs/mine', 'check', 'I posted it')}</div>`,
+            });
         }
         if (out.alreadyVerified) return res.redirect(303, minePath(pf, name));
         const where = platformName(pf);
