@@ -113,4 +113,29 @@ t('a linked writer\'s line becomes them, opens their card, and goes back when th
     }
 });
 
+t('a linked writer\'s line already on Global when the page loads is drawn as them at once: 390 and 1280, dark and light', async () => {
+    const linked = require('../server/chat/linked-people');
+    const LEE = `usr_${ids.ulid()}`;
+    h.netLinked.people.set('twitch:503', { subject: LEE, username: 'lee', display_name: 'Lee Ray', avatar_url: null, proof: 'account' });
+    for (const width of [390, 1280]) for (const scheme of ['light', 'dark']) {
+        const L = `${width}px ${scheme}`, text = `lee before ${width} ${scheme}`;
+        assert.equal((await say(text, { id: '503', login: 'lee_tv', name: 'lee_tv' })).body.outcome, 'shown');
+        await linked._flushNow();   // known now: its frame went out before this page was opened
+        const ctx = await browser.newContext();
+        const pg = await b.openPage(browser, ctx, { width, height: 900 });
+        try {
+            await pg.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: scheme }] });
+            if (scheme === 'light') await pg.send('Page.addScriptToEvaluateOnNewDocument', { source: PICK });
+            await pg.goto(`${h.base}/`, { quietMs: 200, minMs: 0 });
+            const row = `[...document.querySelectorAll('li.oc-msg')].find((x) => (x.querySelector('.oc-text') || {}).textContent === ${JSON.stringify(text)})`;
+            await b.eventually(async () => assert.equal(await pg.evaluate(`document.readyState === 'complete' && !!${row}`), true), { timeout: 10000 });
+            const drawn = await pg.evaluate(`(() => { const a = ${row}.querySelector('a.oc-name.oc-linked-name');
+                return { subject: a && a.dataset.subject, name: a && a.querySelector('.oc-name-text').textContent, as: a && a.getAttribute('data-writes-as'),
+                    // The page sets a first page's marks just after the name (is-end), as it does for every relayed line.
+                    mark: (${row}.querySelector('.oc-plat') || {}).title || null, wide: document.documentElement.scrollWidth <= innerWidth }; })()`);
+            assert.deepEqual(drawn, { subject: LEE, name: 'Lee Ray', as: 'Writes on Twitch as lee_tv', mark: 'From Twitch', wide: true }, L);
+        } finally { await pg.close(); await ctx.dispose(); }
+    }
+});
+
 t.run(async () => { if (browser) await browser.close(); if (h && h.close) await h.close(); });

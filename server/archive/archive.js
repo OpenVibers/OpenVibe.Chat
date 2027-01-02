@@ -214,14 +214,16 @@ function createChatArchive(db, { pageQuery = archivePageQuery, daysQuery = archi
             cm.message AS text, cm.reply_to_id AS reply_to_id, cm.edited_at AS edited_at,
             NULL AS _relay_channel, NULL AS _relay_channel_name,
             CASE WHEN cm.is_global = 1 THEN NULL ELSE (SELECT u2.username FROM ctx_users u2 WHERE u2.id = ${STREAM_OWNER}) END AS _channel,
-            cu.profile_color AS _ctx_color, CASE WHEN cm.is_global = 1 THEN NULL ELSE (SELECT u2.display_name FROM ctx_users u2 WHERE u2.id = ${STREAM_OWNER}) END AS _channel_display`;
+            cu.profile_color AS _ctx_color, CASE WHEN cm.is_global = 1 THEN NULL ELSE (SELECT u2.display_name FROM ctx_users u2 WHERE u2.id = ${STREAM_OWNER}) END AS _channel_display,
+            NULL AS _linked_subject, NULL AS _linked_name`;
     const ROOM_COLS = `SELECT 'r' || rm.id AS ref, rm.id AS numeric_id, 'room' AS source, rm.created_at AS ts,
             NULL::bigint AS stream_id, NULL::bigint AS channel_user_id, rm.room_id AS room_id, r.server_id AS server_id,
             rm.user_id AS _uid, rm.subject_id AS _subject, NULL AS _snap_name,
             cu.username AS _ctx_username, cu.display_name AS _ctx_display, cu.subject_id AS _ctx_subject,
             NULL AS _platform, false AS _is_anon, NULL AS _is_global,
             rm.message AS text, NULL::bigint AS reply_to_id, rm.edited_at AS edited_at,
-            NULL AS _relay_channel, NULL AS _relay_channel_name, NULL AS _channel, cu.profile_color AS _ctx_color, NULL AS _channel_display`;
+            NULL AS _relay_channel, NULL AS _relay_channel_name, NULL AS _channel, cu.profile_color AS _ctx_color, NULL AS _channel_display,
+            NULL AS _linked_subject, NULL AS _linked_name`;
 
     const LOG_COLS = `SELECT 'l' || rl.id AS ref, rl.id AS numeric_id, 'log' AS source, rl.sent_at AS ts,
             rl.via_stream_id AS stream_id, NULL::bigint AS channel_user_id, NULL::bigint AS room_id, NULL::bigint AS server_id,
@@ -229,8 +231,12 @@ function createChatArchive(db, { pageQuery = archivePageQuery, daysQuery = archi
             NULL AS _ctx_username, NULL AS _ctx_display, NULL AS _ctx_subject,
             rl.platform AS _platform, false AS _is_anon, NULL AS _is_global,
             rl.message AS text, NULL::bigint AS reply_to_id, NULL AS edited_at,
-            rl.external_channel AS _relay_channel, rl.external_channel_name AS _relay_channel_name, NULL AS _channel, NULL AS _ctx_color, NULL AS _channel_display`;
-    const LOG_FROM = 'relay_log rl';
+            rl.external_channel AS _relay_channel, rl.external_channel_name AS _relay_channel_name, NULL AS _channel, NULL AS _ctx_color, NULL AS _channel_display,
+            lp.subject_id AS _linked_subject, lp.username AS _linked_name`;
+    // The person a linked writer's row shows as (linked-acts.js), only while Network shows the link (the row goes when it
+    // does not) and never for somebody who took themselves out of the public log.
+    const LOG_FROM = `relay_log rl LEFT JOIN relay_log_people lp ON lp.log_id = rl.id
+            AND NOT EXISTS (SELECT 1 FROM archive_opt_outs lo WHERE lo.subject_id = lp.subject_id)`;
     // A relay log row whose name's log was not off when it was sent or logged, of a channel that is not out (roomOn).
     const LOG_ON = `NOT EXISTS (SELECT 1 FROM archive_name_offs nf WHERE nf.platform = rl.platform AND nf.name_key = COALESCE(rl.sender_key, rl.username_key)
             AND (${offDuring('rl.sent_at')} OR ${offDuring('rl.logged_at')})) AND ${roomOn('rl')}`;
@@ -270,6 +276,10 @@ function createChatArchive(db, { pageQuery = archivePageQuery, daysQuery = archi
         }
         // How the pages show an account's name, as the site's chat rows do: the display name in the person's own colour. Not
         // enumerable either; the account name stays in author.name (the API, the link's title, the search).
+        // A linked writer's line (linked-acts.js): who they are on OpenVibe, beside the platform's name. Not enumerable either.
+        if (author.kind === 'relay' && row._linked_subject && row._linked_name) {
+            Object.defineProperty(out, 'linked', { value: { subjectId: String(row._linked_subject), name: cover(String(row._linked_name)) } });
+        }
         if (author.kind === 'account') {
             const color = /^#[0-9a-f]{3,8}$/i.test(String(row._ctx_color || '')) ? String(row._ctx_color) : null;
             Object.defineProperty(out, 'shown', { value: { name: cover(row._ctx_display || author.name), color } });

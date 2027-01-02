@@ -17,12 +17,14 @@
  *   network.identity.linked_person.changed { platform, account_hash } asks again at once. When the answer differs from
  *   what the lines show, those lines follow: back to the platform's name, or the new name.
  *   Network away or an answer that cannot be read: nobody new is anybody for a minute, and a line the event asked about
- *   goes back to the platform's name. Only the look changes: the line stays the platform's (source_platform, no user id),
- *   so none of the person's rights here act from there. No name or id is written to the console.
+ *   goes back to the platform's name. The line stays the platform's (source_platform, no user id), so none of the person's
+ *   rights here act from there; what follows from who wrote it (the count, a ban's hold, the log's link) is ./linked-acts.js.
+ *   Lines a page loads carry the person when it is known (forRows). No name or id is written to the console.
  */
 const crypto = require('crypto');
 const config = require('../config');
 const auth = require('../net/service-auth');
+const acts = require('./linked-acts');
 
 const PLATFORMS = new Set(['twitch', 'kick', 'youtube']);
 const KEEP_MS = 10 * 60_000;
@@ -85,7 +87,12 @@ function answered(chatServer, key, w, person) {
     const now = shown.get(key) || { person, lines: [] };
     now.lines = [...now.lines, ...w.lines].slice(-LINES);
     shown.delete(key); shown.set(key, now); cap(shown, 2000);
-    tell(chatServer, w.platform, w.lines, person);
+    // What follows from who wrote them (linked-acts.js: the count, a ban's hold, the log's link), then the look of those
+    // still shown, unless the answer changed meanwhile (then its own frame went out already).
+    acts.arrived(chatServer, { platform: w.platform, id: w.id, person, lines: w.lines }).then((ls) => {
+        const cur = shown.get(key);
+        if (ls.length && cur && same(cur.person, person)) tell(chatServer, w.platform, ls, person);
+    }, () => {});
 }
 
 async function flush(chatServer) {
@@ -109,14 +116,16 @@ async function flush(chatServer) {
             return;
         }
         lastWarn = '';
-        const at = Date.now();
+        const at = Date.now(), settled = [];
         batch.forEach(([key, w], i) => {
             asking.delete(key);
             if ((gens.get(key) || 0) !== w.gen) return wait(chatServer, key, w.platform, w.id, w.lines, true);
             known.delete(key); known.set(key, { person: people[i], at });
+            settled.push([w.id, people[i]]);
             answered(chatServer, key, w, people[i]);
         });
         cap(known, 20_000);
+        await acts.answered(batch[0][1].platform, settled);
     }));
 }
 
@@ -130,33 +139,65 @@ function wait(chatServer, key, platform, id, lines, recheck = false) {
 }
 
 /** A line from an outside platform is in its room: it becomes its person once Network said who that is. Never awaited. */
-function line(chatServer, { platform, id, name, messageId, streamId }) {
+function line(chatServer, { platform, id, name, messageId, streamId, text = '', logId = null, old = false }) {
     if (!on() || !chatServer || !PLATFORMS.has(platform) || !str(id, 100) || !Number(messageId) || !Number(streamId)) return;
     const key = `${platform}:${id}`, now = Date.now(), k = known.get(key);
-    const l = { messageId: Number(messageId), streamId: Number(streamId), name: String(name || '').slice(0, 100) };
+    const l = { messageId: Number(messageId), streamId: Number(streamId), name: String(name || '').slice(0, 100), text: String(text || '').slice(0, 500), logId: Number(logId) || null, old: !!old };
     const fresh = k && now - k.at < KEEP_MS;
-    if (fresh && k.person) answered(chatServer, key, { platform, lines: [l] }, k.person);
+    if (fresh && k.person) answered(chatServer, key, { platform, id, lines: [l] }, k.person);
     if ((fresh && (!k.person || now - k.at < tuning.checkMs)) || now < awayUntil || waiting.size >= 5000) return;
     wait(chatServer, key, platform, id, fresh && k.person ? [] : [l]);
 }
 
-/** network.identity.linked_person.changed: that account is asked again at once; its lines follow the answer. */
-function changed(chatServer, platform, hash) {
+/**
+ * network.identity.linked_person.changed: that account is asked again at once; its lines follow the answer. An account only
+ * the log still links (this process never saw its lines: a restart) is asked too, so its log rows follow as well.
+ */
+async function changed(chatServer, platform, hash) {
     if (!PLATFORMS.has(platform) || !/^[0-9a-f]{64}$/.test(String(hash || ''))) return 'ignored:payload';
     let outcome = 'unchanged';
+    const seen = new Set();
     for (const key of new Set([...known.keys(), ...shown.keys(), ...waiting.keys(), ...asking])) {
         if (!key.startsWith(`${platform}:`) || crypto.createHash('sha256').update(key).digest('hex') !== hash) continue;
-        known.delete(key);
+        known.delete(key); seen.add(key);
         const gen = (gens.get(key) || 0) + 1;
         gens.delete(key); gens.set(key, gen); cap(gens, 20_000);
         if (shown.has(key) && chatServer) wait(chatServer, key, platform, key.slice(platform.length + 1), [], true);
         outcome = 'forgotten';
     }
+    for (const id of await acts.accountsOf(platform, hash)) {
+        const key = `${platform}:${id}`;
+        if (seen.has(key) || !chatServer) continue;
+        wait(chatServer, key, platform, id, [], true);
+        outcome = 'forgotten';
+    }
     return outcome;
+}
+
+/**
+ * Lines a page or a history answer carries (Global's rows): those of a linked person already known get `line_person`
+ * ({ person, as }) to be drawn as them at once; the others are asked about as a new line is, and a `line-person` frame
+ * follows. One read of the rows' platform ids (openre_lines, kept a day); never a request to Network while it waits.
+ */
+async function forRows(chatServer, rows) {
+    if (!on() || !Array.isArray(rows)) return rows;
+    const byId = new Map(rows.filter((m) => m && !m.user_id && PLATFORMS.has(m.source_platform) && Number(m.id)).map((m) => [Number(m.id), m]));
+    if (!byId.size) return rows;
+    let found = [];
+    try { found = await require('../db/database').all('SELECT message_id, stream_id, platform, writer_id FROM openre_lines WHERE message_id = ANY(?) AND writer_id IS NOT NULL', [[...byId.keys()]]); } catch { return rows; }
+    const now = Date.now();
+    for (const f of found) {
+        const m = byId.get(Number(f.message_id)), key = `${f.platform}:${f.writer_id}`, k = known.get(key);
+        if (!m || m.source_platform !== f.platform) continue;
+        const name = String(m.username || '').replace(/^\[[^\]]{1,20}\] /, '');
+        if (k && now - k.at < KEEP_MS) { if (k.person) m.line_person = { person: k.person, as: { platform: f.platform, name } }; continue; }
+        line(chatServer, { platform: f.platform, id: f.writer_id, name, messageId: m.id, streamId: f.stream_id, old: true });
+    }
+    return rows;
 }
 
 const TOPICS = ['network.identity.linked_person.changed'];
 /** Tests: the waiting batch goes now (as when its WAIT_MS is over). */
 const _flushNow = () => { if (timer) clearTimeout(timer); return flush(server); };
-const _reset = () => { known.clear(); shown.clear(); waiting.clear(); gens.clear(); asking.clear(); if (timer) clearTimeout(timer); timer = null; awayUntil = 0; };
-module.exports = { line, changed, on, TOPICS, tuning, _flushNow, _reset };
+const _reset = () => { acts._reset(); known.clear(); shown.clear(); waiting.clear(); gens.clear(); asking.clear(); if (timer) clearTimeout(timer); timer = null; awayUntil = 0; };
+module.exports = { line, changed, forRows, on, TOPICS, tuning, _flushNow, _reset };

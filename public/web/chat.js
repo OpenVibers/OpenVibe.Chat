@@ -1508,7 +1508,7 @@
   }
   // ── What a room with Anti-Slur Nudge holds back (server/chat/held-lines.js) ── only an admin's page ever gets `held`: the line in
   // red, why, and the two things to do with it. For everybody else such a line is not there at all.
-  var HELD_WHY = { word: 'Anti-Slur Nudge', name: 'Anti-Slur Nudge, for the name it was said under', sender: 'Anti-Slur Nudge, they kept trying' };
+  var HELD_WHY = { word: 'Anti-Slur Nudge', name: 'Anti-Slur Nudge, for the name it was said under', sender: 'Anti-Slur Nudge, they kept trying', banned: 'banned or timed out here' };
   function markHeld(li, why) {
     if (!li || !li.classList) return li;
     var bar = li.querySelector('.oc-held-bar'); if (bar) bar.remove();
@@ -1602,6 +1602,7 @@
     applyKnownDecorRow(li);
     translated(li, translationOf(m));
     if (m.held && m.held.why) markHeld(li, m.held.why);
+    if (m.line_person && typeof m.line_person === 'object') linePerson(li, m.line_person.person, m.line_person.as);
     return li;
   }
   // One person, known everywhere (server/chat/linked-people.js): a Twitch, Kick or YouTube line whose writer linked that
@@ -2031,6 +2032,11 @@
     var replay = null;
     var replayLimit = 300;
     var historyState = document.getElementById('oc-history-state');
+    // The page's own rows of a linked writer (server/web/pages.js data-line-person) are drawn as them now.
+    Array.prototype.forEach.call(feed.querySelectorAll('li.oc-msg[data-line-person]'), function (li) {
+      var x = null; try { x = JSON.parse(li.getAttribute('data-line-person')); } catch (e) { x = null; }
+      if (x && typeof x === 'object') linePerson(li, x.person, x.as);
+    });
     function renderHistoryGlobal(m) {
       var li = renderGlobal(m);
       applyKnownDecorRow(li);

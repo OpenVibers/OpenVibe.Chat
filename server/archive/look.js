@@ -29,6 +29,7 @@ const CSS = `.ov-logs{--l:color-mix(in srgb,currentColor 13%,transparent);--soft
 .ov-logs-author{font-weight:650;margin-right:.25rem}
 .ov-logs-author a{color:inherit}
 .ov-logs-author .nc{color:color-mix(in oklab,var(--nc,currentColor) 50%,currentColor)}
+.ov-logs-author .ov-logs-as{font-weight:500;color:var(--dim);overflow-wrap:anywhere}
 .ov-logs-text{overflow-wrap:anywhere;white-space:pre-wrap}
 .ov-logs-black{display:inline-block;height:1.05em;line-height:1.05em;border-radius:.2em;background:currentColor;opacity:.8;vertical-align:-.16em;user-select:none;overflow:hidden;white-space:nowrap}
 .ov-logs-list.ov-logs-words .ov-logs-line{grid-template-columns:minmax(0,1fr) auto;align-items:center}.ov-logs-words form{margin:0}.ov-logs-words small{display:block;color:var(--dim)}
@@ -254,7 +255,11 @@ function authorHtml(m, tz = null) {
     const a = m.author || {}, href = authorHref(a, tz), shown = m.shown, name = bars(esc(shown ? shown.name : authorLabel(a)));
     const handle = shown && shown.name !== a.name && !String(a.name || '').includes(BAR) ? ` title="@${esc(a.name)}"` : '';
     const look = shown ? ` class="nc"${shown.color ? ` style="--nc:${esc(shown.color)}"` : ''}` : '';
-    return `${a.kind === 'relay' ? `${platformMark(a.platform)} ` : ''}${href ? `<a href="${esc(href)}"${look}${handle}>${name}</a>` : shown ? `<span${look}>${name}</span>` : name}`;
+    // A linked writer's line (archive.js `linked`, while Network shows the link): the platform's name as it came, then who
+    // that is on OpenVibe, to their own log page.
+    const linked = a.kind === 'relay' && m.linked && !String(m.linked.name).includes(BAR)
+        ? ` <span class="ov-logs-as">· <a href="${esc(`${personPath(m.linked.subjectId)}${tzQuery(tz)}`)}" title="Their OpenVibe account">@${esc(m.linked.name)}</a></span>` : '';
+    return `${a.kind === 'relay' ? `${platformMark(a.platform)} ` : ''}${href ? `<a href="${esc(href)}"${look}${handle}>${name}</a>` : shown ? `<span${look}>${name}</span>` : name}${linked}`;
 }
 
 /** Covered words (server/archive/blackouts.js) as a bar, with a name for a screen reader. Takes escaped text. */
