@@ -153,14 +153,27 @@ function wait(chatServer, key, platform, id, lines, recheck = false) {
 }
 
 /** A line from an outside platform is in its room: it becomes its person once Network said who that is. Never awaited. */
-function line(chatServer, { platform, id, name, messageId, streamId, text = '', logId = null, old = false }) {
+function line(chatServer, { platform, id, name, messageId, streamId, text = '', logId = null, old = false, held = false }) {
     if (!on() || !chatServer || !PLATFORMS.has(platform) || !str(id, 100) || !Number(messageId) || !Number(streamId)) return;
     const key = `${platform}:${id}`, now = Date.now(), k = known.get(key);
-    const l = { messageId: Number(messageId), streamId: Number(streamId), name: String(name || '').slice(0, 100), text: String(text || '').slice(0, 500), logId: Number(logId) || null, old: !!old };
+    const l = { messageId: Number(messageId), streamId: Number(streamId), name: String(name || '').slice(0, 100), text: String(text || '').slice(0, 500), logId: Number(logId) || null, old: !!old, held: !!held };
     const fresh = k && now - k.at < KEEP_MS;
     if (fresh && k.person) answered(chatServer, key, { platform, id, lines: [l] }, k.person);
     if ((fresh && (!k.person || now - k.at < tuning.checkMs)) || now < awayUntil || waiting.size >= 5000) return;
     wait(chatServer, key, platform, id, fresh && k.person ? [] : [l]);
+}
+
+/**
+ * Before a line goes out: its writer is a linked person Network answered about already (the answer Chat shows them by) and
+ * they are banned or timed out in that stream (./linked-acts.js). Then the line is saved held and nobody but who moderates
+ * there has it. Never asks Network and never waits for it: an account not known yet is not held here (its line goes out,
+ * and linked-acts.js takes it back once the answer says who it is). Never throws.
+ */
+async function heldBefore({ platform, id, streamId }) {
+    if (!on() || !PLATFORMS.has(platform) || !str(id, 100) || !Number(streamId)) return false;
+    const k = known.get(`${platform}:${id}`);
+    if (!k || !k.person || Date.now() - k.at >= KEEP_MS) return false;
+    return acts.bannedHere(k.person, Number(streamId)).catch(() => false);
 }
 
 /**
@@ -214,4 +227,4 @@ const TOPICS = ['network.identity.linked_person.changed'];
 /** Tests: the waiting batch goes now (as when its WAIT_MS is over). */
 const _flushNow = () => { if (timer) clearTimeout(timer); return flush(server); };
 const _reset = () => { acts._reset(); known.clear(); shown.clear(); waiting.clear(); gens.clear(); asking.clear(); if (timer) clearTimeout(timer); timer = null; awayUntil = 0; };
-module.exports = { line, changed, forRows, on, TOPICS, tuning, _flushNow, _reset };
+module.exports = { line, heldBefore, changed, forRows, on, TOPICS, tuning, _flushNow, _reset };

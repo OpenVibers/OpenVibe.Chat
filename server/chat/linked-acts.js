@@ -10,7 +10,9 @@
  *            PowerChat acts on it as them, and no command runs with their rights (the line stays the platform's).
  *   bans     when the person is banned or timed out in that stream (or everywhere), the line is held there, as a held
  *            line is (./held-lines.js). It leaves the room and Global for everybody, and the streamer and their
- *            moderators see it in red with Show and Delete. It counts for nothing.
+ *            moderators see it in red with Show and Delete. It counts for nothing. When Network's answer about the
+ *            account is in hand already, the line is held before it goes out (bannedHere), so nobody else ever has it;
+ *            only the first line of an account not known yet goes out before the answer, and is taken back then.
  *   the log  the line's chat log row links to the person (relay_log_people) while Network shows the link. The row itself
  *            stays as the line came. A switch-off, a link that lapsed or an account deletion takes the link away, so
  *            the log's pages stop naming them at their next read.
@@ -30,6 +32,12 @@ const warn = (what, err) => console.warn(`[LinkedPeople] ${what}: ${err && err.m
 
 async function banned(user, streamId) {
     return !!user && (Number(user.is_banned) === 1 || user.is_banned === true || ctx.isUserBanned(user.id, streamId));
+}
+
+/** Before their line goes out (./linked-people.js heldBefore): is this person banned or timed out in that stream? */
+async function bannedHere(person, streamId) {
+    const user = person && await ctx.getUserBySubject(person.subject).catch(() => null);
+    return banned(user, streamId);
 }
 
 /** Held in their stream's room, as a held line is: gone for everybody there and on Global, in red for who moderates. */
@@ -71,8 +79,9 @@ async function arrived(chatServer, { platform, id, person, lines }) {
     await link(platform, id, person, lines);
     const user = await ctx.getUserBySubject(person.subject).catch(() => null);
     const held = [], shown = [];
-    // A line a page loaded (`old`) only takes their look: it counted, or was held, when it came.
-    for (const l of lines) (!l.old && await banned(user, l.streamId) ? held : shown).push(l);
+    // A line a page loaded (`old`) only takes their look: it counted, or was held, when it came. A line held before it went
+    // out (`held`, ./linked-people.js heldBefore) is held already: nobody had it, and it counts for nothing.
+    for (const l of lines) if (!l.held) (!l.old && await banned(user, l.streamId) ? held : shown).push(l);
     if (held.length) await hold(chatServer, held).catch((err) => warn('lines not held', err));
     if (user) for (const l of shown) if (!l.old) count(user, person, l);
     return shown;
@@ -98,4 +107,4 @@ async function accountsOf(platform, hash) {
 }
 
 const _reset = () => { said.clear(); counted.clear(); };
-module.exports = { arrived, answered, accountsOf, hashOf, _reset };
+module.exports = { arrived, answered, accountsOf, bannedHere, hashOf, _reset };
