@@ -62,7 +62,7 @@
     function offer(id, p) {
       p.pc.createOffer().then(function (o) { return p.pc.setLocalDescription(o); })
         .then(function () { send({ type: 'offer', targetPeerId: id, sdp: { type: p.pc.localDescription.type, sdp: p.pc.localDescription.sdp } }); })
-        .catch(function () { state('error', 'Could not start the call.'); });
+        .catch(function () { stop('error', 'Could not start the call.'); });   // terminal for both callers: clean up first
     }
     function flush(p) { var c; while ((c = p.pending.shift())) p.pc.addIceCandidate(c).catch(function () {}); }
 
@@ -81,7 +81,7 @@
           p.pc.setRemoteDescription(m.sdp).then(function () { flush(p); return p.pc.createAnswer(); })
             .then(function (a) { return p.pc.setLocalDescription(a); })
             .then(function () { send({ type: 'answer', targetPeerId: m.fromPeerId, sdp: { type: p.pc.localDescription.type, sdp: p.pc.localDescription.sdp } }); })
-            .catch(function () { state('error', 'Could not connect the call.'); });
+            .catch(function () { stop('error', 'Could not connect the call.'); });
           break;
         }
         case 'answer': { var q = peers.get(m.fromPeerId); if (q) q.pc.setRemoteDescription(m.sdp).then(function () { flush(q); }).catch(function () {}); break; }

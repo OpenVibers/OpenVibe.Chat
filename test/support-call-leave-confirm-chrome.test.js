@@ -1,6 +1,6 @@
 'use strict';
-// The actual support-call client, with no media devices, only an in-memory socket stub and an inert
-// loading promise. Only the native document-navigation dialog is exercised.
+// The actual support-call client, with no media devices, only an in-memory socket stub, a peer-connection stub whose
+// negotiation always fails, and an inert loading promise. Only the native document-navigation dialog is exercised.
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -12,7 +12,8 @@ const html = `<!doctype html><html><head><meta name="viewport" content="width=de
 <style>body{font:16px system-ui;margin:16px;color-scheme:light dark}button,a{display:inline-flex;align-items:center;min-height:44px;min-width:44px;margin:8px;padding:0 8px}</style></head>
 <body><button id="start">Join fixture</button><button id="leave">Leave fixture</button><a id="next" href="/other">Next</a><a id="same" href="#here">Same page</a><span id="here"></span>
 <script>Object.defineProperty(navigator,'mediaDevices',{configurable:true,value:undefined});
-window.socketAttempts=0; window.WebSocket=function(){socketAttempts++;window.fixtureSocket=this;this.close=function(){};};window.RTCPeerConnection=function(){throw Error('no media in this fixture')};
+window.socketAttempts=0; window.WebSocket=function(){socketAttempts++;window.fixtureSocket=this;this.readyState=1;this.sent=[];this.send=function(x){this.sent.push(x)};this.close=function(){this.closed=true;this.readyState=3;};};
+window.RTCPeerConnection=function(){const no=()=>Promise.reject(Error('no media in this fixture'));this.addTrack=this.addTransceiver=()=>({});this.close=()=>{};this.createOffer=this.createAnswer=this.setLocalDescription=this.setRemoteDescription=no;};
 window.fetch=()=>new Promise(r=>window.finishFixture=r);
 window.stateText='idle';</script><script src="/support-call.js"></script><script>
 document.querySelector('#start').onclick=()=>{window.fixtureCall=OVSupportCall.join({channel:'fixture',onState:s=>window.stateText=s})};
@@ -74,6 +75,22 @@ const server = http.createServer((req,res)=>{
                 await h.eventually(async()=>assert.equal(await p.evaluate('stateText'),'error'));
                 assert.equal(await p.evaluate('checkGuard()'),false,'failed start clears guard');
                 assert.equal(await p.evaluate('socketAttempts'),0);
+                // A negotiation failure ends the call (the inbox drops its handle on 'error' and never calls leave):
+                // the guard goes with it and the socket is closed, whether our offer or the answer to theirs fails.
+                for(const [frame,why] of [[{type:'welcome',peerId:'fixture',participants:[{peerId:'fixture'},{peerId:'visitor'}]},'offer-rejected'],
+                                          [{type:'offer',fromPeerId:'visitor',sdp:{type:'offer',sdp:'v=0'}},'answer-rejected']]){
+                    await click('#start');
+                    await p.evaluate("finishFixture({ok:true,json:()=>Promise.resolve({iceServers:[{urls:'turn:fixture.invalid'}]})})");
+                    await h.eventually(async()=>assert.ok(await p.evaluate('!!(fixtureSocket&&fixtureSocket.onmessage&&!fixtureSocket.closed)')));
+                    await p.evaluate(`fixtureSocket.onmessage({data:${JSON.stringify(JSON.stringify(frame))}})`);
+                    await h.eventually(async()=>assert.equal(await p.evaluate('stateText'),'error',why));
+                    assert.equal(await p.evaluate('checkGuard()'),false,why+' clears the guard');
+                    assert.equal(await p.evaluate('fixtureSocket.closed'),true,why+' closes the socket');
+                }
+                await p.send('Page.reload');
+                await h.eventually(async()=>assert.equal(await p.evaluate('stateText'),'idle'));
+                assert.equal(dialogs.length,2,'no prompt after a terminal negotiation error');
+                await h.eventually(async()=>assert.ok(await p.evaluate("!!document.querySelector('#start').onclick")));
                 // The in-memory socket only supplies its local "in" status, with no peer or media.
                 await click('#start');
                 await p.evaluate("finishFixture({ok:true,json:()=>Promise.resolve({iceServers:[{urls:'turn:fixture.invalid'}]})})");
@@ -92,7 +109,7 @@ const server = http.createServer((req,res)=>{
                 await click('#next');
                 await h.eventually(async()=>assert.ok(await p.evaluate('!!document.querySelector("#arrived")')));
                 assert.deepEqual(dialogs,['beforeunload','beforeunload','beforeunload','beforeunload']);
-                console.log('support call navigation confirmation',width,theme,'cancelled link/reload and in-call Enter, cleared leave/error, accepted link');
+                console.log('support call navigation confirmation',width,theme,'cancelled link/reload and in-call Enter, cleared leave/error/negotiation failure, accepted link');
             }finally{await p.close();await ctx.dispose();}
         }
     }finally{await browser.close();server.close();fs.rmSync(tmpDir,{recursive:true,force:true});}
