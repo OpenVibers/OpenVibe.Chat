@@ -7,6 +7,7 @@ const outbox = require('../events/service-outbox');
 const history = require('./history-store');
 const globalStandard = require('./global-standard');
 const permissions = require('../auth/permissions');
+const roomTextRules = require('./room-text-rules');
 const WINDOW_MS = 24 * 60 * 60 * 1000;
 // pg_advisory_xact_lock(EDIT_LOCK, author): one author's edits one at a time, so two edits of one run of short lines
 // cannot each pass on the other's old words.
@@ -64,8 +65,11 @@ async function edit(id, user, text, { now = Date.now(), ip = null } = {}) {
     const banStreams = await streamsOf(row);
     if (refused(user, banStreams, ip)) throw error(403, BANNED);
     if (!Number.isFinite(millis(row.timestamp)) || now - millis(row.timestamp) > WINDOW_MS) throw error(403, 'Messages can be edited for 24 hours');
-    const body = String(text || '').replace(/\r\n/g, '\n').trim();
+    let body = String(text || '').replace(/\r\n/g, '\n').trim();
     if (!body || body.length > 6000) throw error(422, 'Write a message of at most 6000 characters');
+    // One GIF link plays as the GIF, as at send (chat-server, gif-links.js): a picked picture's bare address becomes the
+    // [gif:] tag before any rule reads it, and the tag is what is kept. Anything else stays as written.
+    body = await require('./gif-links').asGifTag(body);
     const filtered = wordFilter.check(body);
     const message = filtered.safe ? body : filtered.filtered;
     const isFiltered = filtered.safe ? 0 : 1;
@@ -75,6 +79,18 @@ async function edit(id, user, text, { now = Date.now(), ip = null } = {}) {
     // saved either way; `global_shown` says whether Global may still show it, `global_held` why it is held now.
     const mirrored = !!(row.stream_id || row.channel_user_id) && !row.is_global;
     if (!mirrored && !permissions.can(user, 'staff.moderation.bypass') && globalStandard.isWall(message)) throw error(422, 'That edit was not saved: global chat does not allow walls of symbols or one thing repeated. Say it in words.');
+    // A line of a stream or channel room meets that channel's own length, link and GIF rules, as a new line there does
+    // (room-text-rules.js, chat-server _chatRulesBlock): the rules of the stream its bans come from (streamsOf), none in a
+    // channel's room that never streamed. Asked now, and again inside the write: the streamer may turn links off meanwhile.
+    const ruleStream = mirrored ? banStreams.find((sid) => sid) || null : null;
+    const ruleChannel = ruleStream ? await roomTextRules.channelIdOf(ruleStream) : null;
+    const roomRules = async () => {
+        if (!ruleStream) return;
+        const settings = ruleChannel ? await require('../live-context').getChannelModerationSettings(ruleChannel) : null;
+        const no = roomTextRules.refusal(settings, body, { staff: permissions.can(user, 'staff.moderation.bypass') });
+        if (no) throw error(422, `That edit was not saved. ${no}`);
+    };
+    await roomRules();
     let globalShown = false, globalRetract = [], why = wasHeld ? row.held : null;
     const heldLines = require('./held-lines');
     const roomOwner = mirrored ? row.channel_user_id || (row.stream_id ? (await require('../live-context').getStreamById(row.stream_id).catch(() => null))?.user_id : null) : null;
@@ -87,6 +103,7 @@ async function edit(id, user, text, { now = Date.now(), ip = null } = {}) {
         await db.get('SELECT pg_advisory_xact_lock(?, hashtext(?)) AS locked', [EDIT_LOCK, String(row.user_id)]);
         // A ban or timeout that landed while the edit waited (the link card, the room's rules, the lock) stops it here.
         if (refused(user, banStreams, ip)) throw error(403, BANNED);
+        await roomRules();
         if (!wasHeld) {
             const effect = await runEffect(row, message, hits);
             if (!effect) throw error(404, 'No such message');
