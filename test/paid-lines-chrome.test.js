@@ -9,6 +9,7 @@
  *   - words, chip and note read at 4.5:1 or more in both themes; nothing moves and nothing is blurred
  *   - a long name and a long amount stay inside the row; ten paid lines in a minute stay apart and readable; no sideways
  *     scroll; a paid line that comes while the page is open looks the same (drawn by the browser)
+ *   - a channel's room (/channel/:name, channel-embed.js) draws a live, a backfilled and a reloaded paid line the same way
  * SHOT_DIR=<dir> writes a picture of each.
  */
 const assert = require('node:assert/strict');
@@ -163,6 +164,63 @@ t('paid lines stand out and stay readable at 390 and 1280, dark and light', asyn
                 const { data } = await pg.send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: true });
                 require('node:fs').writeFileSync(require('node:path').join(process.env.SHOT_DIR, `paid-lines-${width}-${scheme}.png`), Buffer.from(data, 'base64'));
             }
+        } finally { await pg.close(); await ctx.dispose(); }
+    }
+});
+
+// A channel's room (/channel/:name) runs public/web/channel-embed.js, not chat.js: a paid line that comes while it is open,
+// one it missed while its socket was down (the reconnect's backfill, syncRows → rowFor) and the same rows after a reload
+// all look as the served rows do (server/web/pages.js globalMessage). The page's socket can drop chat frames on request
+// (window.dropChat) and be closed (window.testChannelSocket), so the missed line reaches the page only through backfill.
+const CHANNEL_SOCKET = `(() => {
+    const W = window.WebSocket;
+    window.WebSocket = class extends W {
+        constructor(...a) { super(...a); window.testChannelSocket = this; }
+        set onmessage(f) { super.onmessage = (e) => { if (window.dropChat && /"type":"chat"/.test(String(e.data))) return; f(e); }; }
+        get onmessage() { return super.onmessage; }
+    };
+})();`;
+t('channel-live-reload: a channel room draws a paid line as it comes, after a reconnect and after a reload', async () => {
+    for (const [width, scheme] of [[390, 'light'], [1280, 'dark']]) {
+        const ctx = await browser.newContext();
+        const pg = await b.openPage(browser, ctx, { width, height: 900 });
+        const L = `channel ${width}px ${scheme}`;
+        const has = (words) => `[...document.querySelectorAll('#oc-feed .oc-msg .oc-text')].some((x) => x.textContent.includes(${JSON.stringify(words)}))`;
+        try {
+            await pg.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: scheme }] });
+            if (scheme === 'light') await pg.send('Page.addScriptToEvaluateOnNewDocument', { source: PICK });
+            await pg.send('Page.addScriptToEvaluateOnNewDocument', { source: CHANNEL_SOCKET });
+            await pg.goto(`${h.base}/channel/plstreamer`, { quietMs: 200, minMs: 0 });
+            await b.eventually(async () => assert.ok(await pg.evaluate(`document.readyState === 'complete' && !!window.OVPaidLines && !!window.testChannelSocket && window.testChannelSocket.readyState === 1 && ${has('rush 10 of ten')}`), `the channel page is open: ${L}`), { timeout: 10000 });
+            // The socket has joined the channel's room once a plain line arrives through it.
+            const plainNow = `channel plain ${width} ${scheme}`, paidNow = `channel paid ${width} ${scheme}`, missed = `channel missed ${width} ${scheme}`;
+            await b.eventually(async () => { await say('youtube', `${plainNow} ${++n}`, {}, 'Quiet'); assert.ok(await pg.evaluate(has(plainNow)), `the room is joined: ${L}`); }, { timeout: 10000 });
+            await say('youtube', paidNow, usd(500, 2), 'Live');
+            await b.eventually(async () => assert.ok(await pg.evaluate(has(paidNow)), `the live paid line arrives: ${L}`), { timeout: 10000 });
+            const drawn = async (re) => { const r = (await pg.evaluate(MEASURE)).find((x) => re.test(x.words)); assert.ok(r, `${re} is drawn: ${L}`); return r; };
+            const shape = (r) => [r.chip, r.paid, r.step, r.chipFirst, r.pc];
+            const live = await drawn(new RegExp(paidNow));
+            assert.deepEqual(shape(live), ['$5.00', true, '1', true, '#ff0000'], `a live paid line has its chip at once: ${L}`);
+            assert.ok(live.textContrast >= 4.5 && live.chipContrast >= 4.5 && live.chipSolid && live.still && live.chipInside, `${JSON.stringify(live)}: ${L}`);
+            const plain = await drawn(new RegExp(plainNow));
+            assert.deepEqual([plain.paid, plain.chip, plain.note], [false, null, null], `a plain line has no chip: ${L}`);
+
+            // Missed while the socket was down: only the reconnect's backfill brings it.
+            await pg.evaluate('window.dropChat = true');
+            await say('twitch', missed, { paid: { kind: 'bits', bits: 500, tier: 3 } }, 'Away');
+            assert.equal(await pg.evaluate(has(missed)), false, `the frame was dropped: ${L}`);
+            await pg.evaluate('window.dropChat = false; window.testChannelSocket.close()');
+            await b.eventually(async () => assert.ok(await pg.evaluate(has(missed)), `the backfill brings the missed line: ${L}`), { timeout: 15000 });
+            assert.deepEqual(shape(await drawn(new RegExp(missed))), ['500 bits', true, '2', true, '#9146ff'], `a backfilled paid line: ${L}`);
+            assert.equal(await pg.evaluate(`[...document.querySelectorAll('#oc-feed .oc-msg')].filter((li) => li.textContent.includes(${JSON.stringify(paidNow)}))[0].querySelectorAll('.oc-paid-chip').length`), 1, `a kept row keeps one chip: ${L}`);
+
+            // Reloaded, the served rows are the same.
+            await pg.goto(`${h.base}/channel/plstreamer`, { quietMs: 200, minMs: 0 });
+            await b.eventually(async () => assert.ok(await pg.evaluate(`document.readyState === 'complete' && ${has(missed)}`), `reloaded: ${L}`), { timeout: 10000 });
+            assert.deepEqual(shape(await drawn(new RegExp(paidNow))), shape(live), `reloaded, the same row: ${L}`);
+            assert.deepEqual(shape(await drawn(new RegExp(missed))), ['500 bits', true, '2', true, '#9146ff'], L);
+            assert.deepEqual([(await drawn(new RegExp(plainNow))).paid, (await drawn(new RegExp(plainNow))).chip], [false, null], L);
+            assert.ok(await pg.evaluate('document.documentElement.scrollWidth <= innerWidth'), `no sideways scroll: ${L}`);
         } finally { await pg.close(); await ctx.dispose(); }
     }
 });

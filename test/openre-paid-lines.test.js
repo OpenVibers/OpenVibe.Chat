@@ -75,6 +75,10 @@ t('the amount reads in the writer\'s currency, five tiers in three steps', () =>
     assert.strictEqual(r({ kind: 'super_chat', amount_minor: 500, currency: 'USD' }).chip, '$5.00');
     assert.strictEqual(r({ kind: 'super_chat', amount_minor: 1000, currency: 'JPY' }).chip, '¥1,000');
     assert.match(r({ kind: 'tip', amount_minor: 1500, currency: 'KWD' }).chip, /^KWD\u00a01\.500$/, 'three minor digits, kept on one line');
+    // The largest amount the shape keeps reads to its last cent: not the .90 a division by 100 gives.
+    assert.strictEqual(r({ kind: 'tip', amount_minor: Number.MAX_SAFE_INTEGER, currency: 'USD' }).chip, '$90,071,992,547,409.91');
+    assert.strictEqual(r({ kind: 'tip', amount_minor: 5, currency: 'USD' }).chip, '$0.05');
+    assert.match(r({ kind: 'tip', amount_minor: 1, currency: 'KWD' }).chip, /^KWD\u00a00\.001$/);
     assert.strictEqual(r({ kind: 'bits', bits: 500 }).chip, '500 bits');
     assert.strictEqual(r({ kind: 'bits', bits: 1 }).chip, '1 bit');
     assert.strictEqual(r({ kind: 'rant', amount_minor: 500, currency: 'USD' }).kind, 'Rant');
@@ -121,6 +125,16 @@ t('Global\'s page draws the amount before the words, the gift and months as a no
     assert.match(row('a plain line'), /^<li class="oc-msg" data-id/);
     assert.doesNotMatch(row('a plain line'), /oc-paid/);
     assert.match(page.text, /<script src="\/web\/paid-lines\.js\?v=[^"]+" defer><\/script>\s*<script src="\/web\/chat-history\.js/, 'the browser reads it before chat.js');
+});
+
+t('a channel\'s room serves the amount and loads the browser\'s drawing before its own script', async () => {
+    const page = await h.http('GET', '/channel/paidstreamer');
+    assert.strictEqual(page.status, 200, page.text.slice(0, 200));
+    const row = (text) => (page.text.match(new RegExp(`<li class="oc-msg[^"]*"[^>]*>(?:(?!</li>).)*${text}`, 's')) || [''])[0];
+    assert.match(row('thanks for the stream'), /^<li class="oc-msg oc-paid oc-paid--1" style="--pc:#ff0000"/);
+    assert.match(row('thanks for the stream'), /<span class="oc-paid-chip" title="Super Chat">\$5\.00<\/span>thanks for the stream/);
+    assert.match(page.text, /<script src="\/web\/relay-platforms\.js\?v=[^"]+" defer><\/script>\s*<script src="\/web\/paid-lines\.js\?v=[^"]+" defer><\/script>\s*<script src="\/web\/channel-embed\.js/,
+        'channel-embed.js draws a live and a backfilled line with window.OVPaidLines');
 });
 
 t.run(async () => { if (room) room.close(); if (h && h.close) await h.close(); });

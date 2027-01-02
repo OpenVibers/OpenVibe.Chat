@@ -1535,15 +1535,7 @@
   // before the words, the line sits on a calm ground with an edge in its platform's colour and is a step larger by tier.
   // A gift and a membership's months are a quiet note. Nothing here moves.
   function paidLine(li, t, m, slug) {
-    var p = window.OVPaidLines && window.OVPaidLines.read(m && m.metadata);
-    if (!p) return;
-    if (p.note) t.insertBefore(el('span', 'oc-paid-note', p.note), t.firstChild);
-    if (!p.chip) return;
-    li.classList.add('oc-paid', 'oc-paid--' + p.step);
-    var colour = slug && platformInfo(slug).colour;
-    if (/^#[0-9a-f]{6}$/i.test(colour || '')) li.style.setProperty('--pc', colour);
-    var chip = el('span', 'oc-paid-chip', p.chip); chip.title = p.kind;
-    t.insertBefore(chip, t.firstChild);
+    if (window.OVPaidLines) window.OVPaidLines.decorate(li, t, m && m.metadata, slug ? platformInfo(slug).colour : '');
   }
   function globalItem(m, room) {
     var ev = eventOf(m);

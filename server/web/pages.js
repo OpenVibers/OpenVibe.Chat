@@ -2295,7 +2295,7 @@ ${notice('ok', 'Copy the secret now: it is not shown again. Anyone with the addr
                 ? shell.composer({ action: req.path, label: `Message ${name}`, placeholder: `Message ${name}…`, disabled: true })
                 : `<p class="oc-muted oc-channel-signin">Sign in to chat in ${esc(name)}'s channel. <a href="/auth/login?next=${encodeURIComponent(req.path)}">Sign in</a></p>`;
             await page(req, res, 200, {
-                actor, shell: true, title: `${name} — channel chat`, path: req.path, robots: 'noindex, nofollow', script: false, footer: 'none', scripts: ['channel-embed.js'],
+                actor, shell: true, title: `${name} — channel chat`, path: req.path, robots: 'noindex, nofollow', script: false, footer: 'none', scripts: ['relay-platforms.js', 'paid-lines.js', 'channel-embed.js'],
                 page: { view: 'channel', channel: owner.username, channelUserId: owner.id, subjectId: owner.subject_id || null, communityUrl: config.web.communityUrl, streamId: liveRow && liveRow.is_live ? liveRow.id : null, me: me ? me.id : null },
                 body: `<div class="oc-channel-page">${shell.shell({
                     side: '<button type="button" class="oc-channel-return" data-oc-panel="main">Back to channel chat</button>' + shell.sideHome({ dms: [], friends: null, requests: null, you: me ? { name: me.display_name || me.username, status: 'Online', avatarUrl: me.avatar_url || '' } : null }),

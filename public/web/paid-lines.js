@@ -13,6 +13,9 @@
  *   step   1..3, how much larger the line is drawn: the platform's five tiers in three steps (no tier is step 1)
  *   note   the quiet words: "gifted 10 subs", "member for 14 months", '' when none
  *
+ * decorate(li, text, metadata, colour) draws read() on a browser's row the way server/web/pages.js draws it (Global, a
+ * stream's room and a channel's room share it).
+ *
  * Only what the platform reported: never converted to another currency, never summed, and nothing is granted for it.
  */
 (function (root, make) {
@@ -40,8 +43,12 @@
     try {
       // The currency's minor-unit digits as the contract tells the sender to find them (Intl's, 'en'): the same reading on
       // both ends. Intl differs from ISO 4217 for a few currencies (IDR: 0, not 2); the contract settles which is meant.
+      // The amount goes in as a decimal string, so a large one is exact (9007199254740991 cents is …409.91, not the .90 a
+      // division by 100 gives); an engine without string decimals reads it as the same number the division gave.
       var money = new Intl.NumberFormat('en', { style: 'currency', currency: p.currency });
-      return money.format(p.amount_minor / Math.pow(10, money.resolvedOptions().maximumFractionDigits));
+      var digits = money.resolvedOptions().maximumFractionDigits, s = String(p.amount_minor);
+      if (digits > 0) { s = s.length > digits ? s : new Array(digits - s.length + 2).join('0') + s; s = s.slice(0, -digits) + '.' + s.slice(-digits); }
+      return money.format(s);
     } catch (e) { return ''; }
   }
   function read(metadata) {
@@ -56,5 +63,21 @@
     var tier = chip ? Number(p.tier) || 1 : 1;
     return { chip: chip, kind: chip ? KIND[p.kind] : '', step: tier >= 4 ? 3 : tier === 3 ? 2 : 1, note: notes.join(' · ') };
   }
-  return { shape: shape, read: read };
+  // The browser's drawing of a row, the same as server/web/pages.js globalMessage: public/web/chat.js (Global, a stream's
+  // room) and public/web/channel-embed.js (a channel's room, live and backfilled rows) both call it. li is the row, text its
+  // .oc-text, colour the platform's (#rrggbb) or ''. A row already drawn (the server's, or an earlier call) is left as it is.
+  function decorate(li, text, metadata, colour) {
+    if (!li || !text || text.querySelector('.oc-paid-chip, .oc-paid-note')) return null;
+    var p = read(metadata);
+    if (!p) return null;
+    var span = function (cls, words) { var e = text.ownerDocument.createElement('span'); e.className = cls; e.textContent = words; return e; };
+    if (p.note) text.insertBefore(span('oc-paid-note', p.note), text.firstChild);
+    if (!p.chip) return p;
+    li.classList.add('oc-paid', 'oc-paid--' + p.step);
+    if (/^#[0-9a-f]{6}$/i.test(colour || '')) li.style.setProperty('--pc', colour);
+    var chip = span('oc-paid-chip', p.chip); chip.title = p.kind;
+    text.insertBefore(chip, text.firstChild);
+    return p;
+  }
+  return { shape: shape, read: read, decorate: decorate };
 });
