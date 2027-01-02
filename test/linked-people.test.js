@@ -168,6 +168,38 @@ t('without the event, the next line after a minute asks again and the lines foll
     } finally { linked.tuning.checkMs = 60_000; }
 });
 
+t('rename-after-51: a change carries the account, so every line of it the page keeps follows, not only the 50 remembered', async () => {
+    const rae = { ...person, subject: `usr_${ids.ulid()}`, username: 'rae', display_name: 'Rae Vibes' };
+    const kit = { ...person, subject: `usr_${ids.ulid()}`, username: 'kit', display_name: 'Kit' };
+    h.netLinked.people.set('twitch:511', rae);
+    h.netLinked.people.set('twitch:512', kit);
+    const raeIds = [], marks = new Set();
+    for (let i = 1; i <= 51; i++) {
+        assert.strictEqual((await say(`rae line ${i}`, { id: '511', login: 'rae_tv', name: 'rae_tv' })).body.outcome, 'shown');
+        raeIds.push(await idOf(`rae line ${i}`));
+        if (i === 1) marks.add((await room.next(frameFor(raeIds[0]))).account);   // known from here: the next 50 become Rae at once
+    }
+    await say('kit line', { id: '512', login: 'kit_tv', name: 'kit_tv' });
+    const kitId = await idOf('kit line');
+    const kitFrame = await room.next(frameFor(kitId));
+    for (const id of raeIds.slice(1)) marks.add((await room.next(frameFor(id))).account);
+    assert.strictEqual(marks.size, 1, 'each line of one account carries the same mark');
+    const mark = [...marks][0];
+    assert.match(mark, /^[0-9a-f]{32}$/);
+    assert.notStrictEqual(mark, crypto.createHash('sha256').update('twitch:511').digest('hex').slice(0, 32), 'the mark is not the account\'s hash');
+    assert.notStrictEqual(kitFrame.account, mark, 'another writer has another mark');
+    h.netLinked.people.set('twitch:511', { ...rae, display_name: 'New label' });
+    const hash = crypto.createHash('sha256').update('twitch:511').digest('hex');
+    assert.strictEqual((await deliver(envelope('network.identity.linked_person.changed', { platform: 'twitch', account_hash: hash }, { type: 'linked_account', id: hash }, 'network'))).body.outcome, 'forgotten');
+    for (const ws of [room, globalRoom]) {
+        const f = await ws.next((m) => m.type === 'line-person' && m.every === true && m.person && m.person.display_name === 'New label');
+        assert.strictEqual(f.account, mark, 'the change names the account, so the page reaches its 51st line back too');
+        assert.deepStrictEqual(f.ids.sort((a, b) => a - b), raeIds.slice(-50).sort((a, b) => a - b), 'the ids Chat remembers: the newest 50');
+        assert.deepStrictEqual(f.as, { platform: 'twitch', name: 'rae_tv' });
+    }
+    assert.ok(await room.none((m) => m.type === 'line-person' && m.every === true && m.account === kitFrame.account, 100), 'the other writer is left alone');
+});
+
 t('Network away: every line as today, and Chat asks again only after a minute', async () => {
     h.netLinked.down = true;
     h.netLinked.people.set('twitch:801', person);

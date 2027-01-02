@@ -28,11 +28,12 @@ const PLATFORMS = new Set(['twitch', 'kick', 'youtube']);
 const KEEP_MS = 10 * 60_000;
 const AWAY_MS = 60_000;
 const MAX = 100;              // accounts in one request (Network's limit)
-const LINES = 50;             // shown lines remembered for one account, so a change reaches them
+const LINES = 50;             // shown lines remembered for one account: their ids go with a change
+const STREAMS = 20;           // rooms remembered for one account: a change goes to each, and to Global
 const tuning = { waitMs: 250, checkMs: 60_000 };
 const SUBJECT_RE = /^usr_[0-9A-HJKMNP-TV-Z]{26}$/;
 const known = new Map();      // `${platform}:${id}` -> { person, at }
-const shown = new Map();      // key -> { person, lines: [{ messageId, streamId, name }] }
+const shown = new Map();      // key -> { person, lines: [{ messageId, streamId, name }], streams: Map(streamId -> name) }
 const waiting = new Map();    // key -> { platform, id, lines, recheck }
 const asking = new Set();     // keys whose answer is on its way
 const gens = new Map();       // key -> how many events came for it: an answer asked before the latest one is asked again
@@ -40,6 +41,12 @@ let timer = null;
 let server = null;            // the chat server the waiting lines go to
 let awayUntil = 0;
 let lastWarn = '';
+// The account as the browsers know it: a mark that stands for one platform account in this process and says nothing of it
+// (keyed with a secret of this process, so the platform's id cannot be worked back from it). Each line-person frame carries
+// it, the page stamps it on the lines, and a change gives every line of that account the page keeps the new look, not only
+// the LINES whose ids Chat remembers (a busy writer's 51st line back on Global follows the rename too).
+const MARK_KEY = crypto.randomBytes(32);
+const markOf = (key) => crypto.createHmac('sha256', MARK_KEY).update(key).digest('hex').slice(0, 32);
 
 const on = () => !!(config.events.linkedPeople && config.events.openreLines);
 const str = (v, max) => typeof v === 'string' && v.length > 0 && v.length <= max;
@@ -63,13 +70,18 @@ async function ask(platform, ids) {
     return data.people.map(clean);
 }
 
-/** The lines' rooms are told who wrote them: the stream's room and Global (person null: the platform's name again). */
-function tell(chatServer, platform, lines, person) {
+/**
+ * The lines' rooms are told who wrote them: the stream's room and Global (person null: the platform's name again). `every`
+ * (a change of the person): each room the account wrote in is told, and the page gives all its lines of that account the
+ * new look, beyond the ids sent.
+ */
+function tell(chatServer, key, platform, lines, person, streams = null) {
     const byStream = new Map();
-    for (const l of lines) byStream.set(l.streamId, [...(byStream.get(l.streamId) || []), l]);
-    for (const [streamId, ls] of byStream) {
-        const frame = { type: 'line-person', ids: ls.map((l) => l.messageId), person,
-            ...(person ? { as: { platform, name: ls[ls.length - 1].name } } : {}) };
+    if (streams) for (const [streamId, name] of streams) byStream.set(streamId, { ls: [], name });
+    for (const l of lines) { const b = byStream.get(l.streamId) || { ls: [] }; b.ls.push(l); b.name = l.name; byStream.set(l.streamId, b); }
+    for (const [streamId, { ls, name }] of byStream) {
+        const frame = { type: 'line-person', ids: ls.map((l) => l.messageId), account: markOf(key), ...(streams ? { every: true } : {}), person,
+            ...(person ? { as: { platform, name } } : {}) };
         chatServer.broadcastToChannelRoom(null, streamId, frame).catch(() => {});
         chatServer.forwardToGlobal(streamId, frame).catch(() => {});
     }
@@ -78,14 +90,16 @@ function tell(chatServer, platform, lines, person) {
 function answered(chatServer, key, w, person) {
     const s = shown.get(key);
     if (s && !same(s.person, person)) {
-        tell(chatServer, w.platform, s.lines, person);
+        tell(chatServer, key, w.platform, s.lines, person, s.streams);
         if (person) s.person = person; else shown.delete(key);
     }
     if (!person || !w.lines.length) return;
-    const now = shown.get(key) || { person, lines: [] };
+    const now = shown.get(key) || { person, lines: [], streams: new Map() };
     now.lines = [...now.lines, ...w.lines].slice(-LINES);
+    for (const l of w.lines) { now.streams.delete(l.streamId); now.streams.set(l.streamId, l.name); }
+    cap(now.streams, STREAMS);
     shown.delete(key); shown.set(key, now); cap(shown, 2000);
-    tell(chatServer, w.platform, w.lines, person);
+    tell(chatServer, key, w.platform, w.lines, person);
 }
 
 async function flush(chatServer) {

@@ -113,4 +113,35 @@ t('a linked writer\'s line becomes them, opens their card, and goes back when th
     }
 });
 
+t('rename-after-51: a rename reaches all 51 lines Global keeps of that writer, and leaves another writer alone (390 px)', async () => {
+    const RAE = `usr_${ids.ulid()}`, KIT = `usr_${ids.ulid()}`;
+    h.netLinked.people.set('twitch:521', { subject: RAE, username: 'rae', display_name: 'Sam Vibes', avatar_url: null });
+    h.netLinked.people.set('twitch:522', { subject: KIT, username: 'kit', display_name: 'Kit', avatar_url: null });
+    const ctx = await browser.newContext();
+    const pg = await b.openPage(browser, ctx, { width: 390, height: 900 });
+    const names = (prefix) => `[...document.querySelectorAll('li.oc-msg')].filter((x) => ((x.querySelector('.oc-text') || {}).textContent || '').startsWith(${JSON.stringify(prefix)}))
+        .map((x) => { const a = x.querySelector('a.oc-name.oc-linked-name .oc-name-text'); return a ? a.textContent : null; })`;
+    try {
+        await pg.goto(`${h.base}/`, { quietMs: 200, minMs: 0 });
+        await b.eventually(async () => assert.ok(await pg.evaluate(`document.readyState === 'complete' && ${names('the first line')}.length === 1`)), { timeout: 10000 });
+        for (let i = 1; i <= 51; i++) assert.equal((await say(`rae line ${i}`, { id: '521', login: 'rae_tv', name: 'rae_tv' })).body.outcome, 'shown');
+        assert.equal((await say('kit line', { id: '522', login: 'kit_tv', name: 'kit_tv' })).body.outcome, 'shown');
+        await b.eventually(async () => {
+            const shown = await pg.evaluate(names('rae line '));
+            assert.deepEqual(shown, Array(51).fill('Sam Vibes'), `all 51 lines are Rae: ${JSON.stringify(shown)}`);
+            assert.deepEqual(await pg.evaluate(names('kit line')), ['Kit']);
+        }, { timeout: 15000 });
+        // They change their name on OpenVibe: Network says so, and every one of the 51 lines takes it, the oldest too.
+        h.netLinked.people.set('twitch:521', { subject: RAE, username: 'rae', display_name: 'New label', avatar_url: null });
+        const hash = crypto.createHash('sha256').update('twitch:521').digest('hex');
+        assert.equal((await deliver('network.identity.linked_person.changed', { platform: 'twitch', account_hash: hash }, { type: 'linked_account', id: hash }, 'network')).body.outcome, 'forgotten');
+        await b.eventually(async () => {
+            const shown = await pg.evaluate(names('rae line '));
+            assert.deepEqual(shown, Array(51).fill('New label'), `all 51 lines follow the rename: ${JSON.stringify(shown)}`);
+        }, { timeout: 15000 });
+        assert.deepEqual(await pg.evaluate(names('kit line')), ['Kit'], 'another writer stays who they are');
+        assert.equal(await pg.evaluate('document.documentElement.scrollWidth <= innerWidth'), true, 'no sideways scroll');
+    } finally { await pg.close(); await ctx.dispose(); }
+});
+
 t.run(async () => { if (browser) await browser.close(); if (h && h.close) await h.close(); });

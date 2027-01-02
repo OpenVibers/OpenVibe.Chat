@@ -2176,7 +2176,15 @@
       } else if (m.type === 'decor-updated') {
         applyDecorUpdate(m);
       } else if (m.type === 'line-person' && Array.isArray(m.ids)) {
-        m.ids.forEach(function (id) { linePerson(feed.querySelector('li.oc-msg[data-id="' + Number(id) + '"]'), m.person, m.as); });
+        // Each line is stamped with its account's mark; a change (every) reaches all the lines of that account kept here, not
+        // only the ids the server still remembers (a busy writer's older lines on Global follow a rename too).
+        var acct = typeof m.account === 'string' && /^[0-9a-f]{16,64}$/.test(m.account) ? m.account : null;
+        var rows = m.ids.map(function (id) { return feed.querySelector('li.oc-msg[data-id="' + Number(id) + '"]'); }).filter(Boolean);
+        if (acct) {
+          rows.forEach(function (li) { li.setAttribute('data-linked-account', acct); });
+          if (m.every) feed.querySelectorAll('li.oc-msg[data-linked-account="' + acct + '"]').forEach(function (li) { if (rows.indexOf(li) < 0) rows.push(li); });
+        }
+        rows.forEach(function (li) { linePerson(li, m.person, m.as); });
       } else if (m.type === 'live-card' && m.message) {
         liveCardNews(m.message);
         if (Array.isArray(m.joined)) removeIds(m.joined, false); // folded into a live card, not deleted
