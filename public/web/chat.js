@@ -1291,11 +1291,13 @@
     if (meta.kind === 'live_link' && httpsUrl(meta.url)) {
       var who = said(/^\u{1F534}\s*(.{1,80}?) is live\b/u), about = String(meta.title || m.source_stream_title || '').slice(0, 160);
       // 12-23: the stream ended: a card of the past, its button to the recording or the channel (event-cards.js, live-cards.js).
-      var seen = liveCardSeen[Number(m.id)], lc = seen && !(m.live_card && Number(m.live_card.checked_at) > Number(seen.checked_at)) ? seen : m.live_card;
+      var seen = liveCardSeen[Number(m.id)], lc = seen && (!m.live_card || liveCardHolds(seen.public_state, seen.live === true, m.live_card) || Number(m.live_card.checked_at) <= Number(seen.checked_at)) ? seen : m.live_card;
       var was = lc && lc.live === false ? lc : null;
-      if (was) return { kind: 'vod', ended: true, url: httpsUrl(was.url) || meta.url, thumb: ownUrl(was.thumb) || liveThumb(meta.thumb), kick: 'Ended',
-        title: who + ' was live' + (was.seconds > 0 ? ' · ' + spanOf(was.seconds) : ''), sub: about, badge: was.rec_seconds > 0 ? lengthOf(was.rec_seconds) : '', action: httpsUrl(was.url) ? 'Watch again' : 'Visit channel' };
-      return { kind: 'live', url: meta.url, thumb: liveThumb(meta.thumb), title: who + ' is live', sub: about, action: 'Watch' };
+      if (was) return { kind: 'vod', ended: true, streamState: 'stream ended', checkedAt: Number(was.checked_at) || 0, publicState: was.public_state === true, refresh: was.settled !== true,
+        url: httpsUrl(was.url) || meta.url, thumb: ownUrl(was.thumb) || liveThumb(meta.thumb), title: who + ' was live' + (was.seconds > 0 ? ' · ' + spanOf(was.seconds) : ''), name: who, replyTitle: who + ' — stream ended',
+        sub: [about, was.seconds > 0 ? spanOf(was.seconds) : ''].filter(Boolean).join(' · '), badge: was.rec_seconds > 0 ? lengthOf(was.rec_seconds) : '', action: httpsUrl(was.url) ? 'Replay' : '' };
+      return { kind: 'live', streamState: 'is live', checkedAt: Number(lc && lc.checked_at) || 0, publicState: !!(lc && lc.public_state), refresh: true,
+        url: meta.url, thumb: liveThumb(meta.thumb), title: who + ' is live', name: who, replyTitle: who + ' is live', sub: about, action: 'Watch' };
     }
     var name = said(/^\u{1F4FC}\s*(.{1,80}?) saved a broadcast\b/u);
     if (meta.kind === 'vod_link' && httpsUrl(meta.url)) return { kind: 'vod', url: meta.url, thumb: ownUrl(meta.thumbnail_url), title: meta.title ? String(meta.title).slice(0, 160) : 'A saved broadcast', sub: name + ' saved a broadcast', badge: meta.duration ? lengthOf(meta.duration) : '', action: 'Watch' };
@@ -1325,12 +1327,16 @@
       a.appendChild(pic);
     } else { var ico = el('span', 'oc-ev-ico'); ico.setAttribute('aria-hidden', 'true'); ico.innerHTML = EV_ICON[ev.kind]; a.appendChild(ico); }
     var body = el('span', 'oc-ev-body');
-    body.appendChild(el('span', 'oc-ev-kick', ev.kick || EV_KICKER[ev.kind]));
-    body.appendChild(el('span', 'oc-ev-title', ev.title));
+    if (ev.streamState) {
+      body.appendChild(el('span', 'oc-ev-title', ev.name)); body.appendChild(document.createTextNode(' '));
+      body.appendChild(el('span', 'oc-ev-kick oc-ev-stream-state', ev.streamState));
+    } else {
+      body.appendChild(el('span', 'oc-ev-kick', ev.kick || EV_KICKER[ev.kind])); body.appendChild(el('span', 'oc-ev-title', ev.title));
+    }
     if (ev.sub) body.appendChild(el('span', 'oc-ev-sub', ev.sub));
     if (ev.items) { var ul = el('ul', 'oc-ev-items'); ev.items.forEach(function (s) { ul.appendChild(el('li', null, s)); }); if (ev.more) ul.appendChild(el('li', 'oc-ev-more', 'and ' + ev.more + ' more')); body.appendChild(ul); }
     a.appendChild(body);
-    a.appendChild(el('span', 'oc-ev-go', ev.action));
+    if (ev.action) a.appendChild(el('span', 'oc-ev-go', ev.action));
     return a;
   }
 
@@ -1395,12 +1401,27 @@
   // drawn again when it changes.
   function liveCardNews(msg) {
     var st = msg && msg.live_card, id = Number(msg && msg.id), was = liveCardSeen[id];
-    if (!id || !st || typeof st !== 'object' || (was && Number(was.checked_at) > Number(st.checked_at))) return;
-    liveCardSeen[id] = st;
+    if (!id || !st || typeof st !== 'object' || (was && (liveCardHolds(was.public_state, was.live === true, st) || Number(was.checked_at) > Number(st.checked_at)))) return;
     var old = feed && feed.querySelector('.oc-ev-row[data-id="' + id + '"]');
+    if (old && (liveCardHolds(old.hasAttribute('data-live-card-public'), old.classList.contains('oc-ev-row--live'), st) || Number(old.dataset.liveCardAt) > Number(st.checked_at))) return;
+    liveCardSeen[id] = st;
     var row = old && globalItem(msg);
-    if (row && row.classList.contains('oc-ev-row')) old.replaceWith(row);
+    if (row && row.classList.contains('oc-ev-row')) {
+      var focused = old.querySelector('.oc-ev') === document.activeElement;
+      var before = old.querySelector('.oc-ev'), after = row.querySelector('.oc-ev');
+      // Repeated polling of the same visible card does not replace the link or steal focus.
+      if (before && after && before.outerHTML === after.outerHTML) {
+        old.dataset.liveCardAt = row.dataset.liveCardAt;
+        old.toggleAttribute('data-live-card-public', row.hasAttribute('data-live-card-public'));
+        old.toggleAttribute('data-live-card-refresh', row.hasAttribute('data-live-card-refresh'));
+      } else { old.replaceWith(row); if (focused && after) after.focus({ preventScroll: true }); }
+    }
   }
+  // Does a card's public answer (Live's /api/streams/states) hold against a state from Chat's own copy? A local live does
+  // not undo a public end (the copy can lag), and a local "ended" keeps a public Replay; but a newer known local end does
+  // end a public live: Live's states are read for at most 120 streams a read, so an older card drops out of the answer
+  // once newer ones come, and only the local end is left to say it (live-context.js publicStreamStates).
+  function liveCardHolds(pub, live, st) { return !!pub && !st.public_state && !(live && st.live === false); }
   // ── A foreign line's translation, under it (2026-12-26, the owner: "i do like the auto translations tho that is missing
   // from latest version of global"): Chat asks for it once a line is said (chat-server _maybeTranslate), sends it as
   // chat_translation and keeps it with the line (metadata.translation).
@@ -1555,7 +1576,8 @@
       var from = el('span', 'oc-ev-from', f[0]); if (f[1]) { from.appendChild(el('span', 'oc-ev-dot', '.')); from.appendChild(el('span', 'oc-ev-tld', f[1])); }
       row.appendChild(from); row.appendChild(document.createTextNode(' '));
       row.appendChild(clock(m.timestamp)); row.appendChild(document.createTextNode(' ')); row.appendChild(cardFor(ev));
-      if(m.id){row.dataset.eventRef='chat:'+m.id;row.dataset.eventTitle=ev.title;row.dataset.eventUrl=ev.url||'';offerActions(row,m,false);}
+      if (ev.streamState) { row.dataset.liveCardAt = String(ev.checkedAt || 0); if (ev.publicState) row.setAttribute('data-live-card-public', ''); if (ev.refresh) row.setAttribute('data-live-card-refresh', ''); }
+      if(m.id){row.dataset.eventRef='chat:'+m.id;row.dataset.eventTitle=ev.replyTitle||ev.title;row.dataset.eventUrl=ev.url||'';offerActions(row,m,false);}
       return row;
     }
     var li = el('li', 'oc-msg'); li.dataset.id = m.id || ''; li.dataset.user = m.user_id || '';
@@ -2354,6 +2376,23 @@
       };
     }
     connect();
+    // Open Global cards use the same public history annotation as a reload. Do not advance the message
+    // cursor or redraw off-page rows from this read, and keep retrying unknown/failed answers.
+    var cardsReading = false;
+    function refreshLiveCards() {
+      if (cardsReading || document.hidden || !latest || !feed.querySelector('[data-live-card-refresh]')) return;
+      cardsReading = true;
+      var opts = { credentials: 'same-origin', cache: 'no-store' };
+      if (typeof AbortSignal !== 'undefined' && AbortSignal.timeout) opts.signal = AbortSignal.timeout(5000);
+      fetch('/api/chat/global/history?after_id=' + latest + '&limit=1', opts)
+        .then(function (r) { return r.ok ? r.json() : null; })
+        .then(function (d) {
+          if (document.hidden || !d || !Array.isArray(d.live_cards)) return;
+          d.live_cards.forEach(function (m) { if (m && Number(m.id) > 0 && feed.querySelector('.oc-ev-row[data-id="' + Number(m.id) + '"]')) liveCardNews(m); });
+        }).catch(function () {}).finally(function () { cardsReading = false; });
+    }
+    if (typeof setInterval === 'function') setInterval(refreshLiveCards, 30000);
+    document.addEventListener('visibilitychange', refreshLiveCards);
     if (form && input) {
       form.addEventListener('submit', function (e) {
         // Not as the page shows (above): nothing goes, by the socket, by /send or with files.

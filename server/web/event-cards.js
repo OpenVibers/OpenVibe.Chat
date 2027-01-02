@@ -46,9 +46,11 @@ function eventOf(m) {
         // 12-23: a stream that ended is a card of the past (server/chat/live-cards.js): no LIVE, how long it ran, and
         // its button leads to the recording when there is one, else to the channel. public/web/chat.js draws the same.
         const was = m.live_card && m.live_card.live === false ? m.live_card : null;
-        if (was) return { kind: 'vod', ended: true, url: httpsUrl(was.url) || meta.url, thumb: ownUrl(was.thumb) || liveThumb(meta.thumb), kick: 'Ended',
-            title: `${name} was live${was.seconds > 0 ? ` · ${span(was.seconds)}` : ''}`, sub, badge: was.rec_seconds > 0 ? length(was.rec_seconds) : '', action: httpsUrl(was.url) ? 'Watch again' : 'Visit channel' };
-        return { kind: 'live', url: meta.url, thumb: liveThumb(meta.thumb), title: `${name} is live`, sub, action: 'Watch' };
+        if (was) return { kind: 'vod', ended: true, kick: 'Ended', streamState: 'stream ended', checkedAt: Number(was.checked_at) || 0, publicState: was.public_state === true, refresh: was.settled !== true,
+            url: httpsUrl(was.url) || meta.url, thumb: ownUrl(was.thumb) || liveThumb(meta.thumb), title: `${name} was live${was.seconds > 0 ? ` · ${span(was.seconds)}` : ''}`, name, replyTitle: `${name} — stream ended`,
+            sub: [sub, was.seconds > 0 ? span(was.seconds) : ''].filter(Boolean).join(' · '), badge: was.rec_seconds > 0 ? length(was.rec_seconds) : '', action: httpsUrl(was.url) ? 'Replay' : '' };
+        return { kind: 'live', streamState: 'is live', checkedAt: Number(m.live_card?.checked_at) || 0, publicState: m.live_card?.public_state === true, refresh: true,
+            url: meta.url, thumb: liveThumb(meta.thumb), title: `${name} is live`, name, replyTitle: `${name} is live`, sub, action: 'Watch' };
     }
     if (meta.kind === 'vod_link' && httpsUrl(meta.url)) {
         const creator = [meta.name, VOD_NAME_RE.exec(String(m.message || ''))?.[1]]
@@ -87,12 +89,12 @@ function cardHtml(ev) {
         ? `<span class="oc-ev-pic"><img src="${esc(ev.thumb)}" alt="" loading="lazy" decoding="async" width="128" height="72">${ev.kind === 'live' ? '<span class="oc-ev-live">LIVE</span>' : ''}${ev.badge ? `<span class="oc-ev-len">${esc(ev.badge)}</span>` : ''}</span>`
         : `<span class="oc-ev-ico" aria-hidden="true">${ICON[ev.kind]}</span>`;
     const list = ev.items ? `<ul class="oc-ev-items">${ev.items.map((s) => `<li>${esc(s)}</li>`).join('')}${ev.more ? `<li class="oc-ev-more">and ${ev.more} more</li>` : ''}</ul>` : '';
-    return `<a class="oc-ev oc-ev--${ev.kind}${ev.ended ? ' oc-ev--ended' : ''}${ev.thumb ? '' : ' oc-ev--nopic'}" href="${esc(ev.url)}" target="_blank" rel="noopener">${media}<span class="oc-ev-body"><span class="oc-ev-kick">${esc(ev.kick || KICKER[ev.kind])}</span><span class="oc-ev-title">${esc(ev.title)}</span>${ev.sub ? `<span class="oc-ev-sub">${esc(ev.sub)}</span>` : ''}${list}</span><span class="oc-ev-go">${esc(ev.action)}</span></a>`;
+    return `<a class="oc-ev oc-ev--${ev.kind}${ev.ended ? ' oc-ev--ended' : ''}${ev.thumb ? '' : ' oc-ev--nopic'}" href="${esc(ev.url)}" target="_blank" rel="noopener">${media}<span class="oc-ev-body">${ev.streamState ? `<span class="oc-ev-title">${esc(ev.name)}</span> <span class="oc-ev-kick oc-ev-stream-state">${esc(ev.streamState)}</span>` : `<span class="oc-ev-kick">${esc(ev.kick || KICKER[ev.kind])}</span><span class="oc-ev-title">${esc(ev.title)}</span>`}${ev.sub ? `<span class="oc-ev-sub">${esc(ev.sub)}</span>` : ''}${list}</span>${ev.action ? `<span class="oc-ev-go">${esc(ev.action)}</span>` : ''}</a>`;
 }
 
 /** A Global row for a card: the kind's mark, who it is from and when (time: { iso, text }), then the card. */
 function rowHtml(ev, id, time) {
-    return `<li class="oc-msg oc-ev-row oc-ev-row--${ev.kind}" data-id="${Number(id) || 0}" data-event-ref="chat:${Number(id) || 0}" data-event-title="${esc(ev.title)}" data-event-url="${esc(ev.url)}"><span class="oc-ev-mark" aria-hidden="true">${ICON[ev.kind]}</span>${fromHtml(ev.kind)} <time class="oc-time" datetime="${esc(time.iso)}">${esc(time.text)}</time> ${cardHtml(ev)}</li>`;
+    return `<li class="oc-msg oc-ev-row oc-ev-row--${ev.kind}" data-id="${Number(id) || 0}" data-event-ref="chat:${Number(id) || 0}" data-event-title="${esc(ev.replyTitle || ev.title)}"${ev.streamState ? ` data-live-card-at="${ev.checkedAt || 0}"${ev.publicState ? ' data-live-card-public' : ''}${ev.refresh ? ' data-live-card-refresh' : ''}` : ''} data-event-url="${esc(ev.url)}"><span class="oc-ev-mark" aria-hidden="true">${ICON[ev.kind]}</span>${fromHtml(ev.kind)} <time class="oc-time" datetime="${esc(time.iso)}">${esc(time.text)}</time> ${cardHtml(ev)}</li>`;
 }
 
 module.exports = { eventOf, cardHtml, rowHtml, ICON, KICKER, FROM };

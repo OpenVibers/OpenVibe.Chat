@@ -75,7 +75,7 @@ t('ends while open: the page hears it, the card is of the past, no recording kep
     assert.strictEqual(ev.title, 'finditfixit was live · 15 min');
     assert.strictEqual(ev.kick, 'Ended');
     assert.strictEqual(ev.url, `${LIVE}/@finditfixit`);
-    assert.strictEqual(ev.action, 'Visit channel');
+    assert.strictEqual(ev.action, '');
     const html = cardHtml(ev);
     assert.ok(!html.includes('oc-ev-live') && !html.includes('oc-ev--live'), 'no red LIVE badge');
 });
@@ -86,7 +86,7 @@ t('already over on load: the first page, the history API, a reconnect delta and 
     const at = page.indexOf(`data-id="${card1}"`);
     assert.ok(at > 0, 'the card is on the first page');
     const li = page.slice(at, page.indexOf('</li>', at));
-    assert.ok(li.includes('finditfixit was live · 15 min') && li.includes('Visit channel') && !li.includes('oc-ev-live'), li);
+    assert.ok(li.includes('>finditfixit<') && li.includes('stream ended') && !li.includes('oc-ev-go') && !li.includes('oc-ev-live'), li);
     const delta = await history(`?after_id=${card1}`);
     const back = (delta.live_cards || []).find((m) => m.id === card1);
     assert.ok(back && back.live_card.live === false, 'a reader whose socket was away hears the end in its delta');
@@ -152,7 +152,7 @@ t('the recording said within minutes joins the card; said later it stands alone,
     const out = await history();
     assert.ok(!rowOf(out, vod), 'one card on load too');
     const ev = eventOf(rowOf(out, card));
-    assert.deepStrictEqual([ev.url, ev.action, ev.thumb, ev.badge, ev.title], [`${LIVE}/vod/77`, 'Watch again', 'https://openvibe.media/t/vod-77.jpg', '25m', 'alexrec was live · 24 min']);
+    assert.deepStrictEqual([ev.url, ev.action, ev.thumb, ev.badge, ev.title], [`${LIVE}/vod/77`, 'Replay', 'https://openvibe.media/t/vod-77.jpg', '25m', 'alexrec was live · 24 min']);
 
     const late = h.addUser('latecut', { role: 'streamer' });
     const l1 = h.addStream(late.id, h.addChannel(late.id));
