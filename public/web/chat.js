@@ -85,7 +85,7 @@
   if (cfg.commandServer && input && form) {
     var commandMenu = el('div', 'oc-command-menu'); commandMenu.setAttribute('role', 'listbox'); commandMenu.setAttribute('aria-label', 'Commands'); commandMenu.id = 'oc-command-menu'; commandMenu.hidden = true;
     input.setAttribute('aria-controls', 'oc-command-menu');
-    form.insertBefore(commandMenu, input);
+    form.insertBefore(commandMenu, form.firstChild);
     var commandTimer = 0;
     input.addEventListener('input', function () {
       window.clearTimeout(commandTimer);
@@ -124,7 +124,7 @@
         input.setAttribute('aria-activedescendant', next.id); next.scrollIntoView({ block: 'nearest' });
         return;
       }
-      // Taken here, not sent: the composer's own Enter-to-send listener (added after this one) never sees it.
+      // Taken here, not sent: Enter-to-send (composer.js enterSends, on the form) never sees it.
       if ((event.key === 'Enter' || event.key === 'Tab') && rows[at]) { event.preventDefault(); event.stopImmediatePropagation(); rows[at].click(); }
     });
   }
@@ -178,7 +178,7 @@
           serverEmojis = new Map(body.emojis.map(function (e) { return [String(e.name).toLowerCase(), e]; })); showChoices();
         }).catch(function () {});
     });
-    form.insertBefore(picker, input);
+    input.parentNode.insertBefore(picker, input);
   }
   var latest = Number(cfg.latest) || 0;
   var LIVE = 'https://openvibe.live';
@@ -661,6 +661,7 @@
     var t = rowText(li);
     if (t) { t.textContent = ''; t.removeAttribute('data-emotes'); if (cfg.view === 'room') textWithRoomEmoji(t, m.message, m.mentions); else { textWithLinks(t, m.message, m.mentions); if (cfg.view === 'global') emotify(t, li.dataset.stream); } }
     Array.prototype.forEach.call(li.querySelectorAll('.oc-edited, .ovm-edited, .oc-translation'), function (x) { x.remove(); });
+    if (cfg.view === 'global') { langForget(li); langAsk(li); }   // the new words in my language too
     if (t && m.edited_at && window.OVMessages) window.OVMessages.edited(t, m.edited_at);
     var mm = { id: Number(m.id) || Number(id), user_id: Number(m.user_id) || 0, message: String(m.message || ''), edited_at: m.edited_at || null };
     li.__ovm = mm;
@@ -754,7 +755,14 @@
       stopReply(); var bar = document.getElementById('oc-replying'); if (bar) bar.replaceChildren();
     }
   }
-  function nameOf(li) { var n = li && li.querySelector('.oc-name'); return n ? String(n.textContent || '').trim() : 'someone'; }
+  // The name alone: a worn effect throws its characters into the name as the pointer comes (openvibe-shared items.js), and that is
+  // the moment Reply is pressed ("Replying to Ann\u2726\u2727", 12-30).
+  function nameOf(li) {
+    var n = li && li.querySelector('.oc-name'); if (!n) return 'someone';
+    n = (n.querySelector('.oc-name-text') || n).cloneNode(true);
+    Array.prototype.forEach.call(n.querySelectorAll('[aria-hidden="true"]'), function (e) { e.remove(); });
+    return String(n.textContent || '').trim() || 'someone';
+  }
   function hideReplySource(li) {
     return roomCards && li && li.hasAttribute('data-ai');
   }
@@ -938,7 +946,7 @@
   function badge(role) { var b = BADGES[role]; return b ? el('span', b[0], b[1]) : null; }
   function removeEmpty() { var e = feed && feed.querySelector('.oc-empty'); if (e) e.remove(); }
   // ── Global's personal relay hiding and new-lines pill (12-16, Task K) ──
-  // A relayed name ("[RS] someone") has no OpenVibe account. Hiding their lines is this browser's choice, kept per
+  // A relayed name ("[Kick] someone") has no OpenVibe account. Hiding their lines is this browser's choice, kept per
   // platform+name in localStorage; hidden lines collapse to a one-line "N hidden line(s)" row that expands on click.
   var HIDDEN_RELAY_KEY = 'ov-chat-hidden-relays';
   var hiddenRelays = null, relayToast = null, relayToastTimer = 0, newPillRow = null, newCount = 0;
@@ -1208,15 +1216,11 @@
   // page): a chip with a screen glyph and the channel, and a relayed "[Twitch] someone" as the platform's logo and the
   // person's name. The logos come from openvibe-shared/brands, loaded the first time one is needed.
   var WHERE_ICON = '<svg viewBox="0 0 24 24" width="12" height="12" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="5" width="19" height="13" rx="2.5"/><path d="M8 21h8"/><path d="m10 9.5 4.5 2.5-4.5 2.5z" fill="currentColor" stroke="none"/></svg>';
-  var PLATFORM_NAMES = { twitch: 'Twitch', kick: 'Kick', youtube: 'YouTube', tiktok: 'TikTok', x: 'X', facebook: 'Facebook', discord: 'Discord', rs: 'RobotStreamer' };
-  var PLATFORM_ALIAS = { yt: 'youtube', robotstreamer: 'rs' };
-  var PLATFORM_MARK = { rs: 'RS', youtube: 'YT' };
-  var PLATFORM_RE = /^\[(twitch|kick|youtube|yt|tiktok|x|facebook|discord|rs|robotstreamer)\]\s*/i;
-  function platformSlug(raw) { var s = String(raw || '').toLowerCase(); return PLATFORM_ALIAS[s] || s; }
-  function platformOf(name) {
-    var m = PLATFORM_RE.exec(String(name || ''));
-    return m ? { slug: platformSlug(m[1]), rest: String(name).slice(m[0].length) } : null;
-  }
+  // Every platform, its spellings, name, mark and colour: the one list (public/web/relay-platforms.js, loaded before this).
+  var PLATFORMS = window.OVRelayPlatforms || { canon: function () { return ''; }, get: function () { return null; }, tagOf: function () { return null; } };
+  function platformSlug(raw) { return PLATFORMS.canon(raw, { unknown: true }); }
+  function platformOf(name) { return PLATFORMS.tagOf(name); }
+  function platformInfo(slug) { return PLATFORMS.get(slug) || { id: slug, name: slug, mark: String(slug || '').slice(0, 2).toUpperCase(), colour: '' }; }
   var brandsWait = null;
   function withBrands(fn) {
     if (window.OVBrands) return fn(window.OVBrands);
@@ -1229,9 +1233,10 @@
     if (brandsWait) brandsWait.push(fn);
   }
   function platformBadge(slug) {
-    var title = 'From ' + (PLATFORM_NAMES[slug] || slug);
-    var b = el('span', 'oc-plat', PLATFORM_MARK[slug] || (PLATFORM_NAMES[slug] || slug).charAt(0));
+    var p = platformInfo(slug), title = 'From ' + p.name;
+    var b = el('span', 'oc-plat', p.mark);
     b.title = title;
+    if (p.colour) b.style.setProperty('--pc', p.colour);
     withBrands(function (B) {
       var info = B && B.get(slug);
       if (!info) return;
@@ -1419,6 +1424,88 @@
     if (/^[a-z]{2}(-[A-Za-z]{2,4})?$/.test(String(tr.to || ''))) box.lang = tr.to;
     box.title = 'Translated' + (tr.from ? ' from ' + String(tr.from).slice(0, 8) : '');
   }
+  // ── "Show chat in my language" (server/chat/reader-translate.js) ── the reader's own switch, kept in this browser (an anon
+  // has it too). Every line is drawn as it was said at once; the lines of others are asked for in a batch, and a translation
+  // that changes the words takes the original's place softly. The mark after the words shows the original again, one press.
+  var LANG_KEY = 'ov-chat-my-language', langBtn = document.getElementById('oc-lang');
+  var myLang = (function () {
+    if (!langBtn) return null;
+    var have = String(langBtn.getAttribute('data-langs') || '').split(' ');
+    var list = navigator.languages && navigator.languages.length ? navigator.languages : [navigator.language || ''];
+    for (var i = 0; i < list.length; i++) { var l = String(list[i] || '').toLowerCase().split('-')[0]; if (l && have.indexOf(l) >= 0) return l; }
+    return null;
+  })();
+  var langOn = false, langQueue = [], langTimer = null, langAsked = {};
+  try { langOn = !!myLang && window.localStorage.getItem(LANG_KEY) === '1'; } catch (e) { /* storage off: the switch starts off */ }
+  function langAsk(li) {
+    if (!langOn || !li || !li.dataset || !li.dataset.id || langAsked[li.dataset.id] || rowMine(li) || li.classList.contains('oc-ev-row')
+      || li.classList.contains('oc-channel-sound') || li.classList.contains('oc-held') || !li.querySelector('.oc-text')) return;
+    langAsked[li.dataset.id] = 1; langQueue.push(Number(li.dataset.id));
+    if (!langTimer) langTimer = setTimeout(langSend, 250);
+  }
+  function langSend() {
+    langTimer = null;
+    var ids = langQueue.splice(0, 50);
+    if (langQueue.length) langTimer = setTimeout(langSend, 250);
+    if (!ids.length) return;
+    fetch('/api/chat/translations', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ lang: myLang, ids: ids }) })
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (body) { ((body && body.translations) || []).forEach(function (x) { inMyLang(feed && feed.querySelector('li[data-id="' + Number(x.id) + '"]'), x.text); }); })
+      .catch(function () { ids.forEach(function (id) { delete langAsked[id]; }); });
+  }
+  function inMyLang(li, text) {
+    var t = li && li.querySelector('.oc-text');
+    if (!t || typeof text !== 'string' || !text || !langOn) return;
+    var tr = li.querySelector('.oc-text-tr'), flip = li.querySelector('.oc-lang-flip');
+    if (!tr) { tr = el('span', 'oc-text-tr'); tr.lang = myLang; t.parentNode.insertBefore(tr, t.nextSibling); }
+    tr.textContent = ''; tr.removeAttribute('data-emotes');
+    textWithLinks(tr, text, null); emotify(tr, li.dataset.stream);
+    if (!flip) { flip = el('button', 'oc-lang-flip'); flip.type = 'button'; flip.innerHTML = TRANSLATE; }
+    tr.appendChild(flip);   // showMine moves it after the words that show
+    li.classList.add('oc-in-my-lang');
+    showMine(li, true);
+  }
+  function showMine(li, mine) {
+    var t = li.querySelector('.oc-text'), tr = li.querySelector('.oc-text-tr'), flip = li.querySelector('.oc-lang-flip');
+    if (!t || !tr || !flip) return;
+    t.hidden = mine; tr.hidden = !mine;
+    (mine ? tr : t).appendChild(flip);   // after the words that show, on their line
+    var say = mine ? 'Show the original words' : 'Show it in my language';
+    flip.setAttribute('aria-pressed', mine ? 'false' : 'true'); flip.setAttribute('aria-label', say); flip.title = say;
+  }
+  function langForget(li) {
+    if (!li) return;
+    Array.prototype.forEach.call(li.querySelectorAll('.oc-text-tr, .oc-lang-flip'), function (x) { x.remove(); });
+    var t = li.querySelector('.oc-text'); if (t) t.hidden = false;
+    li.classList.remove('oc-in-my-lang');
+    if (li.dataset) delete langAsked[li.dataset.id];
+  }
+  function langEach(fn) { if (feed) Array.prototype.forEach.call(feed.querySelectorAll('li.oc-msg[data-id]'), fn); }
+  if (langBtn && myLang && feed && cfg.view === 'global') {
+    var langName = '';
+    try { langName = new Intl.DisplayNames([myLang], { type: 'language' }).of(myLang) || ''; } catch (e) { /* the code is enough */ }
+    langBtn.title = 'Show chat in my language' + (langName ? ' (' + langName + ')' : '');
+    langBtn.setAttribute('aria-pressed', langOn ? 'true' : 'false');
+    langBtn.hidden = false;
+    langBtn.addEventListener('click', function () {
+      langOn = !langOn;
+      try { if (langOn) window.localStorage.setItem(LANG_KEY, '1'); else window.localStorage.removeItem(LANG_KEY); } catch (e) { /* this page only */ }
+      langBtn.setAttribute('aria-pressed', langOn ? 'true' : 'false');
+      langEach(langOn ? langAsk : langForget);
+    });
+    document.addEventListener('click', function (e) {
+      var flip = e.target && e.target.closest && e.target.closest('.oc-lang-flip'), li = flip && flip.closest('li[data-id]');
+      var t = li && li.querySelector('.oc-text');
+      if (t) showMine(li, !t.hidden);
+    });
+    if (typeof MutationObserver === 'function') new MutationObserver(function (list) {
+      list.forEach(function (m) { Array.prototype.forEach.call(m.addedNodes, function (n) {
+        if (n.nodeType !== 1) return;
+        if (n.matches('li.oc-msg[data-id]')) langAsk(n); else Array.prototype.forEach.call(n.querySelectorAll('li.oc-msg[data-id]'), langAsk);
+      }); });
+    }).observe(feed, { childList: true, subtree: true });
+    langEach(langAsk);
+  }
   // ── What a room with Anti-Slur Nudge holds back (server/chat/held-lines.js) ── only an admin's page ever gets `held`: the line in
   // red, why, and the two things to do with it. For everybody else such a line is not there at all.
   var HELD_WHY = { word: 'Anti-Slur Nudge', name: 'Anti-Slur Nudge, for the name it was said under', sender: 'Anti-Slur Nudge, they kept trying' };
@@ -1464,8 +1551,10 @@
     var handle = m.core_username || (m.user_id ? m.username : null);
     var name = m.display_name || m.username || m.anon_id || 'someone';
     var sp = platformSlug(m.source_platform);
-    var plat = (PLATFORM_NAMES[sp] ? { slug: sp, rest: name } : null) || platformOf(name) || platformOf(m.username);
-    if (plat && platformOf(name)) name = platformOf(name).rest || 'someone';
+    var plat = (sp ? { slug: sp, rest: name } : null) || platformOf(name) || platformOf(m.username);
+    // Only the line's own platform's label comes off (server/web/pages.js the same): "[Twitch] Sam" on Vaughn Live stays whole.
+    var ownTag = platformOf(name);
+    if (plat && ownTag && ownTag.slug === plat.slug) name = ownTag.rest || 'someone';
     var isRelay = !handle && !!plat;
     if (isRelay) {
       li.dataset.relayId = relayKey(plat.slug, name);
@@ -1474,7 +1563,7 @@
       if (tagged && tagged.slug === plat.slug) raw = tagged.rest.trim();
       else {
         var label = /^([a-z]+):(.+)$/i.exec(raw);
-        if (label && platformSlug(label[1]) === plat.slug) raw = label[2].trim();
+        if (label && PLATFORMS.canon(label[1]) === plat.slug) raw = label[2].trim();
       }
       if (raw) li.dataset.authorRelay = relayKey(plat.slug, raw);
     }
@@ -1972,7 +2061,7 @@
     }
     if (!asPage) setBox(false);
     // A line for Global's feed. Lines said in a stream's chat (people there, and the lines Live relays from Twitch,
-    // Kick and RobotStreamer) reach Global through the server's forwardToGlobal / forwardToGlobalByChannel: the same
+    // Kick and YouTube) reach Global through the server's forwardToGlobal / forwardToGlobalByChannel: the same
     // frame the stream's room got, still is_global: false, plus where it was said (stream_channel, source_*). The
     // server sends those only to a pure Global socket, so they belong here. Until 12-16 this read only is_global,
     // so every stream line was dropped: Maticus heard each one read aloud and saw none until a reload.
@@ -2459,6 +2548,9 @@
           return r.json();
         })
         .then(function (d) {
+          // Covered, or uncovered, since the page was made (server/chat/dm-cover.js: a stream started or ended): the
+          // page is made again, covered or open, without anyone reloading it.
+          if (d && !!d.covered !== !!cfg.covered) { location.reload(); return; }
           if (!d || !d.messages || !d.messages.length) return;
           d.messages.forEach(function (m) { latest = Math.max(latest, Number(m.id) || 0); append(dmItem(m), m.id); });
           scheduleReceipts();
@@ -2682,20 +2774,20 @@
   }
   function startRoom() {
     var live = document.getElementById('oc-live');
-    var ws = null, delay = 1000, opened = false;
+    var ws = null, delay = 1000, opened = false, retired = false, reconnectTimer = null;
     var api = '/api/chat/rooms/' + encodeURIComponent(cfg.room);
     // A workspace room's queue (server/web/workspace-pages.js): its panel reloads when the socket says it changed.
     // (11-28: this lived in startGlobal, which never calls it, so a room's room_task message threw "refreshQueue is not
     // defined" and the queue never reloaded.)
     var queueBox = document.getElementById('oc-queue'), queueTimer = null;
     function refreshQueue() {
-      if (!queueBox || queueTimer) return;
+      if (retired || !queueBox || queueTimer) return;
       queueTimer = setTimeout(function () {
         queueTimer = null;
         if (queueBox.querySelector('form :focus, details[open] input:not(:placeholder-shown), details[open] textarea:not(:placeholder-shown)')) return;
         fetch(queueBox.getAttribute('data-queue'), { credentials: 'same-origin', cache: 'no-store' })
           .then(function (r) { return r.ok ? r.text() : null; })
-          .then(function (html) { if (html) queueBox.innerHTML = html; })
+          .then(function (html) { if (!retired && html) queueBox.innerHTML = html; })
           .catch(function () {});
       }, 400);
     }
@@ -2705,8 +2797,9 @@
       return li;
     }
     window.OvChatHistory.attach(feed, document.getElementById('oc-history-state'), function (before) {
+      if (retired) return Promise.resolve(null);
       return fetch(api + '/messages?before=' + encodeURIComponent(before) + '&limit=50', { credentials: 'same-origin' })
-        .then(function (r) { return r.ok ? r.json() : null; });
+        .then(function (r) { return !retired && r.ok ? r.json() : null; });
     }, renderHistoryRoom, cfg.historyMore);
     // The messages deleted while this page is open: a catch-up or a recovery that raced the deletion never shows one again.
     var gone = {};
@@ -2721,6 +2814,7 @@
       behind = behind == null ? from : Math.min(behind, from);
     }
     function lookBack(from) {
+      if (retired) return;
       markBehind(from);
       if (behindTimer) return;
       behindTimer = setTimeout(function () { behindTimer = null; catchUpRoom(); }, behindDelay);
@@ -2728,6 +2822,7 @@
     }
     // A room message read back from the server, in id order, never one this page was told is deleted, never twice.
     function placeRoomMessage(m) {
+      if (retired) return;
       var id = Number(m && m.id) || 0;
       if (!(id > 0) || m.is_deleted || gone[id] || feed.querySelector('[data-id="' + id + '"]')) return;
       var li = roomItem(m); if (!li) return;
@@ -2736,11 +2831,13 @@
       latest = Math.max(latest, id);
     }
     function catchUpRoom() {
+      if (retired) return;
       var from = behind == null ? latest : Math.min(behind, latest);
       behind = null;
       return fetch(api + '/messages?after=' + from + '&limit=100', { credentials: 'same-origin' })
         .then(function (r) { if (r.status >= 500 || r.status === 429) throw new Error('the room could not be read: ' + r.status); return r.ok ? r.json() : null; })
         .then(function (d) {
+          if (retired) return;
           var list = (d && d.messages) || [];
           behindDelay = 2000;
           list.forEach(placeRoomMessage);
@@ -2752,7 +2849,7 @@
     // One stored message by its id (a send the room took, though its broadcast never came). Not the cursor: a newer
     // message may already have moved `latest` past it. The read skips a deleted message, and it lands in id order.
     function recoverRoomMessage(id) {
-      if (!(id > 0) || gone[id] || feed.querySelector('[data-id="' + id + '"]')) return;
+      if (retired || !(id > 0) || gone[id] || feed.querySelector('[data-id="' + id + '"]')) return;
       fetch(api + '/messages?after=' + (id - 1) + '&limit=1', { credentials: 'same-origin' })
         .then(function (r) { if (r.status >= 500 || r.status === 429) throw new Error('the message could not be read: ' + r.status); return r.ok ? r.json() : null; })
         .then(function (d) {
@@ -2762,10 +2859,12 @@
         .catch(function () {});
     }
     function connect() {
+      if (retired) return;
       ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws/chat');
       answered = null;
-      ws.onopen = function () { delay = 1000; ws.send(JSON.stringify({ type: 'join_room', room: cfg.room, token: sessionToken() })); if (opened) catchUpRoom(); opened = true; };
+      ws.onopen = function () { if (retired) return; delay = 1000; ws.send(JSON.stringify({ type: 'join_room', room: cfg.room, token: sessionToken() })); if (opened) catchUpRoom(); opened = true; };
       ws.onmessage = function (ev) {
+        if (retired) return;
         var m; try { m = JSON.parse(ev.data); } catch (e) { return; }
         if (m.type === 'room_joined') {
           if (live) live.hidden = false;
@@ -2804,26 +2903,27 @@
           showError(m.message);
         } else if (m.type === 'room_left') {
           stopViewOpens();
-          showError('You can no longer read this room.'); setTimeout(function () { location.href = cfg.back || '/rooms'; }, 1500);
+          showError('You can no longer read this room.'); setTimeout(function () { if (!retired) location.href = cfg.back || '/rooms'; }, 1500);
         } else if (m.type === 'room_access' && m.room === cfg.room && m.can) {
           if (m.counted === false) stopViewOpens();
           // Your role changed (a moderator made you a member, a speaker, a viewer…): the page shows what you may do now.
           if (!!m.can.post !== !!cfg.post || !!m.can.moderate !== !!cfg.moderate || (m.role || null) !== (cfg.role || null)) {
             cfg.moderate = !!m.can.moderate; cfg.post = !!m.can.post;
-            showError('Your role in this room changed.'); setTimeout(function () { location.reload(); }, 1200);
+            showError('Your role in this room changed.'); setTimeout(function () { if (!retired) location.reload(); }, 1200);
           }
         } else if (m.type === 'auth_revoked') {
           showError('You were signed out. Sign in again to keep chatting.');
         }
       };
       ws.onclose = function () {
+        if (retired) return;
         if (live) live.hidden = true;
         pauseViewOpens();
         // A send this socket carried and never heard back about may or may not be stored: it is listed as not
         // confirmed, never left waiting unseen (the answer would come on this socket, which is gone). The catch-up
         // when the socket opens again reads from its cursor, so a stored one shows even behind a newer message.
         Object.keys(pending).forEach(function (ref) { var send = pending[ref]; delete pending[ref]; markBehind(send.after); if (input) hold(send, false); });
-        setTimeout(connect, delay); delay = Math.min(delay * 2, 30000);
+        reconnectTimer = setTimeout(connect, delay); delay = Math.min(delay * 2, 30000);
       };
     }
     connect();
@@ -2897,6 +2997,29 @@
         clearPickedFiles(form);
       });
     }
+    // A strip call stays in the outer document. Only its text room retires when the new room is ready.
+    // Never throw away a draft, picked file, edit, or a send awaiting its receipt just to change channels.
+    if (cfg.serverText || cfg.textPane) {
+      function canLeaveText() {
+        var c = form && form.__ovcComposer;
+        return !retired && (!input || !input.value.trim()) && !replying && !Object.keys(pending).length && !held
+          && !pickedFiles(form).length && !(c && typeof c.files === 'function' && c.files().length)
+          && !(form && (form.__plainEdit || form.classList.contains('is-busy') || form.classList.contains('is-running')))
+          && !document.querySelector('dialog[open]') && !Array.prototype.some.call(document.querySelectorAll('.oc-pic-form input[type=file]'), function (f) { return f.files && f.files.length; });
+      }
+      window.OVChatTextRoom = {
+        canLeave: canLeaveText,
+        retire: function () {
+          if (!canLeaveText()) return false;
+          retired = true;
+          clearTimeout(reconnectTimer); clearTimeout(behindTimer); clearTimeout(queueTimer); clearThinking();
+          pauseViewOpens();
+          if (ws) { ws.onopen = ws.onmessage = ws.onclose = null; try { ws.close(); } catch (_) {} }
+          if (live) live.hidden = true;
+          return true;
+        }
+      };
+    }
     if (feed) feed.addEventListener('submit', function (e) {
       var f = e.target; if (!f.classList || !f.classList.contains('oc-del')) return;
       e.preventDefault();
@@ -2931,13 +3054,16 @@
   }
   function convItem(c, me) {
     var unread = Number(c.unread_count) || 0;
-    var li = el('li', 'oc-row' + (unread ? ' oc-unread' : ''));
+    var li = el('li', 'oc-row' + (unread ? ' oc-unread' : '') + (c.covered ? ' oc-row-covered' : ''));
+    if (c.covered) li.setAttribute('data-conv', String(Number(c.id)));
     var a = el('a'); a.href = '/messages/' + encodeURIComponent(c.id);
     var others = (c.participants || []).filter(function (p) { return p.id !== me; });
     var title = c.name || others.map(function (p) { return p.display_name || p.username; }).join(', ') || 'Just you';
     var person = others.length === 1 ? others[0] : null;
     a.appendChild(initialsMark(title, person && person.presence));
-    var main = el('span', 'oc-row-main'), top = el('span', 'oc-row-top'), sub = el('span', 'oc-row-sub', c.last_message ? String(c.last_message).slice(0, 120) : 'No messages yet');
+    var main = el('span', 'oc-row-main'), top = el('span', 'oc-row-top'), sub = el('span', 'oc-row-sub');
+    if (c.covered && c.last_message_at) { var bar = el('span', 'oc-cover-bar'); bar.setAttribute('aria-hidden', 'true'); sub.appendChild(bar); }
+    sub.appendChild(el('span', 'oc-cover-says', c.covered ? (!c.last_message_at ? 'No messages yet' : unread ? 'New message' : '') : c.last_message ? String(c.last_message).slice(0, 120) : 'No messages yet'));
     top.appendChild(el('strong', null, title));
     if (c.last_message_at) {
       var d = new Date(String(c.last_message_at).indexOf('T') < 0 ? String(c.last_message_at).replace(' ', 'T') + 'Z' : c.last_message_at);
@@ -2974,7 +3100,7 @@
     var status = document.getElementById('oc-inbox-status');
     var me = Number(cfg.me) || null;
     function poll() {
-      if (document.hidden || !list) return;
+      if (document.hidden || !list || peeking) return;
       fetch('/api/dm/conversations', { credentials: 'same-origin' })
         .then(function (r) { return r.ok ? r.json() : null; })
         .then(function (d) {
@@ -2995,10 +3121,44 @@
     setInterval(poll, 15000);
     document.addEventListener('visibilitychange', poll);
   }
+  // The eye at the head of a covered list of direct messages (server/web/shell.js sideHome; server/chat/dm-cover.js): a
+  // press asks for the last lines and shows them in every covered row on the page for 15 seconds while a ring runs
+  // down (chat.css .oc-eye-ring), then they fold back into their bars by themselves; a second press folds them at
+  // once. The lines are in the page only while they show, and the inbox's poll waits meanwhile.
+  var peeking = false;
+  function startEye() {
+    var eye = document.getElementById('oc-eye'), timer = 0, asked = 0;
+    if (!eye) return;
+    function fold() {
+      clearTimeout(timer); timer = 0; asked++; peeking = false;
+      eye.setAttribute('aria-pressed', 'false'); eye.setAttribute('aria-label', 'Show the last lines for 15 seconds');
+      Array.prototype.forEach.call(document.querySelectorAll('.oc-peek-line'), function (line) { line.closest('li').classList.remove('oc-peek'); line.remove(); });
+    }
+    eye.addEventListener('click', function () {
+      if (eye.getAttribute('aria-pressed') === 'true') { fold(); return; }
+      var mine = ++asked;
+      peeking = true;
+      fetch('/api/dm/conversations?peek=1', { credentials: 'same-origin' })
+        .then(function (r) { return r.ok ? r.json() : null; })
+        .then(function (d) {
+          if (mine !== asked) return;
+          if (!d || !Array.isArray(d.conversations)) { peeking = false; return; }
+          d.conversations.forEach(function (c) {
+            if (!c.last_message) return;
+            Array.prototype.forEach.call(document.querySelectorAll('li[data-conv="' + Number(c.id) + '"]'), function (li) {
+              var sub = li.querySelector('.oc-row-sub');
+              if (!sub) return;
+              sub.insertBefore(el('span', 'oc-peek-line', String(c.last_message).slice(0, 120)), sub.firstChild);
+              li.classList.add('oc-peek');
+            });
+          });
+          eye.setAttribute('aria-pressed', 'true'); eye.setAttribute('aria-label', 'Cover the last lines');
+          timer = setTimeout(fold, 15000);
+        }).catch(function () { if (mine === asked) peeking = false; });
+    });
+  }
 
-  if (input) input.addEventListener('keydown', function (e) {
-    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); if (form.requestSubmit) form.requestSubmit(); else form.submit(); }
-  });
+  // Enter sends: composer.js's enterSends, the one rule for every Chat box (the stream's chat too).
   // A server's channel list folds away on a phone: the channel's own header says where you are.
   var chans = document.querySelector ? document.querySelector('.oc-srv-channels') : null;
   if (chans && window.matchMedia && window.matchMedia('(max-width: 760px)').matches) chans.open = false;
@@ -3205,7 +3365,10 @@
       close();
       var handle = a.getAttribute('data-handle'), subject = a.getAttribute('data-subject'); if (!handle || !OV_SUBJECT.test(subject)) return;
       var li = a.closest('.oc-msg, .oc-bubble-row');
-      var shown = String((a.querySelector('.oc-name-text') || a).textContent || '').trim() || handle;
+      // Shared's temporary name particles are visual only. Read a copy without them, not the live name's text.
+      var plain = (a.querySelector('.oc-name-text') || a).cloneNode(true);
+      Array.prototype.forEach.call(plain.querySelectorAll('.ov-px-p'), function (p) { p.remove(); });
+      var shown = String(plain.textContent || '').trim() || handle;
       from = a;
       card = el('div', 'oc-pcard'); card.setAttribute('role', 'dialog'); card.setAttribute('aria-label', shown);
       var nc = a.style.getPropertyValue('--nc'); if (nc && nc !== 'inherit') card.style.setProperty('--nc', nc);
@@ -3270,7 +3433,7 @@
       av.appendChild(platformBadge(plat));
       var id = el('div', 'oc-pcard-id');
       id.appendChild(el('span', 'oc-pcard-name', shown));
-      id.appendChild(el('span', 'oc-pcard-handle', PLATFORM_NAMES[plat] || plat));
+      id.appendChild(el('span', 'oc-pcard-handle', platformInfo(plat).name));
       var x = el('button', 'oc-pcard-x'); x.type = 'button'; x.setAttribute('aria-label', 'Close'); x.addEventListener('click', close);
       head.append(av, id, x);
       card.appendChild(head);
@@ -3347,4 +3510,5 @@
   else if (cfg.view === 'room') { startRoom(); startPictureForm(); }
   else if (cfg.view === 'inbox') startInbox();
   else if (cfg.watch) watchRoomViews();
+  startEye();
 })();

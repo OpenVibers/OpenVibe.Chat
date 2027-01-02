@@ -133,11 +133,14 @@ async function ensureRoom(agentRoomId, { owner, name, subject, visibility = 'pub
             await db.run('UPDATE rooms SET visibility = ?, owner_id = COALESCE(NULLIF(owner_id, 0), ?), owner_subject = COALESCE(owner_subject, ?) WHERE id = ?', [audience, owner ? Number(owner.id) || 0 : 0, subject || null, existing.id]);
             // A room made public by an earlier release is bound in Media: going private ends it (queued with the change).
             if (existing.visibility !== audience) await sv.queueOwnership(await sv.refsOfRooms([existing.id]));
+            await db.run('UPDATE agent_room_identities SET link_secret_hash = ? WHERE room_id = ?', [visibility === 'unlisted' ? linkSecretHash : null, existing.id]);
+            if (audience === 'private') await db.run("DELETE FROM room_members WHERE room_id = ? AND role NOT IN ('owner', 'mod', 'blocked')", [existing.id]);
+            if (owner) await db.run("INSERT INTO room_members (room_id, user_id, role) VALUES (?, ?, 'owner') ON CONFLICT (room_id, user_id) DO NOTHING", [existing.id, owner.id]);
         });
+        // End this room's old subscriptions only after the update commits. The shared transport can still serve other
+        // rooms and inboxes; use its existing room-left lifecycle rather than closing those unrelated connections.
+        if (visibility !== 'public' || linkSecretHash != null) require('./chat-server').closeRoom(existing.id, 'removed');
         if (existing.visibility !== audience) await sv.flushOwnershipOutbox().catch(() => false);
-        await db.run('UPDATE agent_room_identities SET link_secret_hash = ? WHERE room_id = ?', [visibility === 'unlisted' ? linkSecretHash : null, existing.id]);
-        if (audience === 'private') await db.run("DELETE FROM room_members WHERE room_id = ? AND role NOT IN ('owner', 'mod', 'blocked')", [existing.id]);
-        if (owner) await db.run("INSERT INTO room_members (room_id, user_id, role) VALUES (?, ?, 'owner') ON CONFLICT (room_id, user_id) DO NOTHING", [existing.id, owner.id]);
         return await ensureRoomThreadId(db, await db.get('SELECT * FROM rooms WHERE id = ?', [existing.id]));
     }
     const slug = String(agentRoomId || '').toLowerCase();

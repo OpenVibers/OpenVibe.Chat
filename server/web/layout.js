@@ -144,6 +144,9 @@ function assetVersion(rel) {
     }
     return hashes.get(rel);
 }
+// The names of the platforms the browser's list does not hold yet (server/chat/platforms.js unlistedNames): a data block,
+// which never runs, read by public/web/relay-platforms.js. "<" is written as \u003c, so no name can end the block.
+const RELAY_NAMES = () => `<script type="application/json" id="ov-relay-names">${JSON.stringify(require('../chat/platforms').unlistedNames()).replace(/</g, '\\u003c')}</script>\n`;
 function asset(rel) {
     return `/web/${rel}?v=${assetVersion(rel)}`;
 }
@@ -328,6 +331,12 @@ function renderPage(o) {
     // (OpenVibeNavbar.viewerToken, the openvibe-navbar-auth event) never get the person's token.
     const navbar = navConfig(o, config, site, siteLinks);
     const personCard = o.script && ['global', 'room', 'dm'].includes(o.page?.view);
+    // The shared box's look (ov-composer.css) is in the head wherever a box is mounted: Chat's own box (id="oc-compose",
+    // public/web/composer.js) and the kit's (ov-thread.js loads ov-composer.js). ov-composer.js added it only when it
+    // ran, so the mounted box was drawn for a moment without its look (a box three times as tall). It keeps the id
+    // ov-composer.js looks for (ovc-styles), so the script uses this link and adds no second one, and it stays the
+    // head's last stylesheet, where the script put it.
+    const composerStyles = String(o.body || '').includes('id="oc-compose"') || Boolean(o.kit);
     const html = `<!DOCTYPE html>
 <html lang="en"${o.embedded ? ` data-embed-origins="${esc((o.embedOrigins || []).join(' '))}"` : ''}>
 <head>
@@ -359,6 +368,7 @@ ${o.party ? `<link rel="stylesheet" href="${ovServe.url('player.css')}">\n<link 
 ${o.script || o.app ? `<script src="${asset('agent-run-card.js')}" defer></script>` : ''}
 ${String(o.body || '').includes('id="oc-compose"') || o.app ? `<script src="${ovServe.url('messages.js')}" defer></script>` : ''}
 ${String(o.body || '').includes('oc-msg') || String(o.body || '').includes('oc-feed') || o.app ? `<link rel="stylesheet" href="${ovServe.url('ov-linkcard.css')}">\n<script src="${ovServe.url('ov-linkcard.js')}" defer></script>` : ''}
+${composerStyles ? `<link id="ovc-styles" rel="stylesheet" href="${ovServe.url('ov-composer.css')}">` : ''}
 ${personCard || String(o.body || '').includes('oc-msg') || String(o.body || '').includes('oc-feed') ? `<script src="${ovServe.url('user-card.js')}" defer></script>\n` : ''}${personCard ? `<script src="${ovServe.url('ov-user.js')}" defer></script>\n` : ''}${String(o.body || '').includes('id="oc-compose"') ? `<script src="${ovServe.url('ov-composer.js')}" defer></script>\n<script src="${asset('composer.js')}" defer></script>` : ''}
 ${(o.scripts || []).map((n) => `<script src="${asset(n)}" defer></script>`).join('\n')}
 <script src="${ovServe.url('theme-loader.js')}" defer></script>
@@ -368,10 +378,13 @@ ${VIEWS_SCRIPT}
 ${SCROLL_SCRIPT}
 ${o.embedded ? `<script src="${asset('embed-app.js')}"></script>` : `<script src="${ovServe.url('navbar.js')}" defer></script>`}
 ${String(o.body || '').includes('data-ov-machines') ? '<script src="/shared/machines.js" defer></script>' : ''}
+${String(o.body || '').includes('data-ov-searchbox') ? `<script src="${ovServe.url('ov-searchbox.js')}" defer></script>` : ''}
+${String(o.body || '').includes('data-ov-days') ? `<script src="${ovServe.url('ov-picker.js')}" defer></script>` : ''}
 <script src="${ovServe.url('footer.js')}" defer></script>
 ${o.script && chatAiMark ? `<script src="${ovServe.url('chat-ai-mark-client.js')}" defer></script>` : ''}
 ${o.page?.roomCards ? `<script src="${asset('global-room-feed.js')}" defer></script>` : ''}
-${o.script ? `<script src="${asset('chat-history.js')}" defer></script>
+${o.script ? `${RELAY_NAMES()}<script src="${asset('relay-platforms.js')}" defer></script>
+<script src="${asset('chat-history.js')}" defer></script>
 <script src="${asset('chat.js')}" defer></script>` : ''}
 ${(o.shell || o.page?.roomCards) ? `<script src="${asset('chat-shell.js')}" defer></script>` : ''}
 ${o.callScript ? `<script src="${asset('call.js')}" defer></script>` : ''}
@@ -382,9 +395,9 @@ ${o.upload ? `<script src="${ovServe.url('ov-upload.js')}" defer></script>` : ''
 ${o.app ? `<script src="${asset('vibe-md.js')}" defer></script>\n<script src="${asset(o.appScript || 'vibe.js')}" defer></script>` : ''}
 ${String(o.body || '').includes('data-vb-speak') ? `<script src="${ovServe.url('ov-speak.js')}" defer></script>\n<script src="${asset('vibe-speak.js')}" defer></script>` : ''}
 </head>
-<body class="${[cls, o.app ? 'oc-app-body' : '', o.embedded ? 'oc-embedded' : ''].filter(Boolean).join(' ')}"${scale}>
+<body class="${[cls, o.app ? 'oc-app-body' : '', o.embedded ? 'oc-embedded' : '', o.textPane ? 'oc-text-pane' : ''].filter(Boolean).join(' ')}"${scale}>
 <a class="oc-skip" href="#main">Skip to content</a>
-${o.embedded ? '' : frame.finishedNav ? frame.finishedNav({ name: siteName, service: siteService, home: '/', url: `${config.web.baseUrl}${o.path || '/'}`, navbar }) : frame.serverNav({ name: siteName, service: siteService, home: '/', links: siteLinks.map(({ label, href }) => ({ label, href })) })}
+${o.embedded || o.textPane ? '' : frame.finishedNav ? frame.finishedNav({ name: siteName, service: siteService, home: '/', url: `${config.web.baseUrl}${o.path || '/'}`, navbar }) : frame.serverNav({ name: siteName, service: siteService, home: '/', links: siteLinks.map(({ label, href }) => ({ label, href })) })}
 <main id="main" class="${o.app ? 'vb-wrap' : `oc-main${o.shell ? ' oc-main--shell' : (o.wide ? ' oc-main--wide' : '')}`}"${o.mainAttrs ? ` ${o.mainAttrs}` : ''}${views.length ? ` ${views[0]}` : ''}>
 ${views.slice(1).map((a) => `<span hidden ${a}></span>`).join('')}<noscript><p class="oc-account">${who}</p></noscript>
 ${trail}${frame.inlineIcons ? frame.inlineIcons(o.body || '') : o.body || ''}

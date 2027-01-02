@@ -46,11 +46,11 @@ t('boot: two accounts on global chat, a proven relayed name, an unproven one', a
     await cm(9401, 9301, 'annaon', 'annaline one', SA, `${D1}T10:00:00.000Z`);
     await cm(9402, 9301, 'annaon', 'annaline two', SA, `${D2}T10:00:00.000Z`);
     await cm(9403, 9302, 'bennoff', 'bennline says hi', SB, `${D2}T10:01:00.000Z`);
-    await db.logRelayMessage({ platform: 'rs', channel: '77', channelName: 'Desk', username: 'ProvenFan', message: 'provenline here', sentAt: `${D3}T10:00:00Z` });
+    await db.logRelayMessage({ platform: 'twitch', channel: '77', channelName: 'Desk', username: 'ProvenFan', message: 'provenline here', sentAt: `${D3}T10:00:00Z` });
     await db.logRelayMessage({ platform: 'kick', channel: '78', channelName: 'Desk', username: 'KeyFan', message: 'keyline here', sentAt: `${D3}T10:00:00Z` });
     const claim = (pf, key, subject) => db.run(`INSERT INTO relay_name_claims (platform, name_key, subject_id, code_hash, created_at, expires_at, verified_at)
         VALUES (?, ?, ?, 'x', ?, ?, ?)`, [pf, key, subject, `${D3}T09:00:00.000Z`, `${D3}T09:30:00.000Z`, `${D3}T09:10:00.000Z`]);
-    await claim('rs', 'provenfan', SP);                           // proven by an account that turned it off
+    await claim('twitch', 'provenfan', SP);                           // proven by an account that turned it off
     await claim('kick', 'keyfan', `key:${'f'.repeat(64)}`);       // proven by a browser key: no account, no switch
     await db.logRelayMessage({ platform: 'twitch', channel: '79', channelName: 'Desk', username: 'NewFan', message: 'newline hello', sentAt: `${D4}T10:00:00Z` });
     await claim('twitch', 'newfan', SN);                          // nobody has asked about this account yet
@@ -69,7 +69,7 @@ t('everybody on changes nothing', async () => {
 });
 
 t('a proven relayed name counts as its account: its day page says no, the unproven one does not', async () => {
-    const rs = await req(`/logs/relay/rs/${D3}`);
+    const rs = await req(`/logs/relay/twitch/${D3}`);
     assert.ok(saysNo(rs), `rs day: ${rs.xrobots} / ${robotsOf(rs.text)}`);
     assert.ok(rs.text.includes('provenline here'), 'the line still shows');
     assert.ok(/^index, follow/.test(robotsOf(rs.text)), 'still indexed');

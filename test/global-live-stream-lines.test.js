@@ -7,7 +7,7 @@
  * The server forwards a stream's line to every pure Global socket (forwardToGlobal / forwardToGlobalByChannel) as the
  * same frame the stream's room got, still is_global: false, plus where it was said (stream_channel, source_*). The
  * page (public/web/chat.js) drew only frames with is_global, so every stream line, the ones Live relays from
- * RobotStreamer, Twitch and Kick included, was dropped until a reload brought it from history.
+ * Twitch, Twitch and Kick included, was dropped until a reload brought it from history.
  *
  * Here the frames are the real ones a Global socket receives through internal ingress, and the filter is the page's
  * own forGlobal().
@@ -43,9 +43,9 @@ t('boot: a streamer live, and a Global socket', async () => {
     await globalRoom.next((m) => m.type === 'auth');
 });
 
-t('a line relayed from RobotStreamer into a stream is drawn in Global as it arrives', async () => {
+t('a line relayed from Twitch into a stream is drawn in Global as it arrives', async () => {
     const message = 'relayed while Global watches';
-    const r = await post({ key: `relay:rs:${RUN}`, stream_id: streamId, username: '[RobotStreamer] buddy', message, source_platform: 'rs', mirror: true });
+    const r = await post({ key: `relay:twitch:${RUN}`, stream_id: streamId, username: '[Twitch] buddy', message, source_platform: 'twitch', mirror: true });
     assert.strictEqual(r.status, 200, r.text);
     const frame = await globalRoom.next((m) => m.type === 'chat' && m.message === message);
     assert.strictEqual(frame.is_global, false, 'the forwarded frame is still the stream room\'s');

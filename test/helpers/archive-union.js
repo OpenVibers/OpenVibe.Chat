@@ -56,7 +56,7 @@ async function seedArchive(db, count, { legacy = false } = {}) {
     await db.run(`INSERT INTO room_messages (id, room_id, user_id, subject_id, message, created_at, is_deleted)
         SELECT 1000000+g, 10001 + g % 5, u.id, u.subject_id, ${words}, ${t}, 0 FROM generate_series(1, ?) g JOIN ctx_users u ON u.id = 10001 + g % 5`, [smaller]);
     await db.run(`INSERT INTO relay_log (id, platform, external_channel, username, username_key, message, sent_at)
-        SELECT 1000000+g, CASE WHEN g % 2 = 0 THEN 'rs' ELSE 'youtube' END, 'fixture-channel-' || (g % 5), 'fixture-relay-' || (g % 3), 'fixture-relay-' || (g % 3), ${words}, ${t}
+        SELECT 1000000+g, CASE WHEN g % 2 = 0 THEN 'kick' ELSE 'youtube' END, 'fixture-channel-' || (g % 5), 'fixture-relay-' || (g % 3), 'fixture-relay-' || (g % 3), ${words}, ${t}
         FROM generate_series(1, ?) g`, [smaller]);
     await db.run('ANALYZE chat_messages');
     await db.run('ANALYZE room_messages');

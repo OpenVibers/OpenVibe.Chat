@@ -142,15 +142,24 @@ function renderRows(rows, render, presentation = mark, quiet = null) {
         const label = esc(run.label) + '’s room';
         const link = run.subject ? '<a class="oc-global-room-link" href="https://openvibe.live/u/' +
             esc(run.subject) + '" target="_blank" rel="noopener">in ' + label + '</a>' : '<span class="oc-global-room-link">in ' + label + '</span>';
-        const list = (messages, first = false) => '<ol class="oc-global-room-lines">' +
-            messages.map((m, i) => render(m, { room: true, tag: first && i === 0 ? link : '' })).join('\n') + '</ol>';
-        const disclosure = count > 2 ? '<details class="oc-global-room-disclosure"><summary class="oc-global-room-toggle">+' +
-            (count - 2) + ' more from ' + label + '</summary>' + list(run.messages.slice(2)) + '</details>' : '';
+        const list = (messages, tagged = -1) => '<ol class="oc-global-room-lines">' +
+            messages.map((m, i) => render(m, { room: true, tag: i === tagged ? link : '' })).join('\n') + '</ol>';
+        // Three lines or more: the newest on the card, named there, the earlier ones folded under one slim line with the
+        // faces of up to three who wrote them (the browser paints each face from its line; public/web/global-room-feed.js).
+        // In time order on the page; chat.css puts the closed fold under the newest.
+        const folds = count > 2;
+        const earlier = run.messages.slice(0, -1);
+        const writers = new Set(earlier.map((m) => m.user_id ? 'u' + m.user_id : String(m.username || m.anon_id || '').toLowerCase()));
+        const disclosure = folds ? '<details class="oc-global-room-disclosure"><summary class="oc-global-room-toggle">' +
+            '<span class="oc-global-room-faces" aria-hidden="true">' + '<i class="oc-global-room-face"></i>'.repeat(Math.min(3, writers.size)) +
+            '</span><span class="oc-global-room-say"><span class="oc-global-room-n">' + (count - 1) + '</span><span class="oc-global-room-what"> earlier in ' +
+            label + '</span></span></summary>' + list(earlier) + '</details>' : '';
         const keys = roomKeys(run);
         const fold = !!quiet && left(keys) === 0 && keys.some((k) => aiRooms.has(k));
         if (fold) { folded.add(run.owner || run.subject); lastFolded = out.length; }
         out.push('<li class="oc-global-room" data-room-owner="' + esc(run.owner) + '" data-room-subject="' +
-            esc(run.subject) + '" data-room-label="' + esc(run.label) + '"' + (fold ? ' data-ai-folded' : '') + '>' + list(run.messages.slice(0, 2), true) + disclosure + '</li>');
+            esc(run.subject) + '" data-room-label="' + esc(run.label) + '"' + (folds ? ' data-room-fold data-room-depth="' + (count > 3 ? 2 : 1) + '"' : '') +
+            (fold ? ' data-ai-folded' : '') + '>' + (folds ? disclosure + list(run.messages.slice(-1), 0) : list(run.messages, 0)) + '</li>');
         run = null;
     };
     for (const m of rows) {
