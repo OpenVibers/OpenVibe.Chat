@@ -981,7 +981,7 @@ div.oc-set-row { cursor: default; }
 .oc-set-legend { float: left; width: 100%; box-sizing: border-box; padding: 10px 14px 4px; }
 .oc-set-legend + .oc-set-row { clear: both; border-top: 0; }
 .oc-set-row input[type=radio] { flex: none; width: 22px; height: 22px; margin: 0; accent-color: var(--accent-strong, var(--oc-accent)); }
-.oc-set-row select { flex: none; max-width: 50%; margin: 0; }
+.oc-set-row select { flex: none; max-width: max(50%, 12em); margin: 0; }
 .oc-set-range input[type=range] { flex: 0 1 45%; min-width: 120px; accent-color: var(--accent-strong, var(--oc-accent)); padding: 0; border: 0; background: transparent; }
 .oc-set-actions { display: flex; gap: 6px; flex: none; }
 /* Every switch is the network's own (openvibe-shared ov-forms.css); two drawn here, one over the other, were 2 px off. */
