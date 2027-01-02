@@ -30,6 +30,10 @@ same on a retry with the same key; a suppressed `relay-log` writes no row (`chan
 (AI viewers, PowerChat, a welcome) for that message. Live's `[Label] ` prefix is taken off only when
 it is that platform's own label (`Twitch`, `Kick`, `YT`), once; a raw name is never stripped.
 
+A `relay-log` line may carry what its platform said was paid: `paid`, `gift` and `member_months`, in the shapes of
+`openre.chat.message` (openvibe-contracts PR #665; all optional). Only those shapes are kept on the log row
+(`relay_log.paid`); a line with any other shape there is logged without them, never refused for it. Nothing is granted for it.
+
 A line, a relayed sound or a `relay-record`, `relay-log`, `relay-hide` or `relay-unhide` from a platform Chat no longer
 relays (an older Live may still send one) is taken and dropped the same way: `{ok:true,suppressed:true}` for a line or a
 sound, `changes: 0` for a relay action, nothing saved, shown, logged or played, and no error.

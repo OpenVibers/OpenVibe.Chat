@@ -211,7 +211,9 @@
         if (m.timestamp) time.dateTime = String(m.timestamp);
         li.appendChild(time);
         li.appendChild(document.createTextNode(' '));
-        li.appendChild(el('span', 'oc-name', m.display_name || m.core_username || m.username || m.anon_id || 'someone'));
+        var who = el('span', 'oc-name', m.display_name || m.core_username || m.username || m.anon_id || 'someone'), plat = slugOf(m);
+        if (!m.user_id && plat && /^[a-z0-9-]{1,32}$/.test(plat)) { who.classList.add('oc-relay-name'); who.setAttribute('data-relay-platform', plat); }
+        li.appendChild(who);
         li.appendChild(document.createTextNode(' '));
         var body = el('span', 'oc-text');
         fillText(body, String(m.message || ''));
@@ -235,17 +237,25 @@
         if (m.held && m.held.why) markHeld(li, m.held.why);
         return li;
     }
-    // What the platform says was paid, gifted or a membership's months: drawn as server/web/pages.js globalMessage draws the
-    // served rows (public/web/paid-lines.js decorate), with the edge in the line's platform's colour; a sound row has none.
-    function paidLine(li, body, m) {
-        var paid = window.OVPaidLines, list = window.OVRelayPlatforms;
-        if (!paid || m.message_type === 'channel-sound') return;
-        var slug = list ? list.canon(m.source_platform, { unknown: true }) : '';
-        if (!slug && list) slug = ((list.tagOf(m.display_name || m.username || '') || list.tagOf(m.username || '')) || {}).slug || '';
-        paid.decorate(li, body, m.metadata, slug && list ? (list.get(slug) || {}).colour : '');
+    // A line from another platform, as server/web/pages.js globalMessage draws the served rows and chat.js draws Global
+    // (openvibe-shared's ov-relay-lines.js): what the platform says was paid, gifted or a membership's months, with the edge
+    // in the line's platform's colour (a sound row has none), and the OpenVibe person of a linked writer (`line-person`).
+    var relayLines = window.OVRelayLines || null;
+    function slugOf(m) {
+        var list = window.OVRelayPlatforms;
+        if (!list) return '';
+        var slug = list.canon(m.source_platform, { unknown: true });
+        return slug || ((list.tagOf(m.display_name || m.username || '') || list.tagOf(m.username || '')) || {}).slug || '';
     }
+    function paidLine(li, body, m) {
+        if (!relayLines || m.message_type === 'channel-sound') return;
+        var slug = slugOf(m), list = window.OVRelayPlatforms;
+        relayLines.decorate(li, body, m.metadata, slug && list ? (list.get(slug) || {}).colour : '');
+    }
+    var people = relayLines && relayLines.people({ root: function () { return feed; }, rows: 'li.oc-msg', id: 'data-id', name: '.oc-relay-name',
+        nameClass: 'oc-name oc-linked-name', textClass: 'oc-name-text', mark: '.oc-plat', picture: '--av-img' });
     // A line Anti-Slur Nudge holds back (server/chat/held-lines.js): only the streamer, their moderators and staff get `held`.
-    var HELD_WHY = { word: 'Anti-Slur Nudge', name: 'Anti-Slur Nudge, for the name it was said under', sender: 'Anti-Slur Nudge, they kept trying' };
+    var HELD_WHY = { word: 'Anti-Slur Nudge', name: 'Anti-Slur Nudge, for the name it was said under', sender: 'Anti-Slur Nudge, they kept trying', banned: 'banned or timed out here' };
     function markHeld(li, why) {
         var bar = li.querySelector('.oc-held-bar'); if (bar) bar.remove();
         li.classList.toggle('oc-held', !!why);
@@ -359,6 +369,8 @@
             }
         } else if (m.type === 'chat_held' && Array.isArray(m.ids)) {
             m.ids.forEach((v) => { var row = existing(idOf(v)); if (row) markHeld(row, m.why); });
+        } else if (m.type === 'line-person') {
+            if (people) people.frame(m);
         } else if (m.type === 'delete-messages') {
             var removed = Array.isArray(m.ids) ? m.ids : [m.id];
             removed.forEach((v) => { var key = idOf(v); if (key) { deletedReplyTargets.add(key); existing(key)?.remove(); } });
@@ -505,7 +517,7 @@
                 return;
             }
             if (m.type === 'channel_send_result') { settle(m); return; }
-            if (roomReady && (isRoomContent(m) || ['chat', 'chat_edited', 'chat_held', 'delete-messages', 'clear'].includes(m.type))) {
+            if (roomReady && (isRoomContent(m) || ['chat', 'chat_edited', 'chat_held', 'delete-messages', 'clear', 'line-person'].includes(m.type))) {
                 if (snapshot?.events.length === 300) backfill();
                 if (snapshot) snapshot.events.push(m);
                 apply(m);

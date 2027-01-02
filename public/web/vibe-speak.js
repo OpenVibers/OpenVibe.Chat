@@ -219,7 +219,7 @@
       over = true;
       if (ctl) { try { ctl.abort(); } catch (e) {} }
       if (asking === ctl) asking = null;
-      if (err && err.code === 'ai.allowance_spent') {
+      if (err && (err.code === 'ai.allowance_spent' || err.code === 'ai.speech_cap_reached')) {
         pauseAllowance(err.retryAt);
         function local() { if (i >= parts.length || mine !== gen) return Promise.resolve(); return sayDevice(parts[i++], p, mine).then(local); }
         return local();

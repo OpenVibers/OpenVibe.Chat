@@ -157,7 +157,7 @@ function hatOnly(m) {
 const WHERE_ICON = '<svg viewBox="0 0 24 24" width="12" height="12" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="5" width="19" height="13" rx="2.5"/><path d="M8 21h8"/><path d="m10 9.5 4.5 2.5-4.5 2.5z" fill="currentColor" stroke="none"/></svg>';
 // Every platform, its spellings, name, mark and colour: the one list (server/chat/platforms.js); public/web/chat.js reads it too.
 const platforms = require('../chat/platforms');
-const paidLines = require('../../public/web/paid-lines');
+const relayLines = require('openvibe-shared/ov-relay-lines');
 const platformSlug = (raw) => platforms.canon(raw, { unknown: true });
 const platformOf = (name) => platforms.tagOf(name);
 function platformBadge(slug) {
@@ -289,11 +289,10 @@ function globalMessage(m, { room = false, tag = '', typed = false } = {}) {
             : `<span class="oc-name oc-anon">${name}</span>`;
     const where = room ? tag : whereChip(m);
     const soundPill = channelSoundPillHtml(m);
-    // What the platform says was paid or gifted (public/web/paid-lines.js; public/web/chat.js paidLine draws the same).
-    const paid = soundPill ? null : paidLines.read(m.metadata);
-    const paidColour = paid && paid.chip && plat ? (platforms.get(plat.slug) || {}).colour : '';
-    const paidHtml = paid ? `${paid.chip ? `<span class="oc-paid-chip" title="${esc(paid.kind)}">${esc(paid.chip)}</span>` : ''}${paid.note ? `<span class="oc-paid-note">${esc(paid.note)}</span>` : ''}` : '';
-    const textHtml = soundPill || paidHtml + linkify(m.message, m.mentions);
+    // What the platform says was paid or gifted, drawn by openvibe-shared's ov-relay-lines.js paid() (the browser's decorate()
+    // in public/web/chat.js and channel-embed.js, and Live's chat, draw the same).
+    const paid = soundPill ? null : relayLines.paid(m.metadata, plat ? (platforms.get(plat.slug) || {}).colour : '');
+    const textHtml = soundPill || (paid ? paid.html : '') + linkify(m.message, m.mentions);
     const sourceStream = Number(m.source_stream_id || m.stream_id);
     const channelOwner = Number(m.channel_user_id);
     const avatar = String(m.avatar_url || '');
@@ -301,7 +300,7 @@ function globalMessage(m, { room = false, tag = '', typed = false } = {}) {
         ? (/^https:\/\/openvibe\.media\/o\/med_[0-9A-Z]{26}$/.test(avatar) ? avatar + '?w=80&fmt=webp' : avatar) : '';
     // Held back by the global room: only an admin's page has it (chat/held-lines.js; the browser's markHeld draws the same).
     const held = m.held && m.held.why ? heldLines.WHY[m.held.why] || heldLines.WHY.word : '';
-    return `<li class="oc-msg${held ? ' oc-held' : ''}${paid && paid.chip ? ` oc-paid oc-paid--${paid.step}` : ''}"${/^#[0-9a-f]{6}$/i.test(paidColour || '') ? ` style="--pc:${paidColour}"` : ''} data-id="${Number(m.id) || 0}" data-user="${Number(m.user_id) || 0}"${globalRooms.roomRowAttrs(m)}${sourceStream ? ` data-stream="${sourceStream}"` : ''}${channelOwner ? ` data-channel-owner="${channelOwner}"` : ''}${relayAuthor ? ` data-author-relay="${esc(relayAuthor)}"` : ''}${rowAvatar ? ` data-av="${esc(rowAvatar)}"` : ''}${Number(m.reply_to_id) ? ` data-reply-to="${Number(m.reply_to_id)}"` : ''}${eventReplyAttrs(m)}${typed ? typedReplyAttrs(m) : ''}${cardReplyAttrs(m, 'chat')}${relayKey ? ` data-relay-id="${esc(relayKey)}"` : ''}><time class="oc-time" datetime="${t.iso}">${t.text}</time> ${who}${globalRooms.mark ? globalRooms.mark.html(m) : ''}${roleBadge(m.role)}${where} <span class="oc-text">${textHtml}</span>${m.edited_at ? ` <span class="oc-muted oc-edited" data-edited-at="${esc(m.edited_at)}">edited · ${esc(hhmm(m.edited_at).text)}</span>` : ''}${ui.messageAttachments(m)}${ui.messageCards(m)}${translationHtml(m)}${held ? `<div class="oc-held-bar"><span>Hidden from everyone else: ${esc(held)}</span><button type="button" data-held="show">Show to everyone</button><button type="button" data-held="delete">Delete</button></div>` : ''}</li>`;
+    return `<li class="oc-msg${held ? ' oc-held' : ''}${paid && paid.rowClass ? ` ${paid.rowClass}` : ''}"${paid && paid.style ? ` style="${esc(paid.style)}"` : ''} data-id="${Number(m.id) || 0}" data-user="${Number(m.user_id) || 0}"${globalRooms.roomRowAttrs(m)}${sourceStream ? ` data-stream="${sourceStream}"` : ''}${channelOwner ? ` data-channel-owner="${channelOwner}"` : ''}${relayAuthor ? ` data-author-relay="${esc(relayAuthor)}"` : ''}${rowAvatar ? ` data-av="${esc(rowAvatar)}"` : ''}${Number(m.reply_to_id) ? ` data-reply-to="${Number(m.reply_to_id)}"` : ''}${eventReplyAttrs(m)}${typed ? typedReplyAttrs(m) : ''}${cardReplyAttrs(m, 'chat')}${relayKey ? ` data-relay-id="${esc(relayKey)}"` : ''}${relay && m.line_person ? ` data-line-person="${esc(JSON.stringify(m.line_person))}"` : ''}><time class="oc-time" datetime="${t.iso}">${t.text}</time> ${who}${globalRooms.mark ? globalRooms.mark.html(m) : ''}${roleBadge(m.role)}${where} <span class="oc-text${paid && paid.textClass ? ` ${paid.textClass}` : ''}">${textHtml}</span>${m.edited_at ? ` <span class="oc-muted oc-edited" data-edited-at="${esc(m.edited_at)}">edited · ${esc(hhmm(m.edited_at).text)}</span>` : ''}${ui.messageAttachments(m)}${ui.messageCards(m)}${translationHtml(m)}${held ? `<div class="oc-held-bar"><span>Hidden from everyone else: ${esc(held)}</span><button type="button" data-held="show">Show to everyone</button><button type="button" data-held="delete">Delete</button></div>` : ''}</li>`;
 }
 function dmMessage(m, me, view = 'room') {
     const t = hhmm(m.created_at);
@@ -539,6 +538,9 @@ ${about ? `<p>${esc(about)}</p>
                 if (!m.badgeFX && prof.badgeFX) m.badgeFX = prof.badgeFX;
             }
         } catch { /* the names stay plain */ }
+        // A linked writer's Twitch, Kick or YouTube line is drawn as them when Network's answer is known; else it is asked
+        // about now and its `line-person` frame follows (chat/linked-people.js). The page never waits on Network.
+        await require('../chat/linked-people').forRows(require('../chat/chat-server'), shown);
         const composer = actor.kind === 'user'
             ? (actor.user.is_banned ? notice('error', 'Your account is banned from chat.') : shell.composer({ action: '/send', label: 'Message to everyone', placeholder: 'Message everyone on OpenVibe', max: 500, media: Boolean(isSubject(actor.user.subject_id) && require('../chat/global-attachments').enabled()) }))
             // A guest writes too (the owner, 2026-12-26: "anons should be able to chat tho"), over the socket;
@@ -2296,7 +2298,7 @@ ${notice('ok', 'Copy the secret now: it is not shown again. Anyone with the addr
                 ? shell.composer({ action: req.path, label: `Message ${name}`, placeholder: `Message ${name}…`, disabled: true })
                 : `<p class="oc-muted oc-channel-signin">Sign in to chat in ${esc(name)}'s channel. <a href="/auth/login?next=${encodeURIComponent(req.path)}">Sign in</a></p>`;
             await page(req, res, 200, {
-                actor, shell: true, title: `${name} — channel chat`, path: req.path, robots: 'noindex, nofollow', script: false, footer: 'none', scripts: ['relay-platforms.js', 'paid-lines.js', 'channel-embed.js'],
+                actor, shell: true, title: `${name} — channel chat`, path: req.path, robots: 'noindex, nofollow', script: false, footer: 'none', relayLines: true, scripts: ['relay-platforms.js', 'channel-embed.js'],
                 page: { view: 'channel', channel: owner.username, channelUserId: owner.id, subjectId: owner.subject_id || null, communityUrl: config.web.communityUrl, streamId: liveRow && liveRow.is_live ? liveRow.id : null, me: me ? me.id : null },
                 body: `<div class="oc-channel-page">${shell.shell({
                     side: '<button type="button" class="oc-channel-return" data-oc-panel="main">Back to channel chat</button>' + shell.sideHome({ dms: [], friends: null, requests: null, you: me ? { name: me.display_name || me.username, status: 'Online', avatarUrl: me.avatar_url || '' } : null }),

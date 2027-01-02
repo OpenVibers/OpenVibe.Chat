@@ -1533,7 +1533,7 @@
   }
   // ── What a room with Anti-Slur Nudge holds back (server/chat/held-lines.js) ── only an admin's page ever gets `held`: the line in
   // red, why, and the two things to do with it. For everybody else such a line is not there at all.
-  var HELD_WHY = { word: 'Anti-Slur Nudge', name: 'Anti-Slur Nudge, for the name it was said under', sender: 'Anti-Slur Nudge, they kept trying' };
+  var HELD_WHY = { word: 'Anti-Slur Nudge', name: 'Anti-Slur Nudge, for the name it was said under', sender: 'Anti-Slur Nudge, they kept trying', banned: 'banned or timed out here' };
   function markHeld(li, why) {
     if (!li || !li.classList) return li;
     var bar = li.querySelector('.oc-held-bar'); if (bar) bar.remove();
@@ -1556,12 +1556,20 @@
       .then(function (r) { if (!r.ok) throw Error('refused'); if (button.getAttribute('data-held') === 'delete') li.remove(); else markHeld(li, null); })
       .catch(function () { off(false); showError('That did not work. Try again.'); });
   });
-  // ── A paid line (public/web/paid-lines.js reads it; server/web/pages.js draws the same): the amount is one solid chip
-  // before the words, the line sits on a calm ground with an edge in its platform's colour and is a step larger by tier.
-  // A gift and a membership's months are a quiet note. Nothing here moves.
+  // ── A paid line and a linked person (openvibe-shared's ov-relay-lines.js; server/web/pages.js and Live's chat draw the
+  // same): the amount is one solid chip before the words on a calm ground with an edge in its platform's colour, a step
+  // larger by tier, a gift or a membership's months a quiet note. Nothing here moves.
+  var relayLines = window.OVRelayLines || null;
   function paidLine(li, t, m, slug) {
-    if (window.OVPaidLines) window.OVPaidLines.decorate(li, t, m && m.metadata, slug ? platformInfo(slug).colour : '');
+    if (relayLines) relayLines.decorate(li, t, m && m.metadata, slug ? platformInfo(slug).colour : '');
   }
+  // One person, known everywhere (server/chat/linked-people.js): a Twitch, Kick or YouTube line whose writer linked that
+  // account and shows it in chats becomes them where it stands, their name and picture with the platform's mark beside it;
+  // person null gives the line its platform name back. The `line-person` frames, the history's `line_person` and the
+  // page's data-line-person rows all go through it.
+  var people = relayLines && relayLines.people({ root: function () { return feed; }, rows: 'li.oc-msg', id: 'data-id', name: '.oc-relay-name',
+    nameClass: 'oc-name oc-linked-name', textClass: 'oc-name-text', mark: '.oc-plat', picture: '--av-img',
+    platformName: function (slug) { return platformInfo(slug).name; } });
   function globalItem(m, room) {
     var ev = eventOf(m);
     if (ev) {
@@ -1633,31 +1641,8 @@
     applyKnownDecorRow(li);
     translated(li, translationOf(m));
     if (m.held && m.held.why) markHeld(li, m.held.why);
+    if (people) people.row(li, m.line_person);
     return li;
-  }
-  // One person, known everywhere (server/chat/linked-people.js): a Twitch, Kick or YouTube line whose writer linked that
-  // account and shows it in chats becomes them where it stands: their name, worn items and card, their picture when they
-  // show it, the platform's mark beside the name. person null gives the line its platform name back (they switched it off).
-  function linePerson(li, p, as) {
-    var who = li && li.querySelector('.oc-name'), ok = p && OV_SUBJECT.test(String(p.subject || '')) && typeof p.username === 'string';
-    if (!who || (!li.__asPlatform && (!ok || !who.classList.contains('oc-relay-name')))) return;
-    if (!li.__asPlatform) li.__asPlatform = { who: who, av: li.style.getPropertyValue('--av-img') };
-    var was = li.__asPlatform, next = was.who;
-    if (ok) {
-      var plat = was.who.getAttribute('data-relay-platform');
-      next = el('a', 'oc-name oc-linked-name');
-      next.appendChild(wearing({ subject: p.subject }, p.display_name || p.username, p.username));
-      next.href = LIVE + '/u/' + p.subject; next.setAttribute('data-subject', p.subject); next.setAttribute('data-handle', p.username);
-      next.setAttribute('aria-haspopup', 'dialog');
-      if (as && typeof as.name === 'string' && as.name) next.setAttribute('data-writes-as', 'Writes on ' + platformInfo(plat).name + ' as ' + as.name);
-      next.insertBefore(platformBadge(plat), next.firstChild);
-      if (p.avatar_url && /^https:\/\/[^\s"')]+$/.test(p.avatar_url)) { next.setAttribute('data-av', p.avatar_url); li.style.setProperty('--av-img', 'url("' + p.avatar_url + '")'); }
-      else if (was.av) li.style.setProperty('--av-img', was.av); else li.style.removeProperty('--av-img');
-    } else {
-      delete li.__asPlatform;
-      if (was.av) li.style.setProperty('--av-img', was.av); else li.style.removeProperty('--av-img');
-    }
-    who.replaceWith(next);
   }
   function removeIds(ids, withdrawQuotes = true) {
     if (!feed || !Array.isArray(ids)) return;
@@ -2062,6 +2047,8 @@
     var replay = null;
     var replayLimit = 300;
     var historyState = document.getElementById('oc-history-state');
+    // The page's own rows of a linked writer (server/web/pages.js data-line-person) are drawn as them now.
+    if (people) people.page();
     function renderHistoryGlobal(m) {
       var li = renderGlobal(m);
       applyKnownDecorRow(li);
@@ -2207,15 +2194,7 @@
       } else if (m.type === 'decor-updated') {
         applyDecorUpdate(m);
       } else if (m.type === 'line-person' && Array.isArray(m.ids)) {
-        // Each line is stamped with its account's mark; a change (every) reaches all the lines of that account kept here, not
-        // only the ids the server still remembers (a busy writer's older lines on Global follow a rename too).
-        var acct = typeof m.account === 'string' && /^[0-9a-f]{16,64}$/.test(m.account) ? m.account : null;
-        var rows = m.ids.map(function (id) { return feed.querySelector('li.oc-msg[data-id="' + Number(id) + '"]'); }).filter(Boolean);
-        if (acct) {
-          rows.forEach(function (li) { li.setAttribute('data-linked-account', acct); });
-          if (m.every) feed.querySelectorAll('li.oc-msg[data-linked-account="' + acct + '"]').forEach(function (li) { if (rows.indexOf(li) < 0) rows.push(li); });
-        }
-        rows.forEach(function (li) { linePerson(li, m.person, m.as); });
+        if (people) people.frame(m);
       } else if (m.type === 'live-card' && m.message) {
         liveCardNews(m.message);
         if (Array.isArray(m.joined)) removeIds(m.joined, false); // folded into a live card, not deleted

@@ -12,7 +12,7 @@
  *                        same write and delivery as Live's requests (internal-ingress applyAs) under keys made of the
  *                        platform's id, so a redelivery changes nothing. What the platform says was paid, gifted or a
  *                        membership's months (paid, gift, member_months: openvibe-contracts PR #665, all optional) is
- *                        kept with the line in the contract's shapes (public/web/paid-lines.js shape), so the room
+ *                        kept with the line in the contract's shapes (openvibe-shared/ov-relay-lines.js shape), so the room
  *                        shows it apart; nothing is granted for it. While Live's relay still reads the same chat, the
  *                        copy that comes second is left out (relay-twins.js). Our own copies (echo) are left out.
  *   openre.chat.deleted  the platform took lines away (some, one writer's, all): they leave the room, Global and the
@@ -26,7 +26,7 @@ const db = require('../db/database');
 const ctx = require('../live-context');
 
 const platforms = require('./platforms');
-const paidLines = require('../../public/web/paid-lines');
+const paidLines = require('openvibe-shared/ov-relay-lines');
 
 const PRINCIPAL = 'openre';
 /**
@@ -55,7 +55,7 @@ const str = (v, max) => typeof v === 'string' && v.length > 0 && v.length <= max
 const keyOf = (p, part) => `openre:${p.place}:${crypto.createHash('sha256').update(String(p.id)).digest('hex').slice(0, 40)}:${part}`;
 // A refusal (a shape the ingress does not take, a stream Live no longer has, a key already used for other words) ends
 // that step: Events would only deliver it again and again. Anything else throws, and Events delivers it again.
-const apply = (chatServer, family, body) => require('./internal-ingress').applyAs(chatServer, PRINCIPAL, family, body)
+const apply = (chatServer, family, body, opts) => require('./internal-ingress').applyAs(chatServer, PRINCIPAL, family, body, opts)
     .catch((err) => { if (err.status >= 400 && err.status < 500) return { refused: err.status }; throw err; });
 
 function slotOf(p) {
@@ -104,7 +104,7 @@ async function message(chatServer, p, now) {
     // The log is given the name as the room shows it: it takes off only the platform's own label, the one added here, so a
     // writer's own "[Twitch] Sam" (Vaughn Live) or "[GoodGame] Pat" (GoodGame) stays whole (database.js logRelayMessage).
     const log = await apply(chatServer, 'moderation', { key: keyOf(p, 'log'), action: 'relay-log', platform: place.id, channel: p.room, channel_name: p.room,
-        username: prefixed, message: p.text, avatar_url: picture, sent_at: p.born_at, stream_id: stream.id, hidden, ...owns });
+        username: prefixed, message: p.text, avatar_url: picture, sent_at: p.born_at, stream_id: stream.id, hidden, ...owns, ...paidLines.shape(p) });
     // The log row that stands (ours, or Live's copy that came first), so the platform's deletion takes it out of the log.
     if (log.id) await db.run(`INSERT INTO openre_log_lines (line_id, stream_id, openre_stream, platform, writer_id, writer_login, log_id, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT (line_id) DO NOTHING`, [`${place.id}:${p.id}`.slice(0, 120), stream.id, p.stream_id, place.id, w.id || null, w.login ? String(w.login).toLowerCase() : null, log.id, now]);
@@ -118,17 +118,22 @@ async function message(chatServer, p, now) {
         return 'sound';
     }
     const paid = paidLines.shape(p);
+    const linked = require('./linked-people');
+    // A linked writer Network answered about already, banned or timed out in this stream: the line is saved held, so it goes
+    // to nobody but who moderates there (linked-people.js heldBefore). One not known yet is held once the answer comes.
+    const banned = str(w.id, 100) && await linked.heldBefore({ platform: place.id, id: w.id, streamId: stream.id });
     const saved = await apply(chatServer, 'messages', { key: keyOf(p, 'line'), stream_id: stream.id, username: prefixed, message: p.text,
         message_type: 'chat', is_global: false, source_platform: place.id, mirror: true, ...owns, ...(paid ? { metadata: paid } : {}),
         frame: { role: 'external', ...color, ...(picture ? { avatar_url: picture } : {}) },
-        tts: { identity_key: `${place.id}:${prefixed}` } });
+        tts: { identity_key: `${place.id}:${prefixed}` } }, banned ? { held: 'banned' } : undefined);
     // Live's copy came first: this one is left out, and the platform's id is kept for the line that stands, so a deletion finds it.
     const message = saved.id || saved.twin_of;
     if (message) await db.run(`INSERT INTO openre_lines (line_id, stream_id, openre_stream, platform, writer_id, writer_login, message_id, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT (line_id) DO NOTHING`, [`${place.id}:${p.id}`.slice(0, 120), stream.id, p.stream_id, place.id, w.id || null, w.login ? String(w.login).toLowerCase() : null, message, now]);
     // The writer's linked OpenVibe person, if they show it in chats (linked-people.js): the line that stands becomes them a
     // moment later; it is never waited for. The platform's own id only, never the name somebody else may take over.
-    if (message && !saved.refused) require('./linked-people').line(chatServer, { platform: place.id, id: str(w.id, 100) ? w.id : null, name, messageId: message, streamId: stream.id });
+    if (message && !saved.refused) linked.line(chatServer, { platform: place.id, id: str(w.id, 100) ? w.id : null, name, messageId: message, streamId: stream.id,
+        text: p.text, logId: log.id || null, held: saved.held === 'banned' });
     if (saved.suppressed || saved.refused || !saved.id) return 'left_out';
     if (now - prunedAt > 3600_000) {
         prunedAt = now;
@@ -140,7 +145,7 @@ async function message(chatServer, p, now) {
         await apply(chatServer, 'events', { key: keyOf(p, 'welcome'), target: { kind: 'stream', id: stream.id },
             frame: { type: 'system', message: `Welcome ${name} from ${place.label || place.name}! 👋`, timestamp: p.born_at } });
     }
-    return 'shown';
+    return saved.held === 'banned' ? 'held' : 'shown';
 }
 
 /**

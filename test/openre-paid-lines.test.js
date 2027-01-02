@@ -1,8 +1,8 @@
 'use strict';
 /**
  * A paid line from OpenRestream (openre.chat.message `paid`, `gift`, `member_months`; openvibe-contracts PR #665) is kept
- * with the line as the platform reported it (public/web/paid-lines.js shape, server/chat/openre-lines.js), goes to the room with it, and the page
- * draws its amount (public/web/paid-lines.js, server/web/pages.js):
+ * with the line as the platform reported it (openvibe-shared/ov-relay-lines.js shape, server/chat/openre-lines.js), goes to the room with it, and the page
+ * draws its amount (openvibe-shared/ov-relay-lines.js paid(), server/web/pages.js):
  *
  *   - money is an amount in the currency's minor unit and an ISO 4217 code, both or none; bits are a count and never money;
  *     a gift is how many (never to whom); months are 1..1200. Anything else is left out, and the line still goes out
@@ -13,7 +13,7 @@ const assert = require('assert');
 const { ids } = require('openvibe-contracts');
 const { signDeliveryHeaders } = require('openvibe-sdk/events');
 const { boot, suite } = require('./helpers');
-const paidLines = require('../public/web/paid-lines');
+const paidLines = require('openvibe-shared/ov-relay-lines');
 
 const t = suite('openre-paid-lines');
 const SECRET = 'q'.repeat(64);
@@ -116,25 +116,28 @@ t('Global\'s page draws the amount before the words, the gift and months as a no
     const page = await h.http('GET', '/');
     assert.strictEqual(page.status, 200);
     const row = (text) => (page.text.match(new RegExp(`<li class="oc-msg[^"]*"[^>]*>(?:(?!</li>).)*${text}`, 's')) || [''])[0];
-    assert.match(row('thanks for the stream'), /^<li class="oc-msg oc-paid oc-paid--1" style="--pc:#ff0000"/);
-    assert.match(row('thanks for the stream'), /<span class="oc-text"><span class="oc-paid-chip" title="Super Chat">\$5\.00<\/span>thanks for the stream/);
-    assert.match(row('big one'), /oc-paid--3.*<span class="oc-paid-chip" title="Super Chat">¥1,000<\/span>big one/s);
-    assert.match(row('ten for the room'), /<span class="oc-text"><span class="oc-paid-note">gifted 10 subs<\/span>ten for the room/);
+    assert.match(row('thanks for the stream'), /^<li class="oc-msg ovln-paid ovln-paid--1" style="--pc:#ff0000"/);
+    assert.match(row('thanks for the stream'), /<span class="oc-text ovln-words"><span class="ovln-chip" title="Super Chat">\$5\.00<\/span>thanks for the stream/);
+    assert.match(row('big one'), /ovln-paid--3.*<span class="ovln-chip" title="Super Chat">¥1,000<\/span>big one/s);
+    assert.match(row('ten for the room'), /<span class="oc-text"><span class="ovln-note">gifted 10 subs<\/span>ten for the room/);
     assert.match(row('ten for the room'), /^<li class="oc-msg" data-id/, 'a gift is a quiet note, not a paid ground');
-    assert.match(row('fourteen months'), /<span class="oc-paid-note">member for 14 months<\/span>/);
+    assert.match(row('fourteen months'), /<span class="ovln-note">member for 14 months<\/span>/);
     assert.match(row('a plain line'), /^<li class="oc-msg" data-id/);
-    assert.doesNotMatch(row('a plain line'), /oc-paid/);
-    assert.match(page.text, /<script src="\/web\/paid-lines\.js\?v=[^"]+" defer><\/script>\s*<script src="\/web\/chat-history\.js/, 'the browser reads it before chat.js');
+    assert.doesNotMatch(row('a plain line'), /ovln-/);
+    assert.match(page.text, /<script src="\/shared\/ov-relay-lines\.js\?v=[^"]+" defer><\/script>\s*<script src="\/web\/chat-history\.js/, 'the browser reads it before chat.js');
+    assert.match(page.text, /<link rel="stylesheet" href="\/shared\/ov-relay-lines\.css\?v=[^"]+">/, 'with its look');
+    assert.strictEqual((await h.http('GET', '/web/paid-lines.js')).status, 404, 'the old copy is gone');
 });
 
 t('a channel\'s room serves the amount and loads the browser\'s drawing before its own script', async () => {
     const page = await h.http('GET', '/channel/paidstreamer');
     assert.strictEqual(page.status, 200, page.text.slice(0, 200));
     const row = (text) => (page.text.match(new RegExp(`<li class="oc-msg[^"]*"[^>]*>(?:(?!</li>).)*${text}`, 's')) || [''])[0];
-    assert.match(row('thanks for the stream'), /^<li class="oc-msg oc-paid oc-paid--1" style="--pc:#ff0000"/);
-    assert.match(row('thanks for the stream'), /<span class="oc-paid-chip" title="Super Chat">\$5\.00<\/span>thanks for the stream/);
-    assert.match(page.text, /<script src="\/web\/relay-platforms\.js\?v=[^"]+" defer><\/script>\s*<script src="\/web\/paid-lines\.js\?v=[^"]+" defer><\/script>\s*<script src="\/web\/channel-embed\.js/,
-        'channel-embed.js draws a live and a backfilled line with window.OVPaidLines');
+    assert.match(row('thanks for the stream'), /^<li class="oc-msg ovln-paid ovln-paid--1" style="--pc:#ff0000"/);
+    assert.match(row('thanks for the stream'), /<span class="ovln-chip" title="Super Chat">\$5\.00<\/span>thanks for the stream/);
+    assert.match(page.text, /<script src="\/shared\/ov-relay-lines\.js\?v=[^"]+" defer><\/script>\s*<script src="\/web\/relay-platforms\.js\?v=[^"]+" defer><\/script>\s*<script src="\/web\/channel-embed\.js/,
+        'channel-embed.js draws a live and a backfilled line with window.OVRelayLines');
+    assert.match(page.text, /<link rel="stylesheet" href="\/shared\/ov-relay-lines\.css\?v=[^"]+">/, 'with its look');
 });
 
 t.run(async () => { if (room) room.close(); if (h && h.close) await h.close(); });

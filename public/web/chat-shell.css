@@ -8,7 +8,7 @@
    the menu's Chat door: "why black line", the main's 6 px above the head and under the box, the page's darker ground). */
 .oc-embedded .oc-main.oc-main--shell { padding: 0; }
 .oc-embedded .oc-app { height: 100dvh; min-height: 0; }
-.oc-app { display: grid; grid-template-columns: 72px 240px minmax(0, 1fr) 0; height: calc(100dvh - var(--ovnav-h, 56px)); min-height: 420px; background: var(--oc-panel); overflow: hidden; }
+.oc-app { display: grid; grid-template-columns: 72px 240px minmax(0, 1fr) 0; height: calc(100dvh - var(--ovnav-h, 56px)); min-height: 0; background: var(--oc-panel); overflow: hidden; }
 .oc-app.is-members { grid-template-columns: 72px 240px minmax(0, 1fr) 240px; }
 .oc-app > .oc-col-members { overflow: hidden; border-left: 0; }
 .oc-app.is-members > .oc-col-members { overflow-y: auto; border-left: 1px solid var(--oc-line); }
@@ -169,7 +169,7 @@ a.oc-voice-person:hover, a.oc-voice-person:focus-visible { color: var(--oc-text)
 @media (max-width: 760px) {
   /* The shell takes what the navbar and the app bar leave, so a channel fills the screen and its composer sits at the
      bottom, above the app bar (the body keeps --ovnav-appbar-h of padding for it). */
-  .oc-app { height: calc(100dvh - var(--ovnav-h, 56px) - var(--ovnav-appbar-h, 0px)); min-height: 360px; }
+  .oc-app { height: calc(100dvh - var(--ovnav-h, 56px) - var(--ovnav-appbar-h, 0px)); }
   .oc-embedded .oc-app { height: 100dvh; min-height: 0; }
   .oc-page { padding: 14px 16px 20px; }
   .oc-app.is-members { grid-template-columns: minmax(0, 1fr); }

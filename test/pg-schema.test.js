@@ -49,6 +49,7 @@ const TABLES = [
     'openre_streams', 'openre_lines',        // 0181: the Live slot of an OpenRestream stream; the chat line each platform line became
     'one_chat_settings', 'one_chat_keep_home', 'one_chat_out', 'openre_log_lines',   // 0182: One chat everywhere; the log row of each platform line
     'relay_twins',                           // 0183: the two copies of a relayed line, kept across a restart
+    'relay_log_people',                      // 0186: the person a log row of a linked platform account shows as, while shown
     'archive_opt_outs',                      // 0096: public-archive per-person opt-outs (R1218-1642-1)
     'archive_removal_requests',              // 0102: public-archive message removal requests
     'channel_send_receipts',                 // 0133: private send acknowledgement keys
