@@ -17,6 +17,31 @@
         var m = /(?:^|;\s*)ov_token=([^;]+)/.exec(document.cookie || '');
         try { return m ? decodeURIComponent(m[1]) : undefined; } catch (_) { return undefined; }
     }
+    function flashRow(row) {
+        const pending = flashRow.pending || (flashRow.pending = new WeakMap());
+        const previous = pending.get(row);
+        if (previous) previous();
+        else row.classList.remove('oc-flash');
+        if (document.documentElement.getAttribute('data-ov-motion') === 'off') return;
+        let timer;
+        function clear(event) {
+            if (event && (event.target !== row || event.animationName !== 'ocFlash')) return;
+            // A jump can restart the animation before the old cancellation event arrives.
+            if (event && row.getAnimations().some(a => a.animationName === 'ocFlash' && (a.pending || a.playState === 'running'))) return;
+            clearTimeout(timer);
+            row.classList.remove('oc-flash');
+            row.removeEventListener('animationend', clear);
+            row.removeEventListener('animationcancel', clear);
+            pending.delete(row);
+        }
+        void row.offsetWidth;
+        pending.set(row, clear);
+        row.addEventListener('animationend', clear);
+        row.addEventListener('animationcancel', clear);
+        row.classList.add('oc-flash');
+        // Folded rows can stop painting without delivering an animation event. Never keep their flash class.
+        timer = setTimeout(clear, 1800);
+    }
     function el(tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
     var noteTimer = 0;
     function pasteAnchor(href) {
@@ -165,7 +190,7 @@
         if (!title) return;
         var q=el('button','oc-reply-to','↪ '+title); q.type='button';
         if (removed) { q.disabled = true; q.dataset.replyRemoved = '1'; }
-        else q.onclick=()=>{var target=event ? Array.from(feed.querySelectorAll('[data-event-ref]')).find(r=>r.dataset.eventRef===event) : existing(id); if(target){target.scrollIntoView({block:'center',behavior:'auto'});target.classList.remove('oc-flash');void target.offsetWidth;target.classList.add('oc-flash');}else if(event&&/^https:\/\/[^\s]+$/.test(row.dataset.replyUrl||''))window.open(row.dataset.replyUrl,'_blank','noopener,noreferrer');};
+        else q.onclick=()=>{var target=event ? Array.from(feed.querySelectorAll('[data-event-ref]')).find(r=>r.dataset.eventRef===event) : existing(id); if(target){target.scrollIntoView({block:'center',behavior:'auto'});flashRow(target);}else if(event&&/^https:\/\/[^\s]+$/.test(row.dataset.replyUrl||''))window.open(row.dataset.replyUrl,'_blank','noopener,noreferrer');};
         row.prepend(q);
     }
     function hydrateReplies() {
