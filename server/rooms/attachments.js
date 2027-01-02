@@ -12,6 +12,8 @@
  * The bytes live in Media, never in Chat: the row here is what a reader needs to draw the file.
  */
 const db = require('../db/database');
+const { forFile } = require('openvibe-shared/files/open-with');
+const fileCard = require('../../public/web/file-card');
 
 /** Media's composer attachment id. */
 const ATTACHMENT_ID = /^att_[0-9A-HJKMNP-TV-Z]{26}$/;
@@ -118,6 +120,10 @@ function publicReference(row) {
     };
     const pb = mediaUrl(row.playback_url);
     if (pb) out.playback = { url: pb, mime: row.playback_mime || out.media_type, ready: !!row.playback_ready };
+    // What a reader can do next with a file (Shared's one list, files/open-with): only the places with an address, and
+    // the file's own address is never handed on (a DM's file stays between the two), so Ask Vibe gets only its name.
+    // Two at most, the most fitting first: a chat line stays a line, the rest is one press away on the file's site.
+    if (!fileCard.played(out)) out.next = forFile({ kind: fileCard.kindOf(out), name: out.name, mime: out.media_type }).filter((n) => n.href).slice(0, 2).map((n) => ({ label: n.label, href: n.href, icon: n.icon }));
     return out;
 }
 

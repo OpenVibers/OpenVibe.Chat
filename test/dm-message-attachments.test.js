@@ -168,7 +168,7 @@ t('openvibe.chat\'s DM page: its box takes files, and a message draws its pictur
     const html = await fetch(`${h.base}/messages/${conv}`, { headers: { cookie: `ov_token=${ann.token}` } }).then((r) => r.text());
     assert.match(html, /<form class="oc-compose"[^>]*data-ovc-media="1"/, 'the box sends files to Media as they are picked');
     assert.match(html, /class="oc-attach-item oc-attach-image" href="https:\/\/openvibe\.media\/a\/x\/beach\.jpg"/, 'the picture is drawn');
-    assert.match(html, /oc-attach-file[^>]*>site\.zip</, 'a file is a link');
+    assert.match(html, /<div class="ovfv-line" data-kind="archive">[\s\S]*?>site\.zip<\/a>/, 'a file is the network\'s file card');
 });
 
 t.run(async () => { if (h) await h.close(); });

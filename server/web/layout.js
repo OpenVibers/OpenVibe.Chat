@@ -239,7 +239,8 @@ function contentSecurityPolicy(nonce, wsOrigin = 'wss://openvibe.chat', partyPro
         // https://openvibe.chat: the shared mini-player's chat embeds Chat's channel room on every site
         // it follows people to — on Chat's other host (openvibe.party, the party pages) 'self' is the
         // party origin, so the Chat frame needs naming here too (Shared #933 review).
-        `frame-src 'self' https://openvibe.bot https://openvibe.chat https://*.openvibe.link https://openvibe.network${partyProviders ? ' https://www.youtube-nocookie.com https://player.twitch.tv https://embed.twitch.tv' : ''}`,
+        // https://openvibe.media: a PDF a message carries shows its pages in its file card when pressed (ov-files.js).
+        `frame-src 'self' https://openvibe.bot https://openvibe.chat https://*.openvibe.link https://openvibe.media https://openvibe.network${partyProviders ? ' https://www.youtube-nocookie.com https://player.twitch.tv https://embed.twitch.tv' : ''}`,
         // In another OpenVibe site's frame (app-embed-pages.js): those sites; otherwise this one only.
         `frame-ancestors ${frameAncestors}`,
         "base-uri 'self'",
@@ -369,6 +370,7 @@ ${o.party ? `<link rel="stylesheet" href="${ovServe.url('player.css')}">\n<link 
 ${o.script || o.app ? `<script src="${asset('agent-run-card.js')}" defer></script>` : ''}
 ${String(o.body || '').includes('id="oc-compose"') || o.app ? `<script src="${ovServe.url('messages.js')}" defer></script>` : ''}
 ${String(o.body || '').includes('oc-msg') || String(o.body || '').includes('oc-feed') || o.app ? `<link rel="stylesheet" href="${ovServe.url('ov-linkcard.css')}">\n<script src="${ovServe.url('ov-linkcard.js')}" defer></script>` : ''}
+${o.script || String(o.body || '').includes('data-ovfv') || String(o.body || '').includes('ovfv-line') ? `<link rel="stylesheet" href="${ovServe.url('ov-files.css')}">\n<script src="${ovServe.url('ov-files.js')}" defer></script>\n<script src="${asset('file-card.js')}" defer></script>` : ''}
 ${composerStyles ? `<link id="ovc-styles" rel="stylesheet" href="${ovServe.url('ov-composer.css')}">` : ''}
 ${personCard || String(o.body || '').includes('oc-msg') || String(o.body || '').includes('oc-feed') ? `<script src="${ovServe.url('user-card.js')}" defer></script>\n` : ''}${personCard ? `<script src="${ovServe.url('ov-user.js')}" defer></script>\n` : ''}${String(o.body || '').includes('id="oc-compose"') ? `<script src="${ovServe.url('ov-composer.js')}" defer></script>\n<script src="${asset('composer.js')}" defer></script>` : ''}
 ${o.relayLines ? `<script src="${ovServe.url('ov-relay-lines.js')}" defer></script>` : ''}

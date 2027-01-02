@@ -516,6 +516,9 @@ html[data-ov-motion="off"] .oc-tile, html[data-ov-motion="off"] .oc-call-sheet {
 .oc-attach-audio audio { width: 100%; max-width: 380px; height: 40px; }
 .oc-attach-file { display: inline-block; padding: 6px 12px; border: 1px solid var(--oc-line); border-radius: 999px; background: var(--oc-panel-2); color: var(--oc-text); font-size: .9em; text-decoration: none; overflow-wrap: anywhere; }
 .oc-attach-file:hover { border-color: var(--oc-accent); }
+/* A file that is not a picture, a video or a sound is Shared's file card (file-card.js): it sits in the message's column. */
+.oc-attach > .ovfv, .oc-attach > .ovfv-line { margin: 0; }
+.oc-attach:has(> .ovfv, > .ovfv-line) { max-width: min(600px, 100%); }
 .oc-pics { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0 2px; }
 .oc-pic { display: block; line-height: 0; border-radius: 10px; }
 .oc-pic img { display: block; width: auto; max-width: min(320px, 100%); max-height: 240px; border-radius: 10px; border: 1px solid var(--oc-line); background: var(--oc-panel-2); object-fit: cover; }

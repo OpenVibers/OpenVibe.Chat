@@ -14,6 +14,8 @@
 const { esc } = require('./layout');
 const { ICONS } = require('./icons');
 const { SUBJECT_RE } = require('./names');
+const OVFiles = require('openvibe-shared/ov-files');
+const fileCard = require('../../public/web/file-card');
 
 function head({ title, sub = '', back = null, actions = [], avatar = '', cls = '' }) {
     return `<header class="oc-page-head${cls ? ` ${esc(cls)}` : ''}">
@@ -256,13 +258,15 @@ function mediaAttachment(a) {
     return `<a class="oc-attach-item oc-attach-file" href="${esc(url)}" target="_blank" rel="noopener noreferrer">${title}</a>`;
 }
 
-/** The files a message carries (at most four), or nothing. */
+/** The files a message carries (at most four), or nothing: pictures, videos and sounds in Chat's own player, every
+ *  other file as the network's file card (public/web/file-card.js). */
 function messageAttachments(m) {
     const list = Array.isArray(m && m.media_attachments) ? m.media_attachments : [];
     if (!list.length) return '';
-    const items = list.map(mediaAttachment).filter(Boolean);
-    if (!items.length) return '';
-    return `<div class="oc-attach">${items.join('')}</div>`;
+    const items = list.filter(fileCard.played).map(mediaAttachment).filter(Boolean);
+    const files = fileCard.html(list, OVFiles.draw, mediaUrl);
+    if (!items.length && !files) return '';
+    return `<div class="oc-attach">${items.join('')}${files}</div>`;
 }
 
 const hueOf = (slug) => { let h = 0; for (const c of String(slug)) h = (h * 31 + c.charCodeAt(0)) % 360; return h; };
