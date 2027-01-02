@@ -1,7 +1,7 @@
 'use strict';
 /**
  * One person, known everywhere, in a real Chrome on Global at 390 and 1280 px, dark and light (server/chat/linked-people.js,
- * public/web/chat.js linePerson): a Twitch line whose writer linked that account comes the real way (openre.chat.message
+ * openvibe-shared's ov-relay-lines.js people() in public/web/chat.js and channel-embed.js): a Twitch line whose writer linked that account comes the real way (openre.chat.message
  * from Events) and becomes them where it stands: their OpenVibe name, marked for their worn items, their picture, the
  * platform's mark beside the name; pressing the name opens their card, which says "Writes on Twitch as sam_tv". Another
  * writer's line stays the platform's name. When they switch it off (the event), the line gets its platform name back.
@@ -76,13 +76,13 @@ t('a linked writer\'s line becomes them, opens their card, and goes back when th
             await b.eventually(async () => assert.equal(await pg.evaluate(`(() => { const a = ${row(sam)}[0]?.querySelector('a.oc-name.oc-linked-name'); return a ? a.dataset.subject : null; })()`), SAM, `becomes the person: ${L}`), { timeout: 10000 });
             const drawn = await pg.evaluate(`(() => { const li = ${row(sam)}[0], a = li.querySelector('a.oc-name');
                 return { rows: ${row(sam)}.length, name: a.querySelector('.oc-name-text').textContent, worn: a.querySelector('.oc-name-text').getAttribute('data-ov-subject'),
-                    mark: a.querySelector('.oc-plat') && a.querySelector('.oc-plat').title, face: li.style.getPropertyValue('--av-img'),
+                    mark: [...li.querySelectorAll('.oc-plat, .ovln-mark')].map((m) => m.title), face: li.style.getPropertyValue('--av-img'),
                     other: !!${row(pat)}[0].querySelector('button.oc-relay-name'), wide: document.documentElement.scrollWidth <= innerWidth,
                     ground: (() => { const d = document.createElement('i'); d.style.color = 'var(--bg-primary)'; document.body.append(d); const [r, g, b] = getComputedStyle(d).color.match(/[0-9.]+/g).map(Number); d.remove(); return (r + g + b) / 3; })() }; })()`);
             assert.equal(drawn.rows, 1, `the line stays one line where it came: ${L}`);
             assert.equal(drawn.name, 'Sam Vibes', L);
             assert.equal(drawn.worn, SAM, `marked for their worn items: ${L}`);
-            assert.equal(drawn.mark, 'From Twitch', `the platform's mark beside the name: ${L}`);
+            assert.deepEqual(drawn.mark, ['From Twitch'], `the platform's mark beside the name, once: ${L}`);
             assert.ok(drawn.face.includes(PERSON.avatar_url), `their picture: ${L}`);
             assert.ok(drawn.other, `another writer stays the platform's name: ${L}`);
             assert.ok(drawn.wide, `no sideways scroll: ${L}`);
@@ -142,6 +142,59 @@ t('rename-after-51: a rename reaches all 51 lines Global keeps of that writer, a
         assert.deepEqual(await pg.evaluate(names('kit line')), ['Kit'], 'another writer stays who they are');
         assert.equal(await pg.evaluate('document.documentElement.scrollWidth <= innerWidth'), true, 'no sideways scroll');
     } finally { await pg.close(); await ctx.dispose(); }
+});
+
+t('a linked writer\'s line already on Global when the page loads is drawn as them at once: 390 and 1280, dark and light', async () => {
+    const linked = require('../server/chat/linked-people');
+    const LEE = `usr_${ids.ulid()}`;
+    h.netLinked.people.set('twitch:503', { subject: LEE, username: 'lee', display_name: 'Lee Ray', avatar_url: null, proof: 'account' });
+    for (const width of [390, 1280]) for (const scheme of ['light', 'dark']) {
+        const L = `${width}px ${scheme}`, text = `lee before ${width} ${scheme}`;
+        assert.equal((await say(text, { id: '503', login: 'lee_tv', name: 'lee_tv' })).body.outcome, 'shown');
+        await linked._flushNow();   // known now: its frame went out before this page was opened
+        const ctx = await browser.newContext();
+        const pg = await b.openPage(browser, ctx, { width, height: 900 });
+        try {
+            await pg.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: scheme }] });
+            if (scheme === 'light') await pg.send('Page.addScriptToEvaluateOnNewDocument', { source: PICK });
+            await pg.goto(`${h.base}/`, { quietMs: 200, minMs: 0 });
+            const row = `[...document.querySelectorAll('li.oc-msg')].find((x) => (x.querySelector('.oc-text') || {}).textContent === ${JSON.stringify(text)})`;
+            await b.eventually(async () => assert.equal(await pg.evaluate(`document.readyState === 'complete' && !!${row}`), true), { timeout: 10000 });
+            const drawn = await pg.evaluate(`(() => { const a = ${row}.querySelector('a.oc-name.oc-linked-name');
+                return { subject: a && a.dataset.subject, name: a && a.querySelector('.oc-name-text').textContent, as: a && a.getAttribute('data-writes-as'),
+                    // The page sets a first page's marks just after the name (is-end), as it does for every relayed line.
+                    mark: (${row}.querySelector('.oc-plat') || {}).title || null, wide: document.documentElement.scrollWidth <= innerWidth }; })()`);
+            assert.deepEqual(drawn, { subject: LEE, name: 'Lee Ray', as: 'Writes on Twitch as lee_tv', mark: 'From Twitch', wide: true }, L);
+        } finally { await pg.close(); await ctx.dispose(); }
+    }
+});
+
+// A channel's room (/channel/:name) runs public/web/channel-embed.js, not chat.js: the same line-person frame makes a
+// linked writer's line there them too, drawn by the same openvibe-shared ov-relay-lines.js people().
+t('a channel room draws a linked writer\'s line as them too: 390 dark and 1280 light', async () => {
+    for (const [width, scheme] of [[390, 'dark'], [1280, 'light']]) {
+        const L = `channel ${width}px ${scheme}`, id = `51${width}`, RAY = `usr_${ids.ulid()}`;
+        h.netLinked.people.set(`twitch:${id}`, { subject: RAY, username: 'ray', display_name: 'Ray Lane', avatar_url: null, proof: 'account' });
+        const ctx = await browser.newContext();
+        const pg = await b.openPage(browser, ctx, { width, height: 900 });
+        const row = (text) => `[...document.querySelectorAll('#oc-feed li.oc-msg')].find((x) => ((x.querySelector('.oc-text') || {}).textContent || '').startsWith(${JSON.stringify(text)}))`;
+        try {
+            await pg.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: scheme }] });
+            if (scheme === 'light') await pg.send('Page.addScriptToEvaluateOnNewDocument', { source: PICK });
+            await pg.goto(`${h.base}/channel/lpcstreamer`, { quietMs: 200, minMs: 0 });
+            await b.eventually(async () => assert.ok(await pg.evaluate(`document.readyState === 'complete' && !!window.OVRelayLines`), L), { timeout: 10000 });
+            // The socket has joined the room once a line of an unlinked writer arrives through it.
+            let k = 0;
+            await b.eventually(async () => { await say(`channel pat ${width} ${++k}`, { id: '502', login: 'pat', name: 'pat' }); assert.ok(await pg.evaluate(`!!${row(`channel pat ${width}`)}`), `joined: ${L}`); }, { timeout: 10000 });
+            const text = `channel ray ${width} ${scheme}`;
+            assert.equal((await say(text, { id, login: 'ray_tv', name: 'ray_tv' })).body.outcome, 'shown');
+            await b.eventually(async () => assert.equal(await pg.evaluate(`(() => { const a = ${row(text)}?.querySelector('a.oc-name.oc-linked-name'); return a ? a.dataset.subject : null; })()`), RAY, `becomes them: ${L}`), { timeout: 10000 });
+            const drawn = await pg.evaluate(`(() => { const a = ${row(text)}.querySelector('a.oc-linked-name');
+                return { name: a.querySelector('.oc-name-text').textContent, as: a.getAttribute('data-writes-as'),
+                    other: !!${row(`channel pat ${width}`)}.querySelector('.oc-relay-name:not(a)'), wide: document.documentElement.scrollWidth <= innerWidth }; })()`);
+            assert.deepEqual(drawn, { name: 'Ray Lane', as: 'Writes on Twitch as ray_tv', other: true, wide: true }, L);
+        } finally { await pg.close(); await ctx.dispose(); }
+    }
 });
 
 t.run(async () => { if (browser) await browser.close(); if (h && h.close) await h.close(); });

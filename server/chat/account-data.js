@@ -8,8 +8,9 @@
  *   network.account.export_requested  Chat's part (POST /internal/account-exports/:id/parts with a service token):
  *                                     their chat, room and direct messages, conversations and rooms, calls, blocks,
  *                                     emotes and sounds, the moderation actions taken on them, the chat assistant's
- *                                     profile of them, their archive opt-out and relayed-name claims, and what they
- *                                     wrote in a service's ticket conversation.
+ *                                     profile of them, their archive opt-out and relayed-name claims, the chat log's
+ *                                     lines of their linked Twitch, Kick or YouTube accounts that name them, and what
+ *                                     they wrote in a service's ticket conversation.
  *   network.account.deleted           what the subject (and the accounts merged into it) wrote or set up goes:
  *                                     - chat, room and direct messages they sent, their DM memberships (a
  *                                       conversation left with nobody goes), room memberships and attachments;
@@ -23,7 +24,9 @@
  *                                     - the channel, stream and user mirrors of their Live account (the user mirror
  *                                       stays as a tombstone);
  *                                     - ticket conversations they wrote in as the ticket's person; their replies
- *                                       in others' tickets stay without their subject.
+ *                                       in others' tickets stay without their subject;
+ *                                     - the chat log's links from their linked accounts' lines to them (the lines stay
+ *                                       the platform's, as every platform line is logged).
  *                                     Moderation actions stay as recorded, and so do their archive opt-out and
  *                                     relayed-name claims (they keep them out of the archive and AI training).
  *                                     Chat owns the six chat tables (channel_moderators, channel_moderation_settings,
@@ -144,6 +147,9 @@ const EXPORTS = [
     ['relay_name_claims.json', `SELECT platform, name_key, created_at, expires_at, verified_at, notes, notes_since FROM relay_name_claims WHERE subject_id = ANY(@s) ORDER BY id DESC LIMIT ${LIMIT}`],
     // The channels they proved with a room code (migration 0172), never the code's hash.
     ['relay_room_claims.json', `SELECT platform, name_key, channel, channel_name, created_at, expires_at, proven_at, replaced_at FROM relay_room_claims WHERE subject_id = ANY(@s) ORDER BY id DESC LIMIT ${LIMIT}`],
+    // The chat log's lines of their linked Twitch, Kick or YouTube accounts that name them (linked-acts.js, migration 0186),
+    // with the platform's id of the account: what the log shows as theirs.
+    ['linked_log_lines.json', `SELECT lp.platform, lp.account_id, rl.username, rl.external_channel_name AS channel, rl.message, rl.sent_at, lp.linked_at FROM relay_log_people lp JOIN relay_log rl ON rl.id = lp.log_id WHERE lp.subject_id = ANY(@s) ORDER BY lp.log_id DESC LIMIT ${LIMIT}`],
     // What they wrote in a service's ticket conversation (server/chat/internal-tickets.js; author 'user:<subject>').
     ['ticket_messages.json', `SELECT c.ticket_id, c.service, m.author_kind, m.body, m.created_at FROM ticket_messages m JOIN ticket_conversations c ON c.id = m.conversation_id WHERE m.author = ANY(@authors) ORDER BY m.id DESC LIMIT ${LIMIT}`],
 ];
@@ -203,6 +209,8 @@ const ERASE_FIRST = [
     // Their room codes and proven channels go. A channel they took out of the public log stays out (archive_room_offs
     // holds no person); whoever owns it can prove it again and put it back.
     ['relay_room_claims', 'DELETE FROM relay_room_claims WHERE subject_id = ANY(@s)'],
+    // The log stops naming them: its lines of their linked accounts stay the platform's, as every platform line is logged.
+    ['linked_log_lines', 'DELETE FROM relay_log_people WHERE subject_id = ANY(@s)'],
     [null, 'DELETE FROM chat_speech_allowance WHERE subject = ANY(@s)'],
     [null, 'DELETE FROM channel_send_receipts WHERE user_id = ANY(@ids) OR channel_user_id = ANY(@ids)'],
     // Their lines One chat everywhere put on Twitch, Kick or YouTube are taken back there (one-chat-out.js flush tells
@@ -381,6 +389,8 @@ const COVERAGE = Object.freeze({
         ...by(['subject_id'], 'archive_opt_outs', 'relay_name_claims'),
         // Their room codes and proven channels (migration 0172): exported and erased.
         ...by(['subject_id'], 'relay_room_claims'),
+        // The log's lines of their linked accounts that name them (migration 0186): exported, and the link erased.
+        ...by(['subject_id'], 'relay_log_people'),
         // What they wrote in a service's ticket conversation (author 'user:<subject>'): exported and erased.
         ...by(['author'], 'ticket_messages'),
         // The channel room's send receipts: the sender's are exported (without the retry id) and erased, and so are
@@ -405,6 +415,7 @@ const COVERAGE = Object.freeze({
         token_revocations: "Network's cutoff for a subject's tokens (network.user.token_valid_after): kept so a token issued before it stays refused, after the account is gone too",
         'party_pool_settings.updated_by': 'the one owner switch of the party pool: updated_by is the acting administrator, for the audit of who turned it on or off',
         'chat_app_callbacks.user_id': "the chat app's own id of the linked account (a Telegram user id), not an OpenVibe id: the button is found and erased by its subject",
+        'relay_log_people.account_id': "the platform's own id of the linked Twitch, Kick or YouTube account, not an OpenVibe id: the log's link is found, exported and erased by its subject",
         'inbox_actions.created_by': "the team member who made the inbox's action: it belongs to the inbox, and goes with it when its owner is erased",
         'inbox_saved_replies.created_by': "the team member who saved the inbox's reply: it belongs to the inbox, and goes with it when its owner is erased",
         'inbox_webhooks.created_by': "the team member who added the inbox's webhook: it belongs to the inbox, and goes with it when its owner is erased",

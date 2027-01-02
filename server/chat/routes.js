@@ -756,6 +756,8 @@ router.get('/global/history', optionalAuth, async (req, res) => {
         out.messages = await withoutBlocked(req, res, mine.messages);
         await loadDecor(out.messages);
         out.messages = heldLines.stamp(publicRows(enrichMessagesWithCosmetics(await hydrateReplies(out.messages.map((x) => ({ ...x })), { global: true }))), mine.marks);
+        // A linked writer's line carries `line_person` when Network's answer is known (linked-people.js), else a frame follows.
+        await require('./linked-people').forRows(require('./chat-server'), out.messages);
         res.json(out);
     } catch (err) {
         res.status(500).json({ error: 'Failed to get global chat history' });

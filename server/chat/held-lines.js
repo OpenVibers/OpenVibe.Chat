@@ -23,7 +23,9 @@ const permissions = require('../auth/permissions');
 const standard = require('./global-standard');
 const words = require('./moderation-utils');
 
-const WHY = Object.freeze({ word: 'Anti-Slur Nudge', name: 'Anti-Slur Nudge, for the name it was said under', sender: 'Anti-Slur Nudge, they kept trying' });
+const WHY = Object.freeze({ word: 'Anti-Slur Nudge', name: 'Anti-Slur Nudge, for the name it was said under', sender: 'Anti-Slur Nudge, they kept trying',
+    // A linked person banned or timed out in this room, writing from Twitch, Kick or YouTube (linked-acts.js).
+    banned: 'banned or timed out here' });
 // What people write; a service's own lines are not judged.
 const WRITTEN = new Set(['chat', 'donation', 'command', 'tts', 'clip', 'channel-sound', 'soundboard']);
 const HELD = db.heldSql('cm.');
