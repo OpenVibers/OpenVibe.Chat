@@ -451,8 +451,9 @@ function deliveredIdList(deliveredIds) {
  * Acknowledge the messages delivered to (shown to) a reader: only these become read for this reader and seen
  * (dm_messages.seen_at, the aggregate the stats show). The conversation page and the paging Dock acknowledge each
  * page as it is shown; a message above, missing from, or arriving after a page stays unread until it is named or the
- * person explicitly marks all read. Release this change only after the Shared Dock older-message paging is released
- * and available to consumers; older unpaged Docks cannot show those rows. Only messages of this conversation sent by someone else count.
+ * person explicitly marks all read. This relies on the Dock paging older messages (Shared #1455, first in v4.592.0):
+ * an older Dock shows only the newest 50, so a longer unread run would never clear there. Chat's own Shared pin is
+ * checked for it (test/dm-read-delivered-exact.test.js). Only messages of this conversation sent by someone else count.
  * Returns { accepted, covered }: ids accepted (including a retry), and how many named messages of someone else
  * in this conversation exist.
  */
