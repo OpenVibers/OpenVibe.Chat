@@ -86,25 +86,10 @@ html[data-ov-motion="calm"] .oc-text-tr:not([hidden]) { animation-duration: .2s;
 .oc-held-bar button:hover { background: color-mix(in srgb, var(--danger, #ef4444) 18%, transparent); }
 .oc-held-bar button:disabled { opacity: .5; cursor: default; }
 @media (pointer: coarse) { .oc-held-bar button { min-height: 44px; padding: 0 14px; } }
-/* An admin's one more view choice (server/web/admin-rows.js): off, those rows are not on the screen whatever display a
+/* An admin's one more view choice (Chat settings, server/web/admin-rows.js): off, those rows are not on the screen whatever display a
    layout gives a row, and a room run left with none of its lines goes with them. */
 html.oc-admin-rows-off .oc-msg.oc-held { display: none !important; }
 html.oc-admin-rows-off .oc-global-room:not(:has(.oc-msg:not(.oc-held))) { display: none !important; }
-.oc-admin-rows { display: inline-flex; align-items: center; justify-content: center; flex: none; min-width: 44px; height: 44px; margin: 0; padding: 4px 0; border: 0; background: transparent; color: var(--oc-text); font: inherit; font-size: .82rem; white-space: nowrap; cursor: pointer; -webkit-tap-highlight-color: transparent; }
-.oc-global-filters .oc-admin-rows { margin-left: 4px; }
-.oc-admin-rows .oc-global-filter-label { display: inline-flex; align-items: center; gap: 6px; height: 36px; padding: 0 12px; border-radius: 999px; background: var(--oc-panel); color: var(--oc-text); box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--danger, #ef4444) 55%, transparent); }
-.oc-global-filters .oc-admin-rows[aria-pressed] .oc-global-filter-label { background: var(--oc-panel); color: var(--oc-text); }
-.oc-global-filters .oc-admin-rows[aria-pressed=false] .oc-global-filter-label, .oc-admin-rows[aria-pressed=false] .oc-global-filter-label { color: var(--oc-muted); box-shadow: inset 0 0 0 1px var(--oc-line); }
-.oc-admin-rows:is(:hover, :active) .oc-global-filter-label, .oc-global-filters .oc-admin-rows:is(:hover, :active) .oc-global-filter-label { background: var(--oc-panel-2); }
-.oc-admin-rows:focus-visible { outline: 2px solid var(--oc-accent); outline-offset: -2px; }
-.oc-admin-rows .oc-i { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
-.oc-admin-rows[aria-pressed=true] .oc-admin-rows-slash { display: none; }
-/* In a room's head on a phone the name needs the row: the eye alone, its words still read out. */
-@media (max-width: 600px) {
-  .oc-page-tools .oc-admin-rows .oc-global-filter-label { width: 44px; height: 44px; padding: 0; justify-content: center; }
-  .oc-page-tools .oc-admin-rows .oc-i { width: 20px; height: 20px; }
-  .oc-page-tools .oc-admin-rows-words { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
-}
 .oc-time { display: none; color: var(--oc-muted); font-size: .8em; font-variant-numeric: tabular-nums; margin-right: 4px; }
 .oc-times .oc-time { display: inline; }
 .oc-name { font-weight: 700; text-decoration: none; color: var(--nc, inherit); }
