@@ -20,7 +20,8 @@ build step**.
   text and voice channels, with roles and invites). A room message may carry up to four files the person
   picked in the room's box: they go to OpenVibe.Media's composer attachments (composer.attachment@1) as
   they are picked, Chat checks them with Media (owner-checked), keeps each with the message and draws them
-  (a video in the network's player, a picture, a sound, a file link).
+  (a video in the network's player, a picture, a sound; any other file as Shared's file card, ov-files.js through
+  public/web/file-card.js: a card for one, a line each for several).
 - Messages, replies/rich payloads, edit history, membership/roles, unread/read state, presence and
   typing (ephemeral).
 - Moderation state: bans, timeouts, delete/purge, filters, slow/member-only modes, the moderation

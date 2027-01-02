@@ -2664,9 +2664,12 @@
     var items = Array.isArray(list) ? list : [];
     if (!items.length) return null;
     var box = el('div', 'oc-attach');
+    // Every file that is not a picture, a video or a sound is the network's file card (file-card.js over Shared's
+    // ov-files.js), the same markup the server draws; without those two scripts it stays a plain link.
+    var cards = window.OCFileCard && window.OVFiles ? window.OCFileCard : null;
     items.forEach(function (a) {
       var url = mediaUrl(a && a.url);
-      if (!url) return;
+      if (!url || (cards && !cards.played(a))) return;
       var poster = mediaUrl(a.poster);
       var type = String(a.media_type || '');
       var kind = a.kind || (type.indexOf('video/') === 0 ? 'video' : type.indexOf('image/') === 0 ? 'image' : type.indexOf('audio/') === 0 ? 'audio' : 'file');
@@ -2709,6 +2712,10 @@
       var flink = el('a', 'oc-attach-item oc-attach-file', title); flink.href = url; flink.target = '_blank'; flink.rel = 'noopener noreferrer';
       box.appendChild(flink);
     });
+    if (cards) {
+      box.insertAdjacentHTML('beforeend', cards.html(items, window.OVFiles.draw, mediaUrl));
+      if (window.OVFiles.enhance) { try { window.OVFiles.enhance(box); } catch (e) { /* the card reads without its tools */ } }
+    }
     return box.childNodes.length ? box : null;
   }
   // The files the box picked: Media stored them and the form carries their ids (one hidden field per file).
