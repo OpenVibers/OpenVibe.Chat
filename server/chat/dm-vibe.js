@@ -14,6 +14,7 @@
  * Vibe resting or the allowance spent: the conversation gets one short line saying so.
  */
 const config = require('../config');
+const serialAnswer = require('./reply-serial')();
 
 const MENTION = /(^|[^\w@])@vibe\b/i;
 const CONTEXT = 20;
@@ -57,8 +58,23 @@ async function deliver(convId, row, deps) {
 /** After a participant's message: Vibe answers when it is asked. Returns the answer's row, or null. */
 async function answer(conv, message, user, deps = {}) {
     if (!conv || !message || message.ai_name || !user || !mentions(message.message)) return null;
+    // All asks in a conversation take their own turn before reading its context.
+    return serialAnswer(String(conv.id), waited => answerLine(conv, message, user, deps, waited));
+}
+
+async function answerLine(conv, message, user, deps, waited) {
     const dm = deps.dm || require('./dm');
     const vibe = deps.vibe || require('../rooms/vibe');
+    // A waiting line must still be present and its author still in this conversation.
+    // Use the conversation's existing read before building a new context.
+    if (waited) {
+        if (!await dm.isParticipant(conv.id, user.id)) return null;
+        const id = Number(message.id);
+        if (!Number.isSafeInteger(id) || id <= 0) return null;
+        const [current] = await dm.getMessages(conv.id, 1, id + 1);
+        if (!current || Number(current.id) !== id || current.ai_name || !mentions(current.message)) return null;
+        message = current;
+    }
     const say = async (text) => deliver(conv.id, await dm.sendAiMessage(conv.id, user.id, text, { name: 'Vibe' }), deps);
     if (!vibe.enabled()) return say('Vibe is resting right now. Ask again in a little while.');
     if (await vibe.repliesToday(user) >= config.ai.vibeRepliesPerDay) return say(`You have used today's ${config.ai.vibeRepliesPerDay} free answers. They come back at midnight UTC.`);

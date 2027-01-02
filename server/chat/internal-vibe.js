@@ -37,6 +37,7 @@ const serviceAuth = require('../net/service-auth');
 const vibe = require('../rooms/vibe');
 const rooms = require('../rooms/rooms');
 const aiMembers = require('../rooms/ai-members');
+const serialAsk = require('./reply-serial')();
 
 const SUBJECT = /^usr_[0-9A-HJKMNP-TV-Z]{26}$/;
 const SOURCE_ID = /^[A-Za-z0-9_.:-]{1,64}$/;
@@ -182,6 +183,11 @@ async function chatFor(user, source) {
 
 async function ask(req) {
     const r = requestOf(req.body);
+    // Voice questions for this same person's chat wait before any state is read.
+    return serialAsk(JSON.stringify([r.subject, String(r.source.id)]), () => answerVoice(req, r));
+}
+
+async function answerVoice(req, r) {
     const caller = String((req.principal && req.principal.sub) || '');
     const key = r.key ? `${caller}|${r.key}` : null;
     if (key) {
