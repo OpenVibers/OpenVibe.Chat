@@ -4,7 +4,8 @@
  * came the real way (openre.chat.message from Events, server/chat/openre-lines.js) and is drawn by the real page. Each row
  * wears its platform's mark (its logo, or its letters) titled with its name, and shows the person's own name without the
  * "[Label] " in front; a platform Chat does not list yet wears the general mark, titled with the catalogue's name, also on a
- * line that comes while the page is open (drawn by public/web/chat.js, not the server). No sideways scroll.
+ * line that comes while the page is open (drawn by public/web/chat.js, not the server). A writer's own brackets stay, on
+ * both ("[Twitch] Sam" on Vaughn Live). No sideways scroll.
  * SHOT_DIR=<dir> writes a picture of each.
  */
 const assert = require('node:assert/strict');
@@ -35,11 +36,11 @@ function deliver(type, payload, subject) {
     return h.http('POST', '/internal/events', { raw, headers: { 'Content-Type': 'application/json', 'X-OpenVibe-Event-Id': event.event_id, ...signDeliveryHeaders(raw, SECRET) } });
 }
 
-function say(platform, id, text) {
+function say(platform, id, text, name = 'Sam') {
     const dest = ['telegram', 'discord'].includes(platform) ? `chp_${ids.ulid()}` : `dst_${ids.ulid()}`;
     return deliver('openre.chat.message', { session_id: SES, stream_id: STD, destination_id: dest, platform, room: 'pfroom', id,
         text, emotes: [], reply_to: null, born_at: new Date().toISOString(), echo: false,
-        writer: { id: `${platform}-w`, login: 'sam', name: 'Sam', color: null, picture: null, owner: false, badges: [] } }, { type: 'chat_line', id: `${platform}:${id}` });
+        writer: { id: `${platform}-w`, login: 'sam', name, color: null, picture: null, owner: false, badges: [] } }, { type: 'chat_line', id: `${platform}:${id}` });
 }
 
 t('boot: a live stream, and one line of every platform from OpenRestream', async () => {
@@ -57,6 +58,8 @@ t('boot: a live stream, and one line of every platform from OpenRestream', async
         const r = await say(platform, `${platform}-1`, `a line on ${platform}`);
         assert.equal(r.body.outcome, 'shown', `${platform}: ${r.text}`);
     }
+    // A Vaughn Live writer whose own name is "[Twitch] Sam": the name is theirs, whole (only our own label comes off).
+    assert.equal((await say('vaughn-live', 'vaughn-live-own', 'a line on vaughnown', '[Twitch] Sam')).body.outcome, 'shown');
     browser = await b.launch({ args: ['--no-proxy-server', '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1'] });
     await warm(browser, [`${h.base}/`]);
 });
@@ -90,6 +93,8 @@ t('Global draws each line with its platform\'s mark and the person\'s name, at 3
                 assert.ok(r.logo || r.mark, `${platform} wears a logo or its letters: ${L}`);
                 assert.match(r.name, /^Sam$/, `${platform} shows the person's own name: ${L}`);
             }
+            assert.equal(rows.vaughnown && rows.vaughnown.name, '[Twitch] Sam', `a writer's own brackets stay: ${L}`);
+            assert.equal(rows.vaughnown.title, 'From Vaughn Live', `${L}`);
             assert.equal(rows.goodgame.mark, 'GG');
             assert.equal(rows.newplace.mark, 'NE', 'a platform not listed wears the general mark');
             // A line that comes while the page is open is drawn by the browser (public/web/chat.js), with the same name.
@@ -98,6 +103,14 @@ t('Global draws each line with its platform\'s mark and the person\'s name, at 3
                 assert.equal((await say(platform, `${platform}-${width}-${scheme}`, text)).body.outcome, 'shown', `${platform} live: ${L}`);
                 await b.eventually(async () => assert.equal(await pg.evaluate(`(() => { const li = [...document.querySelectorAll('.oc-msg')].find((x) => x.textContent.includes(${JSON.stringify(text)}));
                     const p = li && li.querySelector('.oc-plat'); return p ? p.title : null; })()`), `From ${name}`, `${platform} live: ${L}`), { timeout: 10000 });
+            }
+            // The browser names a live line as the server does: GoodGame's Pat is Pat, Vaughn Live's "[Twitch] Sam" stays whole.
+            const liveName = (text) => pg.evaluate(`(() => { const li = [...document.querySelectorAll('.oc-msg')].find((x) => x.textContent.includes(${JSON.stringify(text)}));
+                const n = li && (li.querySelector('.oc-relay-name .oc-name-text') || li.querySelector('.oc-relay-name')); return n ? n.textContent.trim() : null; })()`);
+            for (const [platform, name, want] of [['vaughn-live', '[Twitch] Sam', '[Twitch] Sam'], ['goodgame', 'Pat', 'Pat']]) {
+                const text = `named on ${platform} ${width} ${scheme}`;
+                assert.equal((await say(platform, `${platform}-named-${width}-${scheme}`, text, name)).body.outcome, 'shown', `${platform} named: ${L}`);
+                await b.eventually(async () => assert.equal(await liveName(text), want, `${platform} live name: ${L}`), { timeout: 10000 });
             }
             const m = await pg.evaluate(`(() => ({
                 wide: document.documentElement.scrollWidth <= innerWidth,

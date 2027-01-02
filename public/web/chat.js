@@ -1552,7 +1552,9 @@
     var name = m.display_name || m.username || m.anon_id || 'someone';
     var sp = platformSlug(m.source_platform);
     var plat = (sp ? { slug: sp, rest: name } : null) || platformOf(name) || platformOf(m.username);
-    if (plat && platformOf(name)) name = platformOf(name).rest || 'someone';
+    // Only the line's own platform's label comes off (server/web/pages.js the same): "[Twitch] Sam" on Vaughn Live stays whole.
+    var ownTag = platformOf(name);
+    if (plat && ownTag && ownTag.slug === plat.slug) name = ownTag.rest || 'someone';
     var isRelay = !handle && !!plat;
     if (isRelay) {
       li.dataset.relayId = relayKey(plat.slug, name);
