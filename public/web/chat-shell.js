@@ -19,16 +19,16 @@
     if (img.complete && img.naturalWidth === 0 && img.getAttribute('src')) avatarLetters(img);
   });
 
-  // ── One more view choice for an admin (server/web/admin-rows.js puts the switch on an admin's page, nobody else's): on
-  // by default, kept in this browser, at once. Off, the rows it is about leave this screen (chat.css) and the runs around
-  // them are grouped again as if they were not there (groupMessages), so a person's next line still has their name. ──
+  // ── One more view choice for an admin (server/web/admin-rows.js: its switch is in Chat settings, on an admin's page and
+  // nobody else's): on by default, kept in this browser, at once. Off, the rows it is about leave Global on this screen
+  // (chat.css) and the runs around them are grouped again as if they were not there (groupMessages), so a person's next line
+  // still has their name. ──
   var ADMIN_ROWS_KEY = 'oc-admin-rows', regroups = [];
-  function adminRowsOff() { return document.documentElement.classList.contains('oc-admin-rows-off') && !!document.querySelector('[data-oc-admin-rows]'); }
-  document.addEventListener('click', function (e) {
-    var sw = e.target && e.target.closest && e.target.closest('[data-oc-admin-rows]');
-    if (!sw) return;
-    var off = sw.getAttribute('aria-pressed') !== 'false';
-    sw.setAttribute('aria-pressed', String(!off));
+  function adminRowsOff() { return document.documentElement.classList.contains('oc-admin-rows-off'); }
+  document.addEventListener('change', function (e) {
+    var sw = e.target;
+    if (!sw || !sw.matches || !sw.matches('input[data-oc-admin-rows]')) return;
+    var off = !sw.checked;
     document.documentElement.classList.toggle('oc-admin-rows-off', off);
     try { if (off) window.localStorage.setItem(ADMIN_ROWS_KEY, 'off'); else window.localStorage.removeItem(ADMIN_ROWS_KEY); } catch (err) { /* private window: this page only */ }
     document.dispatchEvent(new Event('oc-admin-rows'));
