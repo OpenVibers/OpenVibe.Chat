@@ -384,6 +384,7 @@ ${String(o.body || '').includes('data-ov-days') ? `<script src="${ovServe.url('o
 ${o.script && chatAiMark ? `<script src="${ovServe.url('chat-ai-mark-client.js')}" defer></script>` : ''}
 ${o.page?.roomCards ? `<script src="${asset('global-room-feed.js')}" defer></script>` : ''}
 ${o.script ? `${RELAY_NAMES()}<script src="${asset('relay-platforms.js')}" defer></script>
+<script src="${asset('paid-lines.js')}" defer></script>
 <script src="${asset('chat-history.js')}" defer></script>
 <script src="${asset('chat.js')}" defer></script>` : ''}
 ${(o.shell || o.page?.roomCards) ? `<script src="${asset('chat-shell.js')}" defer></script>` : ''}

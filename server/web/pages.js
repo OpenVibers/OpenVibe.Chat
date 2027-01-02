@@ -157,6 +157,7 @@ function hatOnly(m) {
 const WHERE_ICON = '<svg viewBox="0 0 24 24" width="12" height="12" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="5" width="19" height="13" rx="2.5"/><path d="M8 21h8"/><path d="m10 9.5 4.5 2.5-4.5 2.5z" fill="currentColor" stroke="none"/></svg>';
 // Every platform, its spellings, name, mark and colour: the one list (server/chat/platforms.js); public/web/chat.js reads it too.
 const platforms = require('../chat/platforms');
+const paidLines = require('../../public/web/paid-lines');
 const platformSlug = (raw) => platforms.canon(raw, { unknown: true });
 const platformOf = (name) => platforms.tagOf(name);
 function platformBadge(slug) {
@@ -288,7 +289,11 @@ function globalMessage(m, { room = false, tag = '', typed = false } = {}) {
             : `<span class="oc-name oc-anon">${name}</span>`;
     const where = room ? tag : whereChip(m);
     const soundPill = channelSoundPillHtml(m);
-    const textHtml = soundPill || linkify(m.message, m.mentions);
+    // What the platform says was paid or gifted (public/web/paid-lines.js; public/web/chat.js paidLine draws the same).
+    const paid = soundPill ? null : paidLines.read(m.metadata);
+    const paidColour = paid && paid.chip && plat ? (platforms.get(plat.slug) || {}).colour : '';
+    const paidHtml = paid ? `${paid.chip ? `<span class="oc-paid-chip" title="${esc(paid.kind)}">${esc(paid.chip)}</span>` : ''}${paid.note ? `<span class="oc-paid-note">${esc(paid.note)}</span>` : ''}` : '';
+    const textHtml = soundPill || paidHtml + linkify(m.message, m.mentions);
     const sourceStream = Number(m.source_stream_id || m.stream_id);
     const channelOwner = Number(m.channel_user_id);
     const avatar = String(m.avatar_url || '');
@@ -296,7 +301,7 @@ function globalMessage(m, { room = false, tag = '', typed = false } = {}) {
         ? (/^https:\/\/openvibe\.media\/o\/med_[0-9A-Z]{26}$/.test(avatar) ? avatar + '?w=80&fmt=webp' : avatar) : '';
     // Held back by the global room: only an admin's page has it (chat/held-lines.js; the browser's markHeld draws the same).
     const held = m.held && m.held.why ? heldLines.WHY[m.held.why] || heldLines.WHY.word : '';
-    return `<li class="oc-msg${held ? ' oc-held' : ''}" data-id="${Number(m.id) || 0}" data-user="${Number(m.user_id) || 0}"${globalRooms.roomRowAttrs(m)}${sourceStream ? ` data-stream="${sourceStream}"` : ''}${channelOwner ? ` data-channel-owner="${channelOwner}"` : ''}${relayAuthor ? ` data-author-relay="${esc(relayAuthor)}"` : ''}${rowAvatar ? ` data-av="${esc(rowAvatar)}"` : ''}${Number(m.reply_to_id) ? ` data-reply-to="${Number(m.reply_to_id)}"` : ''}${eventReplyAttrs(m)}${typed ? typedReplyAttrs(m) : ''}${cardReplyAttrs(m, 'chat')}${relayKey ? ` data-relay-id="${esc(relayKey)}"` : ''}><time class="oc-time" datetime="${t.iso}">${t.text}</time> ${who}${globalRooms.mark ? globalRooms.mark.html(m) : ''}${roleBadge(m.role)}${where} <span class="oc-text">${textHtml}</span>${m.edited_at ? ` <span class="oc-muted oc-edited" data-edited-at="${esc(m.edited_at)}">edited · ${esc(hhmm(m.edited_at).text)}</span>` : ''}${ui.messageAttachments(m)}${ui.messageCards(m)}${translationHtml(m)}${held ? `<div class="oc-held-bar"><span>Hidden from everyone else: ${esc(held)}</span><button type="button" data-held="show">Show to everyone</button><button type="button" data-held="delete">Delete</button></div>` : ''}</li>`;
+    return `<li class="oc-msg${held ? ' oc-held' : ''}${paid && paid.chip ? ` oc-paid oc-paid--${paid.step}` : ''}"${/^#[0-9a-f]{6}$/i.test(paidColour || '') ? ` style="--pc:${paidColour}"` : ''} data-id="${Number(m.id) || 0}" data-user="${Number(m.user_id) || 0}"${globalRooms.roomRowAttrs(m)}${sourceStream ? ` data-stream="${sourceStream}"` : ''}${channelOwner ? ` data-channel-owner="${channelOwner}"` : ''}${relayAuthor ? ` data-author-relay="${esc(relayAuthor)}"` : ''}${rowAvatar ? ` data-av="${esc(rowAvatar)}"` : ''}${Number(m.reply_to_id) ? ` data-reply-to="${Number(m.reply_to_id)}"` : ''}${eventReplyAttrs(m)}${typed ? typedReplyAttrs(m) : ''}${cardReplyAttrs(m, 'chat')}${relayKey ? ` data-relay-id="${esc(relayKey)}"` : ''}><time class="oc-time" datetime="${t.iso}">${t.text}</time> ${who}${globalRooms.mark ? globalRooms.mark.html(m) : ''}${roleBadge(m.role)}${where} <span class="oc-text">${textHtml}</span>${m.edited_at ? ` <span class="oc-muted oc-edited" data-edited-at="${esc(m.edited_at)}">edited · ${esc(hhmm(m.edited_at).text)}</span>` : ''}${ui.messageAttachments(m)}${ui.messageCards(m)}${translationHtml(m)}${held ? `<div class="oc-held-bar"><span>Hidden from everyone else: ${esc(held)}</span><button type="button" data-held="show">Show to everyone</button><button type="button" data-held="delete">Delete</button></div>` : ''}</li>`;
 }
 function dmMessage(m, me, view = 'room') {
     const t = hhmm(m.created_at);

@@ -10,8 +10,11 @@
  *                        banned the name, a channel's !sound plays, or the line goes to the stream's room and Global,
  *                        is read aloud, counts for the name's notes, and a first line gets its welcome. It takes the
  *                        same write and delivery as Live's requests (internal-ingress applyAs) under keys made of the
- *                        platform's id, so a redelivery changes nothing. While Live's relay still reads the same chat,
- *                        the copy that comes second is left out (relay-twins.js). Our own copies (echo) are left out.
+ *                        platform's id, so a redelivery changes nothing. What the platform says was paid, gifted or a
+ *                        membership's months (paid, gift, member_months: openvibe-contracts PR #665, all optional) is
+ *                        kept with the line in the contract's shapes (public/web/paid-lines.js shape), so the room
+ *                        shows it apart; nothing is granted for it. While Live's relay still reads the same chat, the
+ *                        copy that comes second is left out (relay-twins.js). Our own copies (echo) are left out.
  *   openre.chat.deleted  the platform took lines away (some, one writer's, all): they leave the room, Global and the
  *                        public log (openre_log_lines maps each platform line to its log row, a hidden name's too),
  *                        found by the OpenRestream stream they came on, also when the Live stream is over.
@@ -23,6 +26,7 @@ const db = require('../db/database');
 const ctx = require('../live-context');
 
 const platforms = require('./platforms');
+const paidLines = require('../../public/web/paid-lines');
 
 const PRINCIPAL = 'openre';
 /**
@@ -113,8 +117,9 @@ async function message(chatServer, p, now) {
             frame: { type: 'channel-sound', streamId: stream.id, command, args: parts.slice(1).map((a) => a.slice(0, 120)).slice(0, 20), relay } });
         return 'sound';
     }
+    const paid = paidLines.shape(p);
     const saved = await apply(chatServer, 'messages', { key: keyOf(p, 'line'), stream_id: stream.id, username: prefixed, message: p.text,
-        message_type: 'chat', is_global: false, source_platform: place.id, mirror: true, ...owns,
+        message_type: 'chat', is_global: false, source_platform: place.id, mirror: true, ...owns, ...(paid ? { metadata: paid } : {}),
         frame: { role: 'external', ...color, ...(picture ? { avatar_url: picture } : {}) },
         tts: { identity_key: `${place.id}:${prefixed}` } });
     // Live's copy came first: this one is left out, and the platform's id is kept for the line that stands, so a deletion finds it.
