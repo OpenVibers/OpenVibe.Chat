@@ -27,7 +27,7 @@ const bootHtml = (user) => (isAdmin(user) ? `<script>${BOOT}</script>` : '');
 function settingsHtml(user) {
     if (!isAdmin(user)) return '';
     return `<section class="oc-set" aria-labelledby="${ANCHOR}"><h2 id="${ANCHOR}">Admin</h2>
-<label class="oc-set-row"><span class="oc-set-text">Lines hidden from viewers<small>In Global chat, in red with Show and Delete. Viewers never see them either way. Works right away, only in this browser.</small></span><input type="checkbox" class="oc-switch" data-oc-admin-rows autocomplete="off" checked></label>
+<label class="oc-set-row"><span class="oc-set-text">Lines hidden from viewers<small>In Global chat, in red with Show and Delete. Viewers never see them either way. Works right away, only in this browser.</small></span><input type="checkbox" role="switch" data-oc-admin-rows autocomplete="off" checked></label>
 <script>${READ}</script></section>`;
 }
 
