@@ -54,6 +54,9 @@
     stateEl.textContent = (s === 'waiting' && away ? 'The team is away: a person replies ' + away + '. You can leave; this conversation stays here.' : s === 'bot' && away ? 'Vibe answers now; the team is back ' + away + '.' : STATE[s]) || stateEl.textContent;
     personBtn.hidden = !(aiOn && people && conv && s === 'bot');
     if (s === 'resolved') askRating(); else if (rateEl) { rateEl.remove(); rateEl = null; }
+    // A resolved conversation is no longer the visitor's open one, the only one their token reads: no earlier page, and
+    // a read already on its way is not drawn.
+    if (s === 'resolved' && history) history.reset(false);
   }
   // A resolved conversation asks how it went: good or bad, then a line if they like.
   function askRating() {
@@ -187,7 +190,12 @@
     if (!t || !c) return null;
     return fetch(api + '/messages?before=' + before, { headers: headers({ 'X-Visitor-Token': t }) })
       .then(function (r) { return r.ok ? r.json() : null; })
-      .then(function (d) { return d && token === t && conv && conv.id === c && d.conversation && d.conversation.id === c ? d : null; });
+      .then(function (d) {
+        if (!d || token !== t || !conv || conv.id !== c) return null;
+        // The read answers for the open conversation only: once this one was resolved (or another is open) there is no
+        // earlier page of it to offer, not a read to try again.
+        return d.conversation && d.conversation.id === c ? d : { messages: [], more: false };
+      });
   }, render, thread) : { reset: function () {} };
   var visitSeq = 0;
   function begin() {
