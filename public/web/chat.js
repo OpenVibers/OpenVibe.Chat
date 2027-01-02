@@ -1291,7 +1291,7 @@
     if (meta.kind === 'live_link' && httpsUrl(meta.url)) {
       var who = said(/^\u{1F534}\s*(.{1,80}?) is live\b/u), about = String(meta.title || m.source_stream_title || '').slice(0, 160);
       // 12-23: the stream ended: a card of the past, its button to the recording or the channel (event-cards.js, live-cards.js).
-      var seen = liveCardSeen[Number(m.id)], lc = seen && (!m.live_card || (seen.public_state && !m.live_card.public_state) || Number(m.live_card.checked_at) <= Number(seen.checked_at)) ? seen : m.live_card;
+      var seen = liveCardSeen[Number(m.id)], lc = seen && (!m.live_card || liveCardHolds(seen.public_state, seen.live === true, m.live_card) || Number(m.live_card.checked_at) <= Number(seen.checked_at)) ? seen : m.live_card;
       var was = lc && lc.live === false ? lc : null;
       if (was) return { kind: 'vod', ended: true, streamState: 'stream ended', checkedAt: Number(was.checked_at) || 0, publicState: was.public_state === true, refresh: was.settled !== true,
         url: httpsUrl(was.url) || meta.url, thumb: ownUrl(was.thumb) || liveThumb(meta.thumb), title: who + ' was live' + (was.seconds > 0 ? ' · ' + spanOf(was.seconds) : ''), name: who, replyTitle: who + ' — stream ended',
@@ -1401,9 +1401,9 @@
   // drawn again when it changes.
   function liveCardNews(msg) {
     var st = msg && msg.live_card, id = Number(msg && msg.id), was = liveCardSeen[id];
-    if (!id || !st || typeof st !== 'object' || (was && ((was.public_state && !st.public_state) || Number(was.checked_at) > Number(st.checked_at)))) return;
+    if (!id || !st || typeof st !== 'object' || (was && (liveCardHolds(was.public_state, was.live === true, st) || Number(was.checked_at) > Number(st.checked_at)))) return;
     var old = feed && feed.querySelector('.oc-ev-row[data-id="' + id + '"]');
-    if (old && ((old.hasAttribute('data-live-card-public') && !st.public_state) || Number(old.dataset.liveCardAt) > Number(st.checked_at))) return;
+    if (old && (liveCardHolds(old.hasAttribute('data-live-card-public'), old.classList.contains('oc-ev-row--live'), st) || Number(old.dataset.liveCardAt) > Number(st.checked_at))) return;
     liveCardSeen[id] = st;
     var row = old && globalItem(msg);
     if (row && row.classList.contains('oc-ev-row')) {
@@ -1417,6 +1417,11 @@
       } else { old.replaceWith(row); if (focused && after) after.focus({ preventScroll: true }); }
     }
   }
+  // Does a card's public answer (Live's /api/streams/states) hold against a state from Chat's own copy? A local live does
+  // not undo a public end (the copy can lag), and a local "ended" keeps a public Replay; but a newer known local end does
+  // end a public live: Live's states are read for at most 120 streams a read, so an older card drops out of the answer
+  // once newer ones come, and only the local end is left to say it (live-context.js publicStreamStates).
+  function liveCardHolds(pub, live, st) { return !!pub && !st.public_state && !(live && st.live === false); }
   // ── A foreign line's translation, under it (2026-12-26, the owner: "i do like the auto translations tho that is missing
   // from latest version of global"): Chat asks for it once a line is said (chat-server _maybeTranslate), sends it as
   // chat_translation and keeps it with the line (metadata.translation).
