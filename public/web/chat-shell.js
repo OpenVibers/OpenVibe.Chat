@@ -240,11 +240,28 @@
     menuPending = true;
     var answer;
     try { answer = directMenuAvailable() ? window.OpenVibeNavbar.toggleMenu() : false; } catch (err) { answer = false; }
-    Promise.resolve(answer).then(function (ok) { return ok === true; }, function () { return false; }).then(function (ok) {
+    // A menu script that never answers must not leave the only navigation button stuck.
+    var settled = false;
+    var timer = setTimeout(function () { settle(false); }, 2000);
+    function settle(ok) {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
       menuPending = false;
       if (!ok) { directMenuFailed = true; setSharedMenu(false, true); }
+    }
+    Promise.resolve(answer).then(function (ok) { return ok === true; }, function () { return false; }).then(function (ok) {
+      // Shared answers true only after it has drawn its menu. Past the timeout the fallback is already open, so that
+      // late menu is closed again: one press, one menu.
+      if (settled) { if (ok) closeLateSharedMenu(); return; }
+      settle(ok);
     });
   });
+  function closeLateSharedMenu() {
+    var search = window.OpenVibeSearch;
+    if (!search || typeof search.close !== 'function') return;
+    try { search.close(); } catch (err) { /* Shared's own close */ }
+  }
   function focusGlobalSidebar() {
     if (!hasGlobalNav) return;
     var target = globalRail && globalRail.getClientRects().length ? globalRail : null;
