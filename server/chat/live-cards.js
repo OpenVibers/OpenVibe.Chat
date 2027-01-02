@@ -8,7 +8,8 @@
  * read, so old rows are right too, and it is pushed to open pages as a `live-card` frame when a stream ends or starts,
  * and when a go-live or recording line comes in:
  *   live     its stream is live, or a later part of the same broadcast is. Live's broadcast_id names the first
- *            stream in that broadcast. For older rows without either id, keep the slot and RESUME_MS check.
+ *            stream in that broadcast (the first part may predate it: a part naming it joins it). For older rows
+ *            without either id, keep the slot and RESUME_MS check.
  *            A resumed part gets no card of its own.
  *   ended    "<name> was live · 15 min". Its button leads to the recording when the channel's chat was told of one,
  *            else to the channel. A Global recording line said within JOIN_MS of the end joins the card.
@@ -30,8 +31,11 @@ const stamp = (ms) => new Date(ms).toISOString().replace('T', ' ').slice(0, 19);
 const marks = (n) => Array(n).fill('?').join(', ');
 // ID strings (including PostgreSQL bigint) are compared without losing integer precision.
 const broadcastKey = (s) => /^[1-9]\d*$/.test(String(s.broadcast_id || '')) ? String(s.broadcast_id) : null;
+// The first part's own row may predate Live setting its broadcast_id (the key is that part's id), so a
+// keyless part is the root of the next part that names it.
 function sameBroadcast(prev, next) {
     const a = broadcastKey(prev), b = broadcastKey(next);
+    if (a === null && b !== null) return /^[1-9]\d*$/.test(String(prev.id)) && b === String(prev.id);
     if (a || b) return a !== null && a === b;
     return Number(next.managed_stream_id || 0) === Number(prev.managed_stream_id || 0)
         && msOf(next.started_at) - msOf(prev.ended_at) <= RESUME_MS;

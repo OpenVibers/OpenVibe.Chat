@@ -39,6 +39,10 @@ async function state(a, b) {
         ['legacy records, just after 30min', first, next(1800001), false],
         ['mixed IDs do not infer a different broadcast', { ...first, broadcast_id: '10' }, next(10000), false],
         ['legacy first, known unrelated second', first, next(10000, { broadcast_id: '11' }), false],
+        ['legacy root, named by its resumed part ten seconds later', first, next(10000, { broadcast_id: '10' }), true],
+        ['legacy root, named by its resumed part after 40 min', first, next(2400000, { broadcast_id: '10' }), true],
+        ['legacy root, named by its resumed part in another slot', first, next(10000, { managed_stream_id: 5, broadcast_id: '10' }), true],
+        ['legacy root, part naming another broadcast after 40 min', first, next(2400000, { broadcast_id: '9' }), false],
     ];
     for (const [label, a, b, expected] of cases) {
         const { result, projected } = await state(a, b);
