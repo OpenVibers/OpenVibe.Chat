@@ -123,9 +123,11 @@ const LIST_FIELDS = [...PAGE_FIELDS, 'scope', 'roomSlug', 'serverSlug', 'channel
 // The stream takes the listing filters but not paging: it seeds from the newest page, then
 // follows the keyset cursor (accepted back as ?cursor= on reconnect).
 const STREAM_FIELDS = LIST_FIELDS.filter((f) => !PAGE_FIELDS.includes(f) || f === 'platform' || f === 'cursor');
+/** Live tails at once: 64, or a smaller number from the environment (tests); anything else is 64. */
+function streamCap(raw) { const n = Number(raw); return Number.isInteger(n) && n > 0 && n < 64 ? n : 64; }
 const STREAM_POLL_MS = 1000;
 const STREAM_LIFETIME_MS = 5 * 60000;
-const STREAM_MAX_CONNECTIONS = 64;
+const STREAM_MAX_CONNECTIONS = streamCap(process.env.CHAT_ARCHIVE_STREAM_CAP);
 const STREAM_PAGE = 50;
 const STREAM_MAX_PAGES_PER_TICK = 20;
 // Dedupe memory bound per connection (eviction watermark in the stream route). The env knob
@@ -267,8 +269,9 @@ function createArchiveApi({ relayClaims = null, config = null } = {}) {
         }
         if (channel !== undefined) return { error: 'channel is a Live username and requires scope=channel' };
         if (scope === 'relay' && hasRoomFilter) return { error: 'Relay scope cannot be combined with room filters' };
-        if (relayChannel !== undefined && (scope !== 'relay' || !query.platform?.trim() || !relayChannel.trim() || relayChannel.length > 120)) {
-            return { error: 'relayChannel needs scope=relay, a platform and a channel of 1 to 120 characters' };
+        if (relayChannel !== undefined && (scope !== 'relay' || !query.platform?.trim() || !relayChannel.trim() || relayChannel.length > 200)) {
+            // A room as the log keeps it (database.js logRelayMessage): up to 200, a Nostr stream's naddr.
+            return { error: 'relayChannel needs scope=relay, a platform and a channel of 1 to 200 characters' };
         }
         const page = pageOpts(query);
         if (page.error) return page;
@@ -673,4 +676,4 @@ function createArchiveApi({ relayClaims = null, config = null } = {}) {
     return router;
 }
 
-module.exports = { createArchiveApi, noStore, tierEligible, envelope429, envelopeRefusals, ANON_PER_ADDRESS_MINUTE };
+module.exports = { streamCap, createArchiveApi, noStore, tierEligible, envelope429, envelopeRefusals, ANON_PER_ADDRESS_MINUTE };

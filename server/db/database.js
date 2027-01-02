@@ -713,21 +713,28 @@ async function recordRelayUser(platform, username) {
 const relayPlatforms = () => require('../chat/platforms');
 async function logRelayMessage({ platform, channel = null, channelName = null, username, message, avatarUrl = null, sentAt = null, viaStreamId = null, hidden = false } = {}) {
     const p = relayPlatforms().canon(platform, { unknown: true });
-    const name = String(username || '').replace(/^\s*\[[A-Za-z]+\]\s*/, '').trim().slice(0, 80);
+    // The shown name loses only the line's own platform's "[Label] ", once (Live's "[Kick] LoudFan", OpenRestream's
+    // "[GoodGame] Pat"): a writer's own brackets stay, so Vaughn Live's "[Twitch] Sam" is shown as "[Twitch] Sam". The
+    // key keeps the one folding every reader of it uses (forget-words.js COPY_OF_LOG_LINE, archive.js): any one label off.
+    const raw = String(username || '');
+    const tag = /^\s*\[([A-Za-z]+)\]\s*/.exec(raw);
+    const name = (tag && relayPlatforms().canon(tag[1]) === p ? raw.slice(tag[0].length) : raw).trim().slice(0, 80);
+    const key = raw.replace(/^\s*\[[A-Za-z]+\]\s*/, '').trim().slice(0, 80).toLowerCase();
     const text = String(message == null ? '' : message).slice(0, 4000);
-    if (!p || !name || !text.trim()) return { changes: 0 };
-    const ch = channel == null || channel === '' ? null : String(channel).slice(0, 120);
+    if (!p || !name || !key || !text.trim()) return { changes: 0 };
+    // The room whole, as OpenRestream names it (200 at most: a Nostr stream's naddr), never cut into another room's name.
+    const ch = channel == null || channel === '' ? null : String(channel).slice(0, 200);
     const at = sentAt && !Number.isNaN(Date.parse(sentAt)) ? new Date(sentAt).toISOString().replace('T', ' ').replace(/\.\d+Z$/, '').replace('Z', '') : null;
-    // The sender as a claim folds it: "[VIP] LoudFan" is its own person, though the shown name and username_key lose the
-    // bracket; a listener that passes Live's "[Kick] LoudFan" means LoudFan. The "log off" switch compares this.
+    // The sender as a claim folds it: "[VIP] LoudFan" is its own person, though username_key loses the bracket; a
+    // listener that passes Live's "[Kick] LoudFan" means LoudFan. The "log off" switch compares this.
     const sender = require('../archive/claims').senderKeyOf(p, username);
     return await run(`INSERT INTO relay_log (platform, external_channel, external_channel_name, username, username_key, sender_key, message, avatar_url, sent_at, via_stream_id, hidden_on_openvibe)
         SELECT ?, ?, ?, ?, ?, ?, ?, ?, COALESCE(?, ov_now()), ?, ?
         WHERE NOT EXISTS (SELECT 1 FROM relay_log l WHERE l.platform = ? AND l.external_channel IS NOT DISTINCT FROM ? AND l.username_key = ?
             AND (l.sender_key IS NULL OR l.sender_key = ?)
             AND l.message = ? AND abs(extract(epoch FROM ov_ts(l.sent_at) - ov_ts(COALESCE(?, ov_now())))) < 5)`,
-        [p, ch, channelName ? String(channelName).slice(0, 120) : null, name, name.toLowerCase(), sender, text, avatarUrl ? String(avatarUrl).slice(0, 500) : null, at,
-            viaStreamId == null ? null : Number(viaStreamId), !!hidden, p, ch, name.toLowerCase(), sender, text, at]);
+        [p, ch, channelName ? String(channelName).slice(0, 200) : null, name, key, sender, text, avatarUrl ? String(avatarUrl).slice(0, 500) : null, at,
+            viaStreamId == null ? null : Number(viaStreamId), !!hidden, p, ch, key, sender, text, at]);
 }
 async function getRelayUser(platform, username) {
     if (!platform || !username) return null;
