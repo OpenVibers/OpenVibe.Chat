@@ -1059,14 +1059,23 @@ queue are still Live's and reached through `live-context`. Calls are ported with
 A line from OpenRestream (`openre.chat.message`, with `CHAT_OPENRE_LINES` on) may say what its platform reports was paid
 (`paid`: a Super Chat, Super Sticker, Rant or tip in the writer's currency, or Twitch bits), gifted (`gift`: how many
 subs, never to whom) or a membership's months (`member_months`). The fields are optional (openvibe-contracts PR #665);
-[public/web/paid-lines.js](public/web/paid-lines.js) keeps only their contract shapes with the line's metadata and reads
-them for the server's rows and the browser's (`decorate`, which chat.js and channel-embed.js share). On Global, a
+openvibe-shared's `ov-relay-lines.js` (`OVRelayLines`, with its `ov-relay-lines.css`) keeps only their contract shapes
+with the line's metadata and draws them, the same in Chat and Live: `paid()` for the server's rows (server/web/pages.js,
+the log's server/archive/look.js) and `decorate()` for the browser's (chat.js and channel-embed.js). Its `people()` draws
+a linked writer as their OpenVibe person from the `line-person` frames, the same way. On Global, a
 stream's room and a channel's room (`/channel/:name`: a line as it comes, one a reconnect brings back and the same rows
 after a reload), a paid line shows its amount as one solid chip before the words ($5.00, ¥1,000, 500 bits), exact to its
 last minor unit, on a calm ground with an edge in the platform's colour, its words a step larger by tier (five tiers,
 three steps). A gift ("gifted 10 subs") and months ("member for 14 months") are a
 quiet note. Nothing moves and nothing is blurred; words, chip and note read at 4.5:1 or more in every theme
 (test/paid-lines-chrome.test.js).
+
+The amount is read by ISO 4217's minor units (`OVRelayLines.digitsOf`: two digits unless listed: JPY 0, KWD 3, …),
+never by Intl's own digits, which show no cents for IDR, HUF or PKR. The public log keeps the same fields on the line's
+row (`relay_log.paid`, migration 0185; the `relay-log` action takes `paid`, `gift` and `member_months`, keeps only their
+contract shapes and logs a line with any other shape without them; OpenRestream's copy fills it in when Live's copy of the
+line came first). The log draws them as the room does, its search has "Only paid lines" (`/logs/search?paid=1`, money or
+bits; words are then not needed), and a day's page says how many paid lines it had: a count of lines, never a sum of money.
 
 The amount is only what the platform reported. Chat never takes, holds or passes on that money, never converts or adds
 up amounts across currencies, and **grants nothing for a paid line**: no rights, no roles, no XP, no balance, no place

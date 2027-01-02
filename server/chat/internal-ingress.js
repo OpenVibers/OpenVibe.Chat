@@ -456,7 +456,9 @@ const MOD_FIELDS = {
     'relay-hide': ['channel_id', 'platform', 'external_username', 'reason', 'created_by', 'mode'],
     'relay-unhide': ['id', 'channel_id', 'platform', 'external_username'],
     'relay-record': ['platform', 'username'],
-    'relay-log': ['platform', 'channel', 'channel_name', 'username', 'message', 'avatar_url', 'sent_at', 'stream_id', 'hidden', 'owns_channel'],
+    // paid, gift, member_months: what the platform said was paid (openre.chat.message's fields, optional); only their contract
+    // shapes are logged, and a line with any other shape is logged without them (database.js logRelayMessage).
+    'relay-log': ['platform', 'channel', 'channel_name', 'username', 'message', 'avatar_url', 'sent_at', 'stream_id', 'hidden', 'owns_channel', 'paid', 'gift', 'member_months'],
     'archive-removal-decide': ['id', 'decision', 'decided_by', 'note'],
     'tts-voice-override': ['identity_key', 'params', 'set_by'],
     disconnect: ['user_id', 'ip', 'stream_id'],
@@ -542,9 +544,14 @@ async function writeModeration(b, req) {
         const own = await require('./one-chat-out').isOwnCopy({ streamId: b.stream_id, text: b.message, owns: b.owns_channel });
         const first = own ? null : await twins.second({ kind: 'log', streamId: b.stream_id, platform: b.platform, username: b.username, text: b.message, from: req.principal.sub, id: b.key });
         if (own) result = { changes: 0, lastInsertRowid: null };   // our own copy (one chat everywhere): the line is in our log as it was said here
-        else if (first) result = { changes: 0, lastInsertRowid: req.principal.sub === 'openre' ? twins.messageOf(first) : null };
+        else if (first) {
+            result = { changes: 0, lastInsertRowid: req.principal.sub === 'openre' ? twins.messageOf(first) : null };
+            // Live's copy stands but knows nothing of what was paid: the row that stands keeps what OpenRestream says.
+            const paid = result.lastInsertRowid && require('openvibe-shared/ov-relay-lines').shape({ paid: b.paid, gift: b.gift, member_months: b.member_months });
+            if (paid) await db.run('UPDATE relay_log SET paid = ?::jsonb WHERE id = ? AND paid IS NULL', [JSON.stringify(paid), result.lastInsertRowid]);
+        }
         else {
-            result = await isClaimProof(b.platform, b.username, b.message, { via: 'log', channel: b.channel, channelName: b.channel_name, stream: b.stream_id, owns: b.owns_channel }) ? { changes: 0 } : await db.logRelayMessage({ platform: b.platform, channel: b.channel, channelName: b.channel_name, username: b.username, message: b.message, avatarUrl: b.avatar_url, sentAt: b.sent_at, viaStreamId: b.stream_id, hidden: b.hidden === true });
+            result = await isClaimProof(b.platform, b.username, b.message, { via: 'log', channel: b.channel, channelName: b.channel_name, stream: b.stream_id, owns: b.owns_channel }) ? { changes: 0 } : await db.logRelayMessage({ platform: b.platform, channel: b.channel, channelName: b.channel_name, username: b.username, message: b.message, avatarUrl: b.avatar_url, sentAt: b.sent_at, viaStreamId: b.stream_id, hidden: b.hidden === true, paid: { paid: b.paid, gift: b.gift, member_months: b.member_months } });
             await twins.saved(req.principal.sub, b.key, result.changes ? result.lastInsertRowid : null);
         }
     }

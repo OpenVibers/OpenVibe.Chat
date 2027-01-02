@@ -115,8 +115,8 @@ function sanitizePublicMetadataObject(meta) {
         if (Object.keys(badge).length) out.vip_badge = badge;
     }
 
-    // What the platform says was paid, gifted or a membership's months, in the contract's shapes (public/web/paid-lines.js).
-    Object.assign(out, require('../../public/web/paid-lines').shape(meta));
+    // What the platform says was paid, gifted or a membership's months, in the contract's shapes (openvibe-shared/ov-relay-lines.js).
+    Object.assign(out, require('openvibe-shared/ov-relay-lines').shape(meta));
 
     // Channel sound row (history rebuilds m.sound from metadata.sound; raw args are not kept).
     const sound = publicSound(meta.sound);
