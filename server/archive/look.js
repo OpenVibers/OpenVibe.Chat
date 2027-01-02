@@ -13,6 +13,7 @@ const { esc } = require('../web/layout');
 
 const platforms = require('../chat/platforms');
 const platformName = (slug) => platforms.nameOf(slug);
+const paidLines = require('../../public/web/paid-lines');
 
 const CSS = `.ov-logs{--l:color-mix(in srgb,currentColor 13%,transparent);--soft:color-mix(in srgb,currentColor 6%,transparent);--dim:color-mix(in srgb,currentColor 66%,transparent);max-width:46rem;margin:0 auto;padding:1.25rem 1rem 3rem}
 .ov-logs a{text-decoration:none}
@@ -30,6 +31,9 @@ const CSS = `.ov-logs{--l:color-mix(in srgb,currentColor 13%,transparent);--soft
 .ov-logs-author a{color:inherit}
 .ov-logs-author .nc{color:color-mix(in oklab,var(--nc,currentColor) 50%,currentColor)}
 .ov-logs-text{overflow-wrap:anywhere;white-space:pre-wrap}
+.ov-logs-paid{background:color-mix(in srgb,var(--pc,var(--accent,currentColor)) 8%,transparent);box-shadow:inset 3px 0 0 var(--pc,var(--accent,currentColor))}
+.ov-logs-paid-chip{display:inline-block;max-width:100%;padding:0 .45em;border-radius:.4em;font-weight:800;font-variant-numeric:tabular-nums;color:var(--on-accent,Canvas);background:var(--accent,CanvasText);overflow-wrap:anywhere}
+.ov-logs-paid-note{font-size:.85em;color:var(--dim)}
 .ov-logs-black{display:inline-block;height:1.05em;line-height:1.05em;border-radius:.2em;background:currentColor;opacity:.8;vertical-align:-.16em;user-select:none;overflow:hidden;white-space:nowrap}
 .ov-logs-list.ov-logs-words .ov-logs-line{grid-template-columns:minmax(0,1fr) auto;align-items:center}.ov-logs-words form{margin:0}.ov-logs-words small{display:block;color:var(--dim)}
 .ov-logs-remove-link{display:grid;place-items:center;width:1.75rem;height:1.75rem;margin-top:-.1rem;border-radius:.45rem;color:var(--dim);opacity:.5;font-size:.86rem}
@@ -94,6 +98,7 @@ html:not([data-ov-motion=off]) .ov-logs-oops-lines i:nth-child(2){animation:ov-l
 .ov-logs-pick label:has(:checked){border-color:var(--accent,currentColor);background:color-mix(in srgb,var(--accent,currentColor) 16%,transparent);font-weight:650}
 .ov-logs-pick label:has(:focus-visible){outline:2px solid var(--accent,currentColor);outline-offset:2px}
 .ov-logs-form button{min-height:2.75rem;justify-self:start}
+.ov-logs-check{grid-column:1/-1;display:flex;align-items:center;gap:.55rem;min-height:2.75rem;font-size:.95rem;cursor:pointer}.ov-logs-check input{width:1.25rem;height:1.25rem;margin:0}
 .ov-logs mark{background:color-mix(in srgb,#f5c542 42%,transparent);color:inherit;padding:0 .1em;border-radius:.2em}
 .ov-logs .ov-term{color:inherit;text-decoration:underline dotted;text-underline-offset:2px}
 .ov-logs-removal{margin-top:1.6rem;border-top:1px solid var(--l)}
@@ -336,11 +341,25 @@ function linkedTexts(rows, link) {
     return { texts, mentions: out.mentions || [] };
 }
 
+// A paid line as the room draws it (public/web/paid-lines.js read; server/web/pages.js): the amount as one solid chip before
+// the words, a calm ground with an edge in the platform's colour; a gift or a membership's months as a quiet note.
+function paidOf(m) {
+    const p = m.paid ? paidLines.read(m.paid) : null;
+    if (!p) return { cls: '', attr: '', html: '' };
+    const colour = p.chip && m.author && m.author.platform ? (platforms.get(m.author.platform) || {}).colour : '';
+    return {
+        cls: p.chip ? ' ov-logs-paid' : '',
+        attr: p.chip && /^#[0-9a-f]{6}$/i.test(colour || '') ? ` style="--pc:${colour}"` : '',
+        html: (p.chip ? `<span class="ov-logs-paid-chip" title="${esc(p.kind)}">${esc(p.chip)}</span> ` : '') + (p.note ? `<span class="ov-logs-paid-note">${esc(p.note)}</span> ` : ''),
+    };
+}
+
 function line(m, { q = '', target = false, tz = null, text = null } = {}) {
     const href = `/logs/m/${esc(m.ref)}${tzQuery(tz)}`;
     const at = `<a class="ov-logs-at" href="${href}" title="Open this line"><time datetime="${esc(isoOf(m.timestamp))}">${esc(clockOf(m.timestamp, tz))}</time></a>`;
-    return `<li class="ov-logs-line${target ? ' ov-logs-target" id="target"' : `" id="${esc(m.ref)}"`}>${at}`
-        + `<div class="ov-logs-body"><span class="ov-logs-author">${authorHtml(m, tz)}</span> <span class="ov-logs-text">${text == null ? bars(markedText(m.text, q)) : text}</span></div>`
+    const paid = paidOf(m);
+    return `<li class="ov-logs-line${paid.cls}${target ? ' ov-logs-target" id="target"' : `" id="${esc(m.ref)}"`}${paid.attr}>${at}`
+        + `<div class="ov-logs-body"><span class="ov-logs-author">${authorHtml(m, tz)}</span> ${paid.html}<span class="ov-logs-text">${text == null ? bars(markedText(m.text, q)) : text}</span></div>`
         + `<a class="ov-logs-remove-link" href="${href}#request-removal" title="Request removal">${icon('flag')}<span class="ov-logs-vh">Request removal</span></a></li>`;
 }
 

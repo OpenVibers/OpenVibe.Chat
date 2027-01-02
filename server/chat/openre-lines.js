@@ -104,7 +104,7 @@ async function message(chatServer, p, now) {
     // The log is given the name as the room shows it: it takes off only the platform's own label, the one added here, so a
     // writer's own "[Twitch] Sam" (Vaughn Live) or "[GoodGame] Pat" (GoodGame) stays whole (database.js logRelayMessage).
     const log = await apply(chatServer, 'moderation', { key: keyOf(p, 'log'), action: 'relay-log', platform: place.id, channel: p.room, channel_name: p.room,
-        username: prefixed, message: p.text, avatar_url: picture, sent_at: p.born_at, stream_id: stream.id, hidden, ...owns });
+        username: prefixed, message: p.text, avatar_url: picture, sent_at: p.born_at, stream_id: stream.id, hidden, ...owns, ...paidLines.shape(p) });
     // The log row that stands (ours, or Live's copy that came first), so the platform's deletion takes it out of the log.
     if (log.id) await db.run(`INSERT INTO openre_log_lines (line_id, stream_id, openre_stream, platform, writer_id, writer_login, log_id, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT (line_id) DO NOTHING`, [`${place.id}:${p.id}`.slice(0, 120), stream.id, p.stream_id, place.id, w.id || null, w.login ? String(w.login).toLowerCase() : null, log.id, now]);

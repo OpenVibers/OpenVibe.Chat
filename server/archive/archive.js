@@ -214,14 +214,14 @@ function createChatArchive(db, { pageQuery = archivePageQuery, daysQuery = archi
             cm.message AS text, cm.reply_to_id AS reply_to_id, cm.edited_at AS edited_at,
             NULL AS _relay_channel, NULL AS _relay_channel_name,
             CASE WHEN cm.is_global = 1 THEN NULL ELSE (SELECT u2.username FROM ctx_users u2 WHERE u2.id = ${STREAM_OWNER}) END AS _channel,
-            cu.profile_color AS _ctx_color, CASE WHEN cm.is_global = 1 THEN NULL ELSE (SELECT u2.display_name FROM ctx_users u2 WHERE u2.id = ${STREAM_OWNER}) END AS _channel_display`;
+            cu.profile_color AS _ctx_color, CASE WHEN cm.is_global = 1 THEN NULL ELSE (SELECT u2.display_name FROM ctx_users u2 WHERE u2.id = ${STREAM_OWNER}) END AS _channel_display, NULL::jsonb AS _paid`;
     const ROOM_COLS = `SELECT 'r' || rm.id AS ref, rm.id AS numeric_id, 'room' AS source, rm.created_at AS ts,
             NULL::bigint AS stream_id, NULL::bigint AS channel_user_id, rm.room_id AS room_id, r.server_id AS server_id,
             rm.user_id AS _uid, rm.subject_id AS _subject, NULL AS _snap_name,
             cu.username AS _ctx_username, cu.display_name AS _ctx_display, cu.subject_id AS _ctx_subject,
             NULL AS _platform, false AS _is_anon, NULL AS _is_global,
             rm.message AS text, NULL::bigint AS reply_to_id, rm.edited_at AS edited_at,
-            NULL AS _relay_channel, NULL AS _relay_channel_name, NULL AS _channel, cu.profile_color AS _ctx_color, NULL AS _channel_display`;
+            NULL AS _relay_channel, NULL AS _relay_channel_name, NULL AS _channel, cu.profile_color AS _ctx_color, NULL AS _channel_display, NULL::jsonb AS _paid`;
 
     const LOG_COLS = `SELECT 'l' || rl.id AS ref, rl.id AS numeric_id, 'log' AS source, rl.sent_at AS ts,
             rl.via_stream_id AS stream_id, NULL::bigint AS channel_user_id, NULL::bigint AS room_id, NULL::bigint AS server_id,
@@ -229,7 +229,8 @@ function createChatArchive(db, { pageQuery = archivePageQuery, daysQuery = archi
             NULL AS _ctx_username, NULL AS _ctx_display, NULL AS _ctx_subject,
             rl.platform AS _platform, false AS _is_anon, NULL AS _is_global,
             rl.message AS text, NULL::bigint AS reply_to_id, NULL AS edited_at,
-            rl.external_channel AS _relay_channel, rl.external_channel_name AS _relay_channel_name, NULL AS _channel, NULL AS _ctx_color, NULL AS _channel_display`;
+            rl.external_channel AS _relay_channel, rl.external_channel_name AS _relay_channel_name, NULL AS _channel, NULL AS _ctx_color, NULL AS _channel_display,
+            rl.paid AS _paid`;
     const LOG_FROM = 'relay_log rl';
     // A relay log row whose name's log was not off when it was sent or logged, of a channel that is not out (roomOn).
     const LOG_ON = `NOT EXISTS (SELECT 1 FROM archive_name_offs nf WHERE nf.platform = rl.platform AND nf.name_key = COALESCE(rl.sender_key, rl.username_key)
@@ -268,6 +269,10 @@ function createChatArchive(db, { pageQuery = archivePageQuery, daysQuery = archi
         if (row._channel) {
             Object.defineProperty(out, 'channel', { value: { username: String(row._channel), name: cover(String(row._channel)), shown: cover(String(row._channel_display || row._channel)) } });
         }
+        // What the platform said was paid, gifted or a membership's months (relay_log.paid, migration 0185), in the contract's
+        // shapes only, for the pages to draw (look.js). Not enumerable: the JSON API answers as before.
+        const paid = row._paid ? require('../../public/web/paid-lines').shape(typeof row._paid === 'string' ? JSON.parse(row._paid) : row._paid) : null;
+        if (paid) Object.defineProperty(out, 'paid', { value: paid });
         // How the pages show an account's name, as the site's chat rows do: the display name in the person's own colour. Not
         // enumerable either; the account name stays in author.name (the API, the link's title, the search).
         if (author.kind === 'account') {
@@ -305,8 +310,11 @@ function createChatArchive(db, { pageQuery = archivePageQuery, daysQuery = archi
         const roomFilter = opts.roomId != null || opts.roomSlug || opts.serverSlug || opts.standalone || opts.channelSlug;
         const channelScope = scope === 'channel';
         const channelName = opts.channel != null && opts.channel !== '' ? String(opts.channel).toLowerCase() : null;
-        const wantChat = !roomFilter && (!scope || scope === 'global' || channelScope);
-        const wantRoom = !platform && (!scope || scope === 'room');
+        // paid: only lines the platform says were paid for (money or bits; a gift or months alone is not). Only the relay log
+        // keeps it (relay_log.paid), so the other sources have none.
+        const paidOnly = !!opts.paid;
+        const wantChat = !paidOnly && !roomFilter && (!scope || scope === 'global' || channelScope);
+        const wantRoom = !paidOnly && !platform && (!scope || scope === 'room');
         const wantLog = !native && opts.includeRelay !== false && (!scope || scope === 'relay') && !roomFilter;
         if (wantChat) {
             const params = [];
@@ -344,6 +352,7 @@ function createChatArchive(db, { pageQuery = archivePageQuery, daysQuery = archi
             const parts = [LOG_PUBLIC];
             if (platform) { const want = platformOf(platform); if (want) { parts.push('rl.platform = ?'); params.push(want); } else parts.push('1 = 0'); }
             if (opts.relayChannel != null && opts.relayChannel !== '') { parts.push('rl.external_channel = ?'); params.push(String(opts.relayChannel)); }
+            if (paidOnly) parts.push(`(rl.paid -> 'paid') IS NOT NULL`);
             if (personP) { if (personP.logSql) { parts.push(personP.logSql); params.push(...personP.logParams); } else parts.push('1 = 0'); }
             parts.push(...searchPred('rl.message', params));
             branches.push({ cols: LOG_COLS, from: LOG_FROM, parts, params, tsExpr: 'rl.sent_at', idExpr: 'rl.id', srcLit: `'log'` });
@@ -394,8 +403,24 @@ function createChatArchive(db, { pageQuery = archivePageQuery, daysQuery = archi
 
     async function search(opts = {}) {
         const t = opts.q == null ? '' : String(opts.q).trim();
-        if (!t) return { messages: [], nextCursor: null };
+        // The paid filter alone is a question of its own: every paid line, newest first.
+        if (!t) return opts.paid ? list(opts, {}) : { messages: [], nextCursor: null };
         return list(opts, { q: t });
+    }
+
+    // How many lines a place has between after and before (inclusive, as list() reads them) under the same rules, the
+    // paid filter too. A count of lines only: no amount is ever read, let alone summed across currencies.
+    async function count(opts = {}) {
+        const after = timeBound(opts.after, 'after'), before = timeBound(opts.before, 'before');
+        if (after === undefined || before === undefined) return 0;
+        let n = 0;
+        for (const b of await branchesOf(opts)) {
+            const parts = [...b.parts], params = [...b.params];
+            if (after) { parts.push(`ov_ts(${b.tsExpr}) >= ov_ts(?)`); params.push(after); }
+            if (before) { parts.push(`ov_ts(${b.tsExpr}) <= ov_ts(?)`); params.push(before); }
+            n += Number((await db.get(`SELECT COUNT(*) AS n FROM ${b.from} WHERE ${parts.join(' AND ')}`, params)).n) || 0;
+        }
+        return n;
     }
 
     // The public range under the default listing scope — global chat plus public rooms,
@@ -766,7 +791,7 @@ function createChatArchive(db, { pageQuery = archivePageQuery, daysQuery = archi
             .sort((a, b) => (a.newest < b.newest ? 1 : a.newest > b.newest ? -1 : b.week - a.week));
     }
 
-    return { messages, days, search, range, message, removed, person, personPage, relayDays, publicDays, places, keysetCursor };
+    return { messages, days, search, count, range, message, removed, person, personPage, relayDays, publicDays, places, keysetCursor };
 }
 
 module.exports = { createChatArchive, timeBound, PUBLIC_DAYS_MAX, LOG_OFF_SETTLE_MIN };

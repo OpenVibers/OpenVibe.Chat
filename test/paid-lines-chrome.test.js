@@ -127,8 +127,8 @@ t('paid lines stand out and stay readable at 390 and 1280, dark and light', asyn
             assert.equal(row(/big one from japan/).chip, '¥1,000', L);
             assert.equal(row(/cheer for the clutch/).chip, '500 bits', L);
             assert.equal(row(/cheer for the clutch/).pc, '#9146ff', `the edge is Twitch's: ${L}`);
-            // IDR's minor unit as Intl gives it (0 digits), the way the contract tells the sender to fill amount_minor.
-            assert.match(row(/a long name/).chip, /^IDR\s99,999,999,999,999$/, `${row(/a long name/).chip}: ${L}`);
+            // IDR's minor unit as ISO 4217 has it (2 digits; Intl shows none), the way amount_minor is read everywhere.
+            assert.match(row(/a long name/).chip, /^IDR\s999,999,999,999\.99$/, `${row(/a long name/).chip}: ${L}`);
             const live = row(new RegExp(now));
             assert.deepEqual([live.chip, live.paid, live.step, live.chipFirst], ['$25.00', true, '3', true], `a line while open looks the same: ${L}`);
 
@@ -162,6 +162,48 @@ t('paid lines stand out and stay readable at 390 and 1280, dark and light', asyn
             if (process.env.SHOT_DIR) {
                 const { data } = await pg.send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: true });
                 require('node:fs').writeFileSync(require('node:path').join(process.env.SHOT_DIR, `paid-lines-${width}-${scheme}.png`), Buffer.from(data, 'base64'));
+            }
+        } finally { await pg.close(); await ctx.dispose(); }
+    }
+});
+
+// The public log of the same lines (relay_log.paid; server/archive/look.js): the same chip and note, readable, inside the row.
+const LOG_MEASURE = MEASURE.replace("document.querySelectorAll('.oc-msg')", "document.querySelectorAll('.ov-logs-line')")
+    .replace("li.querySelector('.oc-text')).map", "li.querySelector('.ov-logs-text')).map")
+    .replace("text = li.querySelector('.oc-text'), chip = li.querySelector('.oc-paid-chip'), note = li.querySelector('.oc-paid-note')",
+        "text = li.querySelector('.ov-logs-body'), chip = li.querySelector('.ov-logs-paid-chip'), note = li.querySelector('.ov-logs-paid-note')")
+    .replace("li.classList.contains('oc-paid')", "li.classList.contains('ov-logs-paid')")
+    .replace("chipFirst: !!chip && text.firstElementChild === chip", "chipFirst: !!chip && chip.nextElementSibling === li.querySelector('.ov-logs-text')");
+t('the public log draws the same paid lines at 390 and 1280, dark and light', async () => {
+    const day = new Date().toISOString().slice(0, 10);
+    for (const width of [390, 1280]) for (const scheme of ['light', 'dark']) {
+        const ctx = await browser.newContext();
+        const pg = await b.openPage(browser, ctx, { width, height: 900 });
+        const L = `log ${width}px ${scheme}`;
+        try {
+            await pg.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: scheme }] });
+            if (scheme === 'light') await pg.send('Page.addScriptToEvaluateOnNewDocument', { source: PICK });
+            await pg.goto(`${h.base}/logs/relay/youtube/plroom/${day}`, { quietMs: 200, minMs: 0 });
+            const rows = await pg.evaluate(LOG_MEASURE);
+            const row = (re) => { const r = rows.find((x) => re.test(x.words)); assert.ok(r, `${re} is drawn: ${L}`); return r; };
+            assert.deepEqual([row(/thanks for the stream/).chip, row(/thanks for the stream/).paid, row(/thanks for the stream/).chipFirst], ['$5.00', true, true], L);
+            assert.equal(row(/thanks for the stream/).pc, '#ff0000', `the edge is YouTube's: ${L}`);
+            assert.match(row(/a long name/).chip, /^IDR\s999,999,999,999\.99$/, L);
+            // On YouTube: $5.00, ¥1,000, the long IDR one, ten in the rush and the four that came while a page was open.
+            const counted = await pg.evaluate(`document.querySelector('[data-paid-count]').textContent`);
+            assert.equal(counted, '17 paid lines this day.', `counted, never summed: ${L}`);
+            for (const r of rows.filter((x) => x.paid || x.note)) {
+                const what = `${r.words.slice(0, 40)}: ${L}`;
+                assert.ok(r.textContrast >= 4.5, `words at ${r.textContrast.toFixed(2)}:1: ${what}`);
+                assert.ok(r.chipContrast >= 4.5, `chip at ${r.chipContrast.toFixed(2)}:1: ${what}`);
+                assert.ok(r.noteContrast >= 4.5, `note at ${r.noteContrast.toFixed(2)}:1: ${what}`);
+                assert.ok(r.chipSolid && r.still, `one solid chip, nothing moves: ${what}`);
+                assert.ok(r.chipInside && r.right <= width + 0.5, `inside the row: ${what}`);
+            }
+            assert.ok(await pg.evaluate('document.documentElement.scrollWidth <= innerWidth'), `no sideways scroll: ${L}`);
+            if (process.env.SHOT_DIR) {
+                const { data } = await pg.send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: true });
+                require('node:fs').writeFileSync(require('node:path').join(process.env.SHOT_DIR, `paid-log-${width}-${scheme}.png`), Buffer.from(data, 'base64'));
             }
         } finally { await pg.close(); await ctx.dispose(); }
     }

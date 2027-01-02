@@ -13,6 +13,8 @@
  *   step   1..3, how much larger the line is drawn: the platform's five tiers in three steps (no tier is step 1)
  *   note   the quiet words: "gifted 10 subs", "member for 14 months", '' when none
  *
+ * digitsOf(code) → the currency's ISO 4217 minor-unit digits (2 unless listed), how amount_minor is read everywhere.
+ *
  * Only what the platform reported: never converted to another currency, never summed, and nothing is granted for it.
  */
 (function (root, make) {
@@ -35,13 +37,22 @@
     return out.paid || out.gift || out.member_months ? out : null;
   }
   var count = function (n, one, many) { return new Intl.NumberFormat('en').format(n) + ' ' + (n === 1 ? one : many); };
+  // ISO 4217's minor units, the one reading of amount_minor for the sender, for reading and for showing. Every currency not
+  // listed has two. Intl's own digits are not used: they follow CLDR, which shows no cents for IDR, HUF, COP, PKR and more,
+  // and three digits of IQD as none, and differ between ICU versions.
+  var DIGITS = { 0: 'BIF CLP DJF GNF ISK JPY KMF KRW PYG RWF UGX UYI VND VUV XAF XOF XPF', 3: 'BHD IQD JOD KWD LYD OMR TND', 4: 'CLF UYW' };
+  function digitsOf(currency) {
+    for (var d in DIGITS) if ((' ' + DIGITS[d] + ' ').indexOf(' ' + currency + ' ') !== -1) return Number(d);
+    return 2;
+  }
   function amount(p) {
     if (p.kind === 'bits') return count(p.bits, 'bit', 'bits');
+    var d = digitsOf(p.currency), s = String(p.amount_minor);
+    while (s.length <= d) s = '0' + s;
     try {
-      // The currency's minor-unit digits as the contract tells the sender to find them (Intl's, 'en'): the same reading on
-      // both ends. Intl differs from ISO 4217 for a few currencies (IDR: 0, not 2); the contract settles which is meant.
-      var money = new Intl.NumberFormat('en', { style: 'currency', currency: p.currency });
-      return money.format(p.amount_minor / Math.pow(10, money.resolvedOptions().maximumFractionDigits));
+      // The amount as a decimal string, so a large one is never rounded by floating point.
+      return new Intl.NumberFormat('en', { style: 'currency', currency: p.currency, minimumFractionDigits: d, maximumFractionDigits: d })
+        .format(d ? s.slice(0, s.length - d) + '.' + s.slice(s.length - d) : s);
     } catch (e) { return ''; }
   }
   function read(metadata) {
@@ -56,5 +67,5 @@
     var tier = chip ? Number(p.tier) || 1 : 1;
     return { chip: chip, kind: chip ? KIND[p.kind] : '', step: tier >= 4 ? 3 : tier === 3 ? 2 : 1, note: notes.join(' · ') };
   }
-  return { shape: shape, read: read };
+  return { shape: shape, read: read, digitsOf: digitsOf };
 });

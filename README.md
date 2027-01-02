@@ -1066,6 +1066,13 @@ step larger by tier (five tiers, three steps). A gift ("gifted 10 subs") and mon
 quiet note. Nothing moves and nothing is blurred; words, chip and note read at 4.5:1 or more in every theme
 (test/paid-lines-chrome.test.js).
 
+The amount is read by ISO 4217's minor units (two digits unless `paid-lines.js` lists the currency: JPY 0, KWD 3, …),
+never by Intl's own digits, which show no cents for IDR, HUF or PKR. The public log keeps the same fields on the line's
+row (`relay_log.paid`, migration 0185; the `relay-log` action takes `paid`, `gift` and `member_months`, keeps only their
+contract shapes and logs a line with any other shape without them; OpenRestream's copy fills it in when Live's copy of the
+line came first). The log draws them as the room does, its search has "Only paid lines" (`/logs/search?paid=1`, money or
+bits; words are then not needed), and a day's page says how many paid lines it had: a count of lines, never a sum of money.
+
 The amount is only what the platform reported. Chat never takes, holds or passes on that money, never converts or adds
 up amounts across currencies, and **grants nothing for a paid line**: no rights, no roles, no XP, no balance, no place
 in a queue. It is an ordinary chat line that looks different.
