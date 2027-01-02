@@ -7,6 +7,8 @@
  *   - off for the streamer: nothing goes; on: a channel moderator's ban, time-out and lift of an OpenVibe person whose
  *     Kick account wrote here (linked and shown, Network's chatters) go with the streamer named and who acted in the reason
  *   - a relayed Twitch name banned from the channel goes with its platform id; hidden only, nothing
+ *   - a relayed name of another platform (Telegram, one only the catalogue knows) is banned here only, and the moderator
+ *     is told so quietly, by the platform's name, once
  *   - staff who are not the channel's moderators, a viewer without rights, a person without a link: nothing goes
  *   - a refusal there is told quietly to the moderator, once; OpenRestream away is tried three times; the act stands
  *   - a lift made while the ban is still being tried goes after it, never before
@@ -47,8 +49,8 @@ async function lineFrom(platform, name, writerId) {
     await h.db.run(`INSERT INTO openre_lines (line_id, stream_id, openre_stream, platform, writer_id, writer_login, message_id, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
         [`${platform}:${ids.ulid()}`, streamId, STD, platform, writerId, name.toLowerCase(), m.id, Date.now()]);
 }
-const relayBan = (by, mode = 'ban') => h.http('POST', '/internal/chat/moderation', { token: h.serviceToken(['chat.moderation.write']),
-    body: { key: `live:relay:${ids.ulid()}`, action: 'relay-hide', channel_id: channelId, platform: 'twitch', external_username: 'Rude', mode, reason: 'slurs', created_by: by.id } });
+const relayBan = (by, mode = 'ban', platform = 'twitch') => h.http('POST', '/internal/chat/moderation', { token: h.serviceToken(['chat.moderation.write']),
+    body: { key: `live:relay:${ids.ulid()}`, action: 'relay-hide', channel_id: channelId, platform, external_username: 'Rude', mode, reason: 'slurs', created_by: by.id } });
 
 t('boot with the lines of OpenRestream on, and the stream\'s session known', async () => {
     const openre = http.createServer((req, res) => {
@@ -151,6 +153,24 @@ t('a relayed Twitch name banned from the channel goes with its id; hidden only, 
     assert.strictEqual(r.status, 200, r.text);
     assert.strictEqual(await carried(), 'no_right', 'a person without rights in the channel');
     assert.strictEqual(posts.length, 0);
+});
+
+t('a relayed name of another platform is banned here only: the moderator is told so quietly, once', async () => {
+    const other = await joined(viewer);
+    // Telegram is on Chat's list; Vaughn Live only in OpenRestream's catalogue (its lines are kept as 'vaughnlive').
+    for (const [platform, name] of [['telegram', 'Telegram'], ['vaughnlive', 'Vaughn Live']]) {
+        const r = await relayBan(mod, 'ban', platform);
+        assert.strictEqual(r.status, 200, r.text);
+        assert.strictEqual(await carried(), 'elsewhere', platform);
+        const told = await modWs.next((m) => m.type === 'system' && m.kind === 'ban_once');
+        assert.strictEqual(told.message, `Done here, not on ${name}: Ban once counts only on Twitch and Kick.`);
+    }
+    assert.strictEqual(posts.length, 0, 'nothing goes to OpenRestream');
+    assert.ok(await other.quiet((m) => m.kind === 'ban_once'), 'nobody else hears it');
+    await relayBan(mod, 'ban', 'telegram');
+    assert.strictEqual(await carried(), 'elsewhere');
+    assert.ok(await modWs.quiet((m) => m.kind === 'ban_once' && !m.__taken), 'told once');
+    other.close();
 });
 
 t('staff acting for the platform, a viewer without rights, a person without a link: nothing goes', async () => {
