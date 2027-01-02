@@ -11,8 +11,8 @@ const brands = require('openvibe-shared/brands');
 const glyphs = require('openvibe-shared/glyphs');
 const { esc } = require('../web/layout');
 
-const PLATFORM_NAMES = { youtube: 'YouTube', kick: 'Kick', twitch: 'Twitch', rs: 'RobotStreamer' };
-const platformName = (slug) => PLATFORM_NAMES[String(slug || '').toLowerCase()] || String(slug || '');
+const platforms = require('../chat/platforms');
+const platformName = (slug) => platforms.nameOf(slug);
 
 const CSS = `.ov-logs{--l:color-mix(in srgb,currentColor 13%,transparent);--soft:color-mix(in srgb,currentColor 6%,transparent);--dim:color-mix(in srgb,currentColor 66%,transparent);max-width:46rem;margin:0 auto;padding:1.25rem 1rem 3rem}
 .ov-logs a{text-decoration:none}
@@ -62,6 +62,15 @@ const CSS = `.ov-logs{--l:color-mix(in srgb,currentColor 13%,transparent);--soft
 .ov-logs-by b{font-size:1.05rem}
 .ov-logs-by span{color:var(--dim);font-size:.9rem}
 .ov-logs-acts,.ov-logs-nav{display:flex;flex-wrap:wrap;gap:.5rem;margin:1rem 0 0}
+.ov-logs-oops{max-width:34rem;margin:clamp(1.5rem,8vh,5rem) auto 2rem;text-align:center}
+.ov-logs-oops .ov-logs-acts{justify-content:center}
+.ov-logs-oops-lines{display:grid;gap:.6rem;width:min(16rem,70%);margin:0 auto 1.4rem}
+.ov-logs-oops-lines i{display:block;height:2.1rem;border-radius:1.05rem;background:color-mix(in srgb,var(--text-primary,#eef) 9%,transparent)}
+.ov-logs-oops-lines i:nth-child(1){width:72%}
+.ov-logs-oops-lines i:nth-child(2){background:none;border:2px dashed color-mix(in srgb,var(--accent,#6ea8fe) 70%,transparent);height:calc(2.1rem - 4px)}
+.ov-logs-oops-lines i:nth-child(3){width:58%}
+html:not([data-ov-motion=off]) .ov-logs-oops-lines i:nth-child(2){animation:ov-logs-oops 2.6s ease-in-out infinite alternate}
+@keyframes ov-logs-oops{from{opacity:.35;transform:translateX(0)}to{opacity:1;transform:translateX(calc(.5rem*var(--ov-move,1)))}}
 .ov-logs .ov-logs-chip{display:inline-flex;align-items:center;gap:.45rem;min-height:2.75rem;padding:0 .95rem;border:1px solid var(--l);border-radius:999px;background:transparent;color:inherit;font:inherit;font-size:.92rem;cursor:pointer}
 .ov-logs .ov-logs-chip:hover,.ov-logs .ov-logs-chip:focus-visible{background:var(--soft);text-decoration:none}
 .ov-logs-nav{margin:1.4rem 0 0}
@@ -213,12 +222,12 @@ const exactWords = (ts, tz = null) => fmt(isoOf(ts), tz, { month: 'long', day: '
 const tzQuery = (tz) => (tz ? `?tz=${encodeURIComponent(tz)}` : '');
 const icon = (name) => glyphs.svg(name, { size: 16 });
 
-/** Where a line came from: the platform's logo, or RS for RobotStreamer. */
+/** Where a line came from: the platform's logo, or the first letters of its name. */
 function platformMark(slug) {
-    const s = String(slug || '').toLowerCase();
-    if (!s) return '';
-    const b = brands.get(s), name = platformName(s);
-    return `<span class="ov-logs-plat"${b ? ` style="--pc:${b.hex}"` : ''} title="${esc(name)}">${b ? brands.svg(s, { size: 12, title: name }) : esc(s === 'rs' ? 'RS' : name.slice(0, 2))}</span>`;
+    const p = platforms.get(slug);
+    if (!p) return '';
+    const b = brands.get(p.id), hex = b ? b.hex : p.colour;
+    return `<span class="ov-logs-plat"${hex ? ` style="--pc:${hex}"` : ''} title="${esc(p.name)}">${b ? brands.svg(p.id, { size: 12, title: p.name }) : esc(p.mark)}</span>`;
 }
 
 // A person's page. /logs/u/<name>.md is the Markdown form of /logs/u/<name> (server/web/agent-pages.js), so a name that
@@ -251,20 +260,20 @@ function authorHtml(m, tz = null) {
 /** Covered words (server/archive/blackouts.js) as a bar, with a name for a screen reader. Takes escaped text. */
 const bars = (safe) => safe.split(BAR).join(`<span class="ov-logs-black" role="img" aria-label="covered" title="Covered: private">${BAR}</span>`);
 
-/** Escape text, then mark the (escaped) query's matches. Split/join keeps escaping honest. */
+/** Escape text, then mark each word of the query where it stands (the search matches words, not the phrase: 12-31, the
+ * Logs tool lights every word it found). The text is split before it is escaped, so a word never matches inside an
+ * escape ("amp" lit "&amp;" in two). */
 function markedText(text, q) {
-    const safe = esc(text || '');
-    const needle = q ? esc(String(q).trim()) : '';
-    if (!needle) return safe;
-    const lower = safe.toLowerCase(), want = needle.toLowerCase();
+    const raw = String(text || '');
+    const words = [...new Set(String(q || '').trim().toLowerCase().split(/\s+/).filter(Boolean))].sort((a, b) => b.length - a.length);
+    if (!words.length) return esc(raw);
+    const find = new RegExp(words.map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|'), 'gi');
     let out = '', i = 0;
-    for (;;) {
-        const at = lower.indexOf(want, i);
-        if (at < 0) { out += safe.slice(i); break; }
-        out += `${safe.slice(i, at)}<mark>${safe.slice(at, at + needle.length)}</mark>`;
-        i = at + needle.length;
+    for (const hit of raw.matchAll(find)) {
+        out += `${esc(raw.slice(i, hit.index))}<mark>${esc(hit[0])}</mark>`;
+        i = hit.index + hit[0].length;
     }
-    return out;
+    return out + esc(raw.slice(i));
 }
 
 /** Where a line was said: { key, name, href, platform }. A channel on an outside platform links to its day. */
@@ -350,12 +359,18 @@ function messageList(rows, { q = '', tz = null, place = null, target = null, tex
     return `<ul class="ov-logs-list">${out}</ul>`;
 }
 
-/** Where a line was said, as the chips offer it: OpenVibe itself (no relayed line) and each platform it relays. */
-const WHERE = [['', 'Everywhere'], ['openvibe', 'OpenVibe'], ...['rs', 'twitch', 'kick', 'youtube'].map((p) => [p, PLATFORM_NAMES[p]])];
+/** What a ?platform= names: 'openvibe' (no relayed line), a platform's id (a newer Live's too), or '' (everywhere). */
+const whereOf = (v) => (platforms.fold(v) === 'openvibe' ? 'openvibe' : platforms.canon(v, { unknown: true }));
+/** Where a line was said, as the chips offer it: everywhere, OpenVibe itself, and each platform the log has a line of
+ *  (`seen`, server/chat/platforms.js seen()); the one chosen stays offered. */
+const whereChoices = (seen = [], chosen = '') => {
+    const pick = whereOf(chosen), ids = [...new Set([...seen, ...(pick && pick !== 'openvibe' ? [pick] : [])])];
+    return [['', 'Everywhere'], ['openvibe', 'OpenVibe'], ...ids.map((p) => [p, platformName(p)])];
+};
 /** The platforms as chips to press (radio inputs, so the form works without JavaScript). */
-function platformPick(chosen = null) {
-    const one = (value, label) => `<label><input type="radio" name="platform" value="${value}"${(chosen || '') === value ? ' checked' : ''}>${esc(label)}</label>`;
-    return `<fieldset class="ov-logs-pick wide"><legend>Where</legend>${WHERE.map(([v, label]) => one(v, label)).join('')}</fieldset>`;
+function platformPick(chosen = null, seen = []) {
+    const one = (value, label) => `<label><input type="radio" name="platform" value="${esc(value)}"${whereOf(chosen || '') === value ? ' checked' : ''}>${esc(label)}</label>`;
+    return `<fieldset class="ov-logs-pick wide"><legend>Where</legend>${whereChoices(seen, chosen || '').map(([v, label]) => one(v, label)).join('')}</fieldset>`;
 }
 
 const zoneNote = (tz) => `<span data-zone>Times are ${esc(tz || 'UTC')}.</span>`;
@@ -379,6 +394,6 @@ var c=r.querySelector('[data-copy]');if(c&&navigator.clipboard){c.hidden=false;c
 })()</script>`;
 
 module.exports = {
-    CSS, SCRIPT, PLATFORM_NAMES, platformName, isoOf, clockOf, dayTitle, dayChip, whenWords, exactWords, tzQuery, icon,
-    platformMark, personPath, authorHref, authorLabel, placeOf, placeHtml, messageList, platformPick, zoneNote, bars, linkedTexts, WHERE, START_CSS, MORE_SCRIPT, DAY_SCRIPT, daySections,
+    CSS, SCRIPT, platformName, isoOf, clockOf, dayTitle, dayChip, whenWords, exactWords, tzQuery, icon,
+    platformMark, personPath, authorHref, authorLabel, placeOf, placeHtml, messageList, platformPick, zoneNote, bars, linkedTexts, whereOf, whereChoices, START_CSS, MORE_SCRIPT, DAY_SCRIPT, daySections,
 };

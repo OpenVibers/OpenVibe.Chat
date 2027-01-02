@@ -52,7 +52,9 @@ const TENOR_HTML = '<html><head><meta class="dynamic" name="twitter:image" conte
 
     // The channel's GIF rule accepts what the resolver gives (KLIPY's host was missing).
     const src = require('fs').readFileSync(require('path').join(__dirname, '../server/chat/chat-server.js'), 'utf8');
-    assert.ok(/const ALLOWED_GIF_DOMAINS = \['tenor\.com', 'giphy\.com', \.\.\.require\('\.\/gif-links'\)\.GIF_HOSTS\]/.test(src));
+    const { refusal } = require('../server/chat/room-text-rules');
+    assert.strictEqual(refusal({}, '[gif:https://static.klipy.com/a.gif]', { staff: false }), null, 'a picked GIF passes the channel rule');
+    assert.ok(refusal({}, '[gif:https://example.org/a.gif]', { staff: false }), 'a picture from elsewhere does not');
     assert.ok(gif.GIF_HOSTS.includes('static.klipy.com'));
     assert.ok(/require\('\.\/gif-links'\)\.asGifTag\(text\)/.test(src), 'the send path resolves GIF links');
     console.log('gif links: Tenor and Giphy pages and GIF files play as GIFs; everything else stays');

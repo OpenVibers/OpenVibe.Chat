@@ -11,14 +11,15 @@ const crypto = require('crypto');
 const { platformOf, nameKeyOf } = require('./claims');
 const { canonicalRef } = require('./removal');
 const forgetWords = require('../ai/forget-words');
+const { OWN_CHANNELS } = require('./chat-eligibility');
 
 const UNDO_MS = 24 * 60 * 60 * 1000;
 const ALL_MAX = 5000;                    // one press of "take out all"; a larger history takes another press
 const ALL_PAGE = 200;                    // the internal page "take out all" reads; the archive's own default stops at 100
 const TABLE = { c: 'chat_messages', l: 'relay_log' };
-// Every "[Label] " a chat copy of the name can carry (Live's labels and the other words platformOf reads), as saidBy takes them off.
-const LABELS = ['twitch', 'kick', 'youtube', 'yt', 'rs', 'robotstreamer'];
-const labelsOf = (platform, key) => LABELS.filter((l) => platformOf(l) === platform).map((l) => `[${l}] ${key}`);
+// Every "[Label] " a chat copy of the name can carry (each spelling of its platform, server/chat/platforms.js), as saidBy
+// takes them off.
+const labelsOf = (platform, key) => require('../chat/platforms').spellings(platformOf(platform) || '').filter((l) => /^[a-z]+$/.test(l)).map((l) => `[${l}] ${key}`);
 
 const ownerOfKey = (key) => `key:${crypto.createHash('sha256').update(String(key), 'utf8').digest('hex')}`;
 const newKey = () => crypto.randomBytes(32).toString('base64url');
@@ -168,10 +169,68 @@ function createMine({ database = require('../db/database'), archive, now = () =>
         return out;
     }
 
+    /** Since when this channel is out of the public log, or null while it is in. */
+    async function roomOffSince(platform, channel) {
+        const pf = platform === OWN_CHANNELS ? OWN_CHANNELS : platformOf(platform);
+        const row = await database.get('SELECT off_at FROM archive_room_offs WHERE platform = ? AND channel = ? AND on_at IS NULL', [pf, String(channel || '')]);
+        return row ? row.off_at : null;
+    }
+
+    /** Take the whole channel out (on = false) or put it back. Out: every line of it, old and new, by everybody, leaves every
+     *  public read at once. Back in: they show again, and what was said while it was out stays out. Asking twice changes
+     *  nothing; the write checks again, in its own transaction, that this owner still holds the proven channel. */
+    async function setRoom(owner, platform, channel, on) {
+        const rooms = require('./room-claims').createRoomClaims(database);
+        return switchRoom(platformOf(platform), String(channel || ''), on, async (pf, ch) => {
+            const proof = owner ? await rooms.proofOf(owner, pf, ch, true) : null;
+            return proof ? proof.id : null;
+        });
+    }
+
+    /** The same switch for the signed-in person's own OpenVibe.Live channel, without a code: the owner is the channel's user
+     *  id in the live context (ctx_channels.user_id, server/live-context.js), read again and locked in the write's own
+     *  transaction. A moderator, staff or a name that looks alike is never the owner. The row's claim_id is 0: no code. */
+    async function setOwnChannel(userId, channelId, on) {
+        const uid = Number(userId), cid = Number(channelId);
+        if (!Number.isSafeInteger(uid) || uid <= 0 || !Number.isSafeInteger(cid) || cid <= 0) return { ok: false, error: 'claim' };
+        return switchRoom(OWN_CHANNELS, String(cid), on, async () => {
+            if (!await database.get('SELECT id FROM ctx_channels WHERE id = ? AND user_id = ? FOR UPDATE', [cid, uid])) return null;
+            // Out: a person's AI note the job is writing now lands before the press, or sees it (server/ai/out-channel-notes.js).
+            if (!on) await require('../ai/out-channel-notes').lockPress(database);
+            return 0;
+        }, () => forgetChannelAi(uid));
+    }
+
+    // Out: what the AI made of the channel's lines goes at once, as it does for a channel on another platform (#1309): its
+    // summary (overview, memory, topics, the moments its next run is shown) and its timeline. Under the summary's lock
+    // (forget-words.js), so a summary the job began before the press and saves after it writes nothing (chat-ai.js
+    // _saveSummary reads the channel as out). Back in, its next run makes a new one from the lines it may read.
+    async function forgetChannelAi(channelUserId) {
+        await forgetWords.lock(database, 'channel', channelUserId);
+        await database.run(`UPDATE chat_ai_summaries SET overview = '', memory_json = '', timeline_json = '[]', topics_json = '[]', people = 0,
+            window_message_count = 0, last_message_id = 0 WHERE scope = 'channel' AND subject_id = ?`, [channelUserId]);
+        await database.run("DELETE FROM chat_timeline_events WHERE scope = 'channel' AND subject_id = ?", [channelUserId]);
+    }
+
+    async function switchRoom(pf, ch, on, proofOf, whenOut = async () => {}) {
+        const out = await database.transaction(async () => {
+            const claimId = await proofOf(pf, ch);
+            if (claimId == null) return { ok: false, error: 'claim' };
+            const r = on
+                ? await database.run('UPDATE archive_room_offs SET on_at = ? WHERE platform = ? AND channel = ? AND on_at IS NULL', [iso(Math.ceil(now() / 1000) * 1000), pf, ch])
+                : await database.run(`INSERT INTO archive_room_offs (claim_id, platform, channel, off_at) VALUES (?, ?, ?, ?)
+                    ON CONFLICT (platform, channel) WHERE on_at IS NULL DO NOTHING`, [claimId, pf, ch, iso(Math.floor(now() / 1000) * 1000)]);
+            if (!on && r.changes) await whenOut();
+            return { ok: true, count: r.changes ? 1 : 0 };
+        });
+        if (out.count) require('./pages').invalidateSitemap();
+        return out;
+    }
+
     /** The name's identity and counts in the public log, its labelled chat copies counted with it. */
     const person = (platform, key) => archive.person(key, { platform, personLabels: labelsOf(platform, key) });
 
-    return { state, lines, person, remove, undo, batches, logOffSince, setLog };
+    return { state, lines, person, remove, undo, batches, logOffSince, setLog, roomOffSince, setRoom, setOwnChannel };
 }
 
 module.exports = { createMine, ownerOfKey, newKey, saidBy, relayNameOf, UNDO_MS };

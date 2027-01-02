@@ -273,7 +273,7 @@ test('relay platform filters canonicalize like moderation: aliases, case and whi
     assert.equal((await archive.person('BomFan', { platform: 'yt' })).counts.total, 1, 'person counts meet a BOM-wrapped stored platform');
     assert.equal((await archive.person('TabFan', { platform: 'youtube' })).counts.total, 1, 'person counts meet a tab/newline-wrapped stored platform');
     assert.equal((await archive.person('NbspFan', { platform: 'yt' })).counts.total, 1, 'person counts meet an NBSP-wrapped stored platform');
-    assert.deepEqual(refs(await archive.messages({ platform: 'robotstreamer' })), [], 'the rs alias family has no rows here, and never falls back to unfiltered');
+    assert.deepEqual(refs(await archive.messages({ platform: 'twitch' })), [], 'a platform with no rows here never falls back to unfiltered');
     assert.deepEqual(refs(await archive.messages({ platform: 'myspace' })), [], 'an unknown platform matches nothing, never everything');
     const person = await archive.person('AliasOkFan', { platform: 'yt' });
     assert.equal(person.platform, 'youtube', 'person echoes the canonical platform');

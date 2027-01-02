@@ -6,6 +6,9 @@ const db = require('../db/database');
 const consent = require('../net/consent');
 const ai = require('./client');
 const hard = require('./hard-moments');
+// A streamer's own OpenVibe.Live channel out of the public log (/logs/mine): its lines are not read, the notes kept for it are
+// not shown, and forgetOut() forgets them in small steps (server/archive/chat-eligibility.js).
+const { liveChannelOn, OUT_CHANNEL_USERS } = require('../archive/chat-eligibility');
 
 const CAP_USD = 0.25;
 const RESERVE_USD = 0.01;
@@ -100,14 +103,14 @@ async function notesFrom(userId) {
     return { off: !!(row && Number(row.opted_out)), after: Number(row?.resume_after_id || 0) };
 }
 
-// Runs write() only when nothing forgot the notes since `began` (notesFrom before the read). → true when it wrote.
+// Runs write() only when nothing forgot the notes since `began` (notesFrom before the read). → true when it wrote (a write()
+// that answers false wrote nothing).
 async function writeIfUnchanged(userId, began, write) {
     return db.transaction(async () => {
         await lockNotes(userId);
         const now = await notesFrom(userId);
         if (now.off || now.after !== began.after) return false;
-        await write();
-        return true;
+        return (await write()) !== false;
     });
 }
 
@@ -156,8 +159,14 @@ function build(source, model, prior, count, lastId) {
         message_count: count, last_message_id: lastId };
 }
 
-async function save(userId, channelId, level, period, row, began) {
-    return writeIfUnchanged(userId, began, () => db.run(`INSERT INTO person_chat_memory
+// `same` (notes made from other notes): asks, under the notes' lock, whether what the AI was given is still there. A channel taken
+// out while the AI wrote has had its notes forgotten and the combined ones made again (forgetOut): the late answer is not kept.
+async function save(userId, channelId, level, period, row, began, same = null) {
+    return writeIfUnchanged(userId, began, async () => (same && !(await same()) ? false : put(userId, channelId, level, period, row)));
+}
+const mark = (rows, prior) => JSON.stringify([...rows, prior || null].map(r => r && [r.channel_user_id, r.level, date(r.period_start), r.summary, r.people, String(r.message_count), String(r.last_message_id)]));
+function put(userId, channelId, level, period, row) {
+    return db.run(`INSERT INTO person_chat_memory
         (user_id, channel_user_id, level, period_start, summary, topics, highlights, tone, catchphrases, people, message_count, last_message_id, updated_at)
         VALUES (?, ?, ?, ?, ?, ?::jsonb, ?::jsonb, ?, ?::jsonb, ?::jsonb, ?, ?, ov_now())
         ON CONFLICT (user_id, channel_user_id, level, period_start) DO UPDATE SET
@@ -165,31 +174,45 @@ async function save(userId, channelId, level, period, row, began) {
         tone = excluded.tone, catchphrases = excluded.catchphrases, people = excluded.people,
         message_count = excluded.message_count, last_message_id = excluded.last_message_id, updated_at = excluded.updated_at`,
     [userId, channelId, level, period, row.summary, JSON.stringify(row.topics), JSON.stringify(row.highlights), row.tone,
-        JSON.stringify(row.catchphrases), JSON.stringify(row.people), row.message_count, row.last_message_id]));
+        JSON.stringify(row.catchphrases), JSON.stringify(row.people), row.message_count, row.last_message_id]);
 }
 
-async function rollup(userId, channelId, level, period, childLevel, began) {
-    const start = level === 'week' ? week(period) : month(period);
+// The first day of a level's period and the first day after it.
+function span(level, period) {
+    const start = level === 'week' ? week(period) : level === 'month' ? month(period) : date(period);
     const end = new Date(`${start}T00:00:00Z`);
     if (level === 'week') end.setUTCDate(end.getUTCDate() + (7 - ((end.getUTCDay() + 6) % 7)));
-    else end.setUTCMonth(end.getUTCMonth() + 1);
-    const rows = await db.all(`SELECT * FROM person_chat_memory WHERE user_id = ? AND channel_user_id = ? AND level = ?
-        AND period_start >= ? AND period_start < ? ORDER BY period_start`, [userId, channelId, childLevel, start, end.toISOString().slice(0, 10)]);
+    else if (level === 'month') end.setUTCMonth(end.getUTCMonth() + 1);
+    else end.setUTCDate(end.getUTCDate() + 1);
+    return [start, end.toISOString().slice(0, 10)];
+}
+// Notes made from the notes below them without asking the AI: their summaries joined.
+const joined = (source) => ({ summary: source.map(r => r.summary).filter(Boolean).join(' · ').slice(0, 500), topics: [], highlights: [], tone: '', catchphrases: [] });
+
+async function rollup(userId, channelId, level, period, childLevel, began) {
+    const [start, end] = span(level, period);
+    const below = () => db.all(`SELECT * FROM person_chat_memory WHERE user_id = ? AND channel_user_id = ? AND level = ?
+        AND period_start >= ? AND period_start < ? ORDER BY period_start`, [userId, channelId, childLevel, start, end]);
+    const before = () => db.get('SELECT * FROM person_chat_memory WHERE user_id = ? AND channel_user_id = ? AND level = ? AND period_start = ?', [userId, channelId, level, start]);
+    const rows = await below();
     if (!rows.length) return true;
-    const prior = await db.get('SELECT * FROM person_chat_memory WHERE user_id = ? AND channel_user_id = ? AND level = ? AND period_start = ?', [userId, channelId, level, start]);
+    const prior = await before();
     const source = rows.map(r => ({ summary: r.summary, period_start: r.period_start, people: json(r.people) }));
     const model = await summarize(source, prior, level, start);
     const count = rows.reduce((n, r) => n + Number(r.message_count || 0), 0);
-    return save(userId, channelId, level, start, build(source, model, prior, count, Math.max(...rows.map(r => Number(r.last_message_id || 0)))), began);
+    return save(userId, channelId, level, start, build(source, model, prior, count, Math.max(...rows.map(r => Number(r.last_message_id || 0)))), began,
+        async () => mark(await below(), await before()) === mark(rows, prior));
 }
 
 async function processDay(c) {
     const began = await notesFrom(c.user_id);
     if (began.off) return;
-    const messages = await db.all(`SELECT id, message, timestamp, stream_id, subject_id, reply_to_id FROM chat_messages
-        WHERE user_id = ? AND COALESCE(channel_user_id, 0) = ? AND left(timestamp, 10) = ? AND id > ?
-        AND is_deleted = 0 AND is_filtered = 0 AND message_type = 'chat' AND auto_delete_at IS NULL
-        ORDER BY id ASC LIMIT ?`, [c.user_id, c.channel_user_id, c.period_start, Math.max(Number(c.last_message_id || 0), began.after), MAX_MESSAGES]);
+    const messages = await db.all(`SELECT m.id, m.message, m.timestamp, m.stream_id, m.subject_id, m.reply_to_id FROM chat_messages m
+        WHERE m.user_id = ? AND COALESCE(m.channel_user_id, 0) = ? AND left(m.timestamp, 10) = ? AND m.id > ?
+        AND m.is_deleted = 0 AND m.is_filtered = 0 AND m.message_type = 'chat' AND m.auto_delete_at IS NULL AND ${liveChannelOn('m')}
+        ORDER BY m.id ASC LIMIT ?`, [c.user_id, c.channel_user_id, c.period_start, Math.max(Number(c.last_message_id || 0), began.after), MAX_MESSAGES]);
+    // The channel went out between the pick and this read: nothing to read, and nothing of the person's notes is forgotten.
+    if (!messages.length) return;
     const allowed = await consent.filterRows(messages);
     const prior = await db.get('SELECT * FROM person_chat_memory WHERE user_id = ? AND channel_user_id = ? AND level = ? AND period_start = ?', [c.user_id, c.channel_user_id, 'day', c.period_start]);
     if (!allowed.length) {
@@ -220,13 +243,18 @@ async function processDay(c) {
     if (settled && !(await rollup(c.user_id, c.channel_user_id, 'week', c.period_start, 'day', began)
         && await rollup(c.user_id, c.channel_user_id, 'month', c.period_start, 'week', began))) return;
     if (c.channel_user_id !== -1) {
-        const daily = await db.all("SELECT * FROM person_chat_memory WHERE user_id = ? AND channel_user_id >= 0 AND level = 'day' AND period_start = ? AND message_count > 0", [c.user_id, c.period_start]);
+        const below = () => db.all(`SELECT * FROM person_chat_memory WHERE user_id = ? AND channel_user_id >= 0 AND level = 'day' AND period_start = ? AND message_count > 0
+            AND channel_user_id NOT IN ${OUT_CHANNEL_USERS} ORDER BY channel_user_id`, [c.user_id, c.period_start]);
+        const before = () => db.get("SELECT * FROM person_chat_memory WHERE user_id = ? AND channel_user_id = -1 AND level = 'day' AND period_start = ?", [c.user_id, c.period_start]);
+        const daily = await below();
+        if (!daily.length) return;   // its channel went out meanwhile, and the person spoke nowhere else that day
         const source = daily.map(r => ({ summary: r.summary, period_start: r.period_start, people: json(r.people) }));
-        const priorAll = await db.get("SELECT * FROM person_chat_memory WHERE user_id = ? AND channel_user_id = -1 AND level = 'day' AND period_start = ?", [c.user_id, c.period_start]);
+        const priorAll = await before();
         const allModel = settled ? await summarize(source, priorAll, 'day', c.period_start)
-            : { summary: source.map(r => r.summary).filter(Boolean).join(' · ').slice(0, 500), topics: [], highlights: [], tone: '', catchphrases: [] };
+            : joined(source);
         if (!await save(c.user_id, -1, 'day', c.period_start, build(source, allModel, priorAll,
-            daily.reduce((n, r) => n + Number(r.message_count), 0), Math.max(...daily.map(r => Number(r.last_message_id)))), began)) return;
+            daily.reduce((n, r) => n + Number(r.message_count), 0), Math.max(...daily.map(r => Number(r.last_message_id)))), began,
+            async () => mark(await below(), await before()) === mark(daily, priorAll))) return;
         if (settled && await rollup(c.user_id, -1, 'week', c.period_start, 'day', began)) await rollup(c.user_id, -1, 'month', c.period_start, 'week', began);
     }
 }
@@ -242,7 +270,7 @@ async function tick() {
         WHERE m.user_id IS NOT NULL AND m.id > COALESCE(p.last_message_id, 0)
         AND m.id > COALESCE(s.resume_after_id, 0)
         AND m.is_deleted = 0 AND m.is_filtered = 0 AND m.message_type = 'chat' AND m.auto_delete_at IS NULL
-        AND COALESCE(s.opted_out, 0) = 0
+        AND COALESCE(s.opted_out, 0) = 0 AND ${liveChannelOn('m')}
         GROUP BY m.user_id, COALESCE(m.channel_user_id, 0), left(m.timestamp, 10), p.last_message_id, s.resume_after_id
         HAVING COUNT(*) >= ? OR left(m.timestamp, 10) < ?
         ORDER BY period_start DESC LIMIT 2`, [MIN_NEW_MESSAGES, new Date().toISOString().slice(0, 10)]);
@@ -256,7 +284,12 @@ async function read(userId, { channelId = null, level = 'day', privateView = fal
     if (channelId != null) { where = ' AND channel_user_id = ?'; params.push(channelId); }
     else { where = ' AND channel_user_id = -1'; }
     params.push(limit);
-    const rows = await db.all(`SELECT * FROM person_chat_memory WHERE user_id = ? AND level = ?${where} AND message_count > 0 ORDER BY period_start DESC, channel_user_id LIMIT ?`, params);
+    // A channel that is out shows no notes, nor the notes of all channels made with it, while forgetOut() has not made them again.
+    const rows = await db.all(`SELECT * FROM person_chat_memory r WHERE user_id = ? AND level = ?${where} AND message_count > 0
+        AND channel_user_id NOT IN ${OUT_CHANNEL_USERS} AND (channel_user_id <> -1 OR NOT EXISTS (SELECT 1 FROM person_chat_memory o
+            WHERE o.user_id = r.user_id AND o.level = 'day' AND o.channel_user_id IN ${OUT_CHANNEL_USERS} AND o.period_start >= r.period_start
+            AND o.period_start < to_char(r.period_start::date + CASE r.level WHEN 'day' THEN interval '1 day' WHEN 'week' THEN interval '7 days' ELSE interval '1 month' END, 'YYYY-MM-DD')))
+        ORDER BY period_start DESC, channel_user_id LIMIT ?`, params);
     let allowedPeople = new Set();
     if (privateView) {
         const names = [...new Set(rows.flatMap(r => json(r.people)))];
@@ -273,6 +306,37 @@ async function read(userId, { channelId = null, level = 'day', privateView = fal
         ...(privateView ? { tone: r.tone, catchphrases: json(r.catchphrases), people: json(r.people).filter(name => allowedPeople.has(name)) } : {}) }));
 }
 
+/**
+ * Forgets, a few people at a time, the notes kept for an OpenVibe.Live channel that is out: each person's notes of that
+ * channel go, and their notes of all channels (-1) for the same days, weeks and months are made again from the notes of
+ * their other channels (joined, no AI call), or go when nothing else is left. One transaction per person, under the notes'
+ * lock. Back in, the channel's lines are read again from then on. → how many people it went through.
+ */
+async function forgetOut({ people = 5 } = {}) {
+    const due = await db.all(`SELECT DISTINCT user_id FROM person_chat_memory WHERE channel_user_id IN ${OUT_CHANNEL_USERS} ORDER BY user_id LIMIT ?`, [people]);
+    for (const { user_id: userId } of due) {
+        await db.transaction(async () => {
+            await lockNotes(userId);
+            const gone = await db.all(`DELETE FROM person_chat_memory WHERE user_id = ? AND channel_user_id IN ${OUT_CHANNEL_USERS} RETURNING level, period_start`, [userId]);
+            const days = [...new Set(gone.filter(r => r.level === 'day').map(r => date(r.period_start)))];
+            const periods = [...days.map(d => ['day', d, null]), ...[...new Set(days.map(week))].map(w => ['week', w, 'day']), ...[...new Set(days.map(month))].map(m => ['month', m, 'week'])];
+            for (const [level, period, child] of periods) {
+                const [start, end] = span(level, period);
+                await db.run('DELETE FROM person_chat_memory WHERE user_id = ? AND channel_user_id = -1 AND level = ? AND period_start = ?', [userId, level, start]);
+                // A day is made from the person's other channels that day, a week from its days, a month from its weeks.
+                const rows = await db.all(`SELECT * FROM person_chat_memory WHERE user_id = ? AND message_count > 0 AND level = ?
+                    AND ${child ? 'channel_user_id = -1' : 'channel_user_id >= 0'} AND period_start >= ? AND period_start < ?
+                    ORDER BY period_start, channel_user_id`, [userId, child || 'day', start, end]);
+                if (!rows.length) continue;
+                const source = rows.map(r => ({ summary: r.summary, period_start: r.period_start, people: json(r.people) }));
+                await put(userId, -1, level, start, build(source, joined(source), null, rows.reduce((n, r) => n + Number(r.message_count || 0), 0),
+                    Math.max(...rows.map(r => Number(r.last_message_id || 0)))));
+            }
+        });
+    }
+    return due.length;
+}
+
 let timer = null;
 let busy = false;
 function start() {
@@ -280,7 +344,7 @@ function start() {
     const due = async () => {
         if (busy) return;
         busy = true;
-        try { await tick(); } catch (err) { console.warn('[PersonMemory]', err.message); }
+        try { await forgetOut(); await tick(); } catch (err) { console.warn('[PersonMemory]', err.message); }
         finally { busy = false; }
     };
     timer = setInterval(due, 60_000);
@@ -289,4 +353,4 @@ function start() {
 }
 function stop() { if (timer) clearInterval(timer); timer = null; }
 
-module.exports = { ENABLED, CAP_USD, tick, start, stop, read, forget, forgetRemovedLine, notesFrom, writeIfUnchanged, optedOut, visibility, shownTo, setVisibility, spentToday, week, month };
+module.exports = { ENABLED, CAP_USD, tick, forgetOut, start, stop, read, forget, forgetRemovedLine, notesFrom, writeIfUnchanged, lockNotes, optedOut, visibility, shownTo, setVisibility, spentToday, week, month };

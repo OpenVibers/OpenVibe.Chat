@@ -1,8 +1,9 @@
 'use strict';
 /**
  * One more view choice for an admin (the owner, 2026-12-28: "add a feature in settings for admin rank whether these display
- * in their chat or not"), on Global beside its filters and in a channel's room in its head: the red rows an admin's page
- * draws (the browser's markHeld) on their own screen, or not. On by default, kept in this browser, and changed at once
+ * in their chat or not"), on Global beside its filters: the red rows an admin's page draws (the browser's markHeld) on their
+ * own screen, or not. A streamer's room has none for an admin (its held lines are its streamer's, chat/held-lines.js), so its
+ * head has no switch. On by default, kept in this browser, and changed at once
  * (public/web/chat-shell.js); what anybody else gets does not change either way.
  *
  * Only an admin's page carries it: for anybody else this is '', so their markup has neither the switch, its words nor its

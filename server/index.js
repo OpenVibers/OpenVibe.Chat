@@ -99,9 +99,22 @@ async function start() {
     chatAi.start();
     // Lines taken out of the log before this release leave the stored summaries once (server/ai/forget-words.js), whatever
     // the job's switch: the summaries are served either way. A failure is logged and the next boot tries again.
+    // Lines deleted before this release, likewise, after those.
     require('./ai/forget-words').catchUp(db)
         .then((n) => { if (n) console.log(`[ChatAI] forgot ${n} line(s) taken out of the log before`); })
-        .catch((e) => console.warn('[ChatAI] forgetting lines taken out before failed:', e.message));
+        .catch((e) => console.warn('[ChatAI] forgetting lines taken out before failed:', e.message))
+        .then(() => require('./ai/forget-words').catchUpDeleted(db))
+        .then((n) => { if (n) console.log(`[ChatAI] forgot ${n} line(s) deleted before`); })
+        .catch((e) => console.warn('[ChatAI] forgetting lines deleted before failed:', e.message))
+        // Relayed names whose notes were turned off before this release leave the Global and channel summaries once the
+        // same way, after those, so the boot catch-ups take the summaries' locks one at a time.
+        .then(() => require('./ai/relay-notes').catchUp())
+        .then((n) => { if (n) console.log(`[ChatAI] took ${n} name(s) turned off before out of the shared summaries`); })
+        .catch((e) => console.warn('[ChatAI] taking names turned off before out of the shared summaries failed:', e.message));
+    // A channel taken out of the log leaves what the AI learned from it, a batch at a time (server/ai/forget-room.js).
+    require('./ai/forget-room').start(db);
+    // A removed platform's rows move to their frozen copies, a batch at a time after the start (server/db/frozen-rs.js).
+    require('./db/frozen-rs').start(db);
     require('./ai/person-memory').start();
     // Workspace rooms' queues (server/rooms/workspace.js): the OpenVibe.Actor tasks they started, followed every 10 s.
     require('./rooms/workspace').start();
@@ -112,6 +125,9 @@ async function start() {
     require('./rooms/party-pool').start({ intervalMs: 60_000 });
     // The files of deleted messages that Media did not confirm gone, asked again each minute (server/media/attachment-deletes.js).
     require('./media/attachment-deletes').start({ intervalMs: 60_000 });
+    // One chat everywhere: a line deleted here is taken back on the other platforms every few seconds (it does nothing
+    // while CHAT_OPENRE_OUT is off; server/chat/one-chat-out.js).
+    require('./chat/one-chat-out').start();
 
     // Zero-downtime restarts (as OpenVibe.Live): when systemd owns the listener (deploy/systemd/openvibe-chat.socket) it
     // hands it over as file descriptor 3, and connections that arrive during a restart wait in the kernel's accept queue
@@ -160,6 +176,7 @@ async function start() {
             () => require('./rooms/audience').stop(),
             () => require('./web/server-views').stopOwnershipOutbox(),
             () => require('./media/attachment-deletes').stop(),
+            () => require('./chat/one-chat-out').stop(),
             () => require('./chat/help-notice').stop(),
             () => subs.stop(),
             () => { if (valkey) return valkey.close(); },

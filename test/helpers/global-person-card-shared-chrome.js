@@ -34,7 +34,7 @@ const rows = [
         stream_id: 901, stream_channel: 'fixture', stream_channel_name: 'Fixture room', source_stream_title: 'The show',
         stream_channel_subject: RELAY, channel_user_id: 2, source_is_live: true,
     }),
-    author(11, null, null, '[RobotStreamer] Guest', { source_platform: 'rs' }),
+    author(11, null, null, '[Kick] Guest', { source_platform: 'kick' }),
 ];
 const sharedFiles = new Set(['ov-user.js', 'ov-user.css', 'user-card.js', 'ov-window.js', 'ov-window.css', 'ov-float.js', 'ov-float.css', 'ov-glyphs.js', 'ov-glyphs.css']);
 const webFiles = new Set(['chat.js', 'chat-shell.js', 'chat.css', 'chat-shell.css', 'chat-history.js']);

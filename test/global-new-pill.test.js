@@ -6,16 +6,13 @@
  *   node test/global-new-pill.test.js
  */
 const assert = require('assert');
-const http = require('http');
 const b = require('openvibe-shared/browser-harness');
 const { needChrome, until, click, wheel, scheme, cookie, warm, pageErrors, frames } = require('./helpers/chrome-input');
 needChrome('global-new-pill');
 const { boot, suite } = require('./helpers');
 const t = suite('global-new-pill');
 
-const freePort = () => new Promise((resolve) => {
-    const s = http.createServer().listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => resolve(p)); });
-});
+const { freePort } = require('./helpers/free-port');
 const RUN = `${process.pid}-${Date.now()}`;
 let h, browser, viewer, ann, counter = 0;
 const send = (body) => h.http('POST', '/internal/chat/messages', { body, token: h.serviceToken(['chat.message.send']) });

@@ -166,7 +166,8 @@ router.get('/:channelId/moderation', requireAuth, requireChannelAccess, async (r
 
 // ── Update channel moderation settings (Live's parsing, clamps and all) ──
 // help_notice_enabled: "Tell me and my moderators here when somebody in the chat may need help." (server/chat/help-notice.js)
-const OWNER_POLICY_KEYS = ['mods_can_edit_about', 'ip_approval_mode', 'uploads_mods_only', 'allow_anonymous', 'sounds_mods_only', 'automod_enabled', 'help_notice_enabled'];
+// reader_translation: "Translate my chat for each viewer", Live's Go live switch (server/chat/reader-translate.js; off at first).
+const OWNER_POLICY_KEYS = ['mods_can_edit_about', 'ip_approval_mode', 'uploads_mods_only', 'allow_anonymous', 'sounds_mods_only', 'automod_enabled', 'help_notice_enabled', 'reader_translation'];
 router.put('/:channelId/moderation', requireAuth, requireChannelAccess, async (req, res) => {
     try {
         const isOwnerOrStaff = req.channel.user_id === req.user.id || permissions.isGlobalModOrAbove(req.user);
@@ -188,6 +189,7 @@ router.put('/:channelId/moderation', requireAuth, requireChannelAccess, async (r
             tts_max_length: req.body.tts_max_length !== undefined ? Math.min(1200, Math.max(10, parseInt(req.body.tts_max_length) || 1000)) : undefined,
             automod_enabled: req.body.automod_enabled !== undefined ? parseBoolean(req.body.automod_enabled, true) : undefined,
             help_notice_enabled: req.body.help_notice_enabled !== undefined ? parseBoolean(req.body.help_notice_enabled, true) : undefined,
+            reader_translation: req.body.reader_translation !== undefined ? parseBoolean(req.body.reader_translation, false) : undefined,
             slur_filter_enabled: req.body.slur_filter_enabled !== undefined ? parseBoolean(req.body.slur_filter_enabled, false) : undefined,
             slur_filter_use_builtin: req.body.slur_filter_use_builtin !== undefined ? parseBoolean(req.body.slur_filter_use_builtin, true) : undefined,
             slur_filter_terms: req.body.slur_filter_terms !== undefined ? String(req.body.slur_filter_terms || '').slice(0, 4000) : undefined,

@@ -1,7 +1,7 @@
 'use strict';
 /**
  * Global chat's grouped feed (12-18, the owner's phone shots: "avatars … not showing", the channel names "waste hella
- * space and not intuitive", "move badges like RS and kick etc to the right", the announcement cards "improve layout"):
+ * space and not intuitive", "move badges like Twitch and kick etc to the right", the announcement cards "improve layout"):
  * - a person's mark is their picture: the line's own (data-av) first, else Network's /avatar/<data-handle> (names link
  *   to /u/<subject> now, so the old /@name match never found a handle and every mark was a letter);
  * - where the talk is shows once, as a divider where it moves to another stream (or back to Global), not on every name;
@@ -20,7 +20,7 @@ if (process.env.OV_SKIP_BROWSER === '1' || !b.findChrome()) { console.log('globa
 const WEB = path.join(__dirname, '..', 'public', 'web');
 const SUBJ = 'usr_01KKCNDTNGJF6J0A5T9F902Z8A', MATICUS = 'usr_01KKCNDTNGJF6J0A5T9F902Z8B';
 const row = (id, at, name, handle, where, text, extra = '', subject = handle === 'Maticus' ? MATICUS : SUBJ) => `<li class="oc-msg" data-id="${id}"${where ? ` data-stream="${where.id}"` : ''}${extra}><time class="oc-time" datetime="${at}">x</time> <a class="oc-name" href="https://openvibe.live/u/${subject}" data-subject="${subject}" data-handle="${handle}"><span class="oc-name-text">${name}</span></a>${where ? ` <a class="oc-where${where.live ? ' is-live' : ''}" href="#"><span class="oc-where-ic"></span><b class="oc-where-n">${where.n}</b><span class="oc-where-t">${where.t}</span></a>` : ''} <span class="oc-text">${text}</span></li>`;
-const relay = (id, at, where) => `<li class="oc-msg" data-id="${id}" data-stream="${where.id}" data-author-relay="rs:p00p"><time class="oc-time" datetime="${at}">x</time> <button type="button" class="oc-name oc-anon oc-relay-name" data-relay-platform="rs" data-relay-name="P00P"><span class="oc-plat" title="From RobotStreamer">RS</span>P00P</button> <a class="oc-where is-live" href="#"><span class="oc-where-ic"></span><b class="oc-where-n">${where.n}</b><span class="oc-where-t">${where.t}</span></a> <span class="oc-text">isopropyl?</span></li>`;
+const relay = (id, at, where) => `<li class="oc-msg" data-id="${id}" data-stream="${where.id}" data-author-relay="twitch:p00p"><time class="oc-time" datetime="${at}">x</time> <button type="button" class="oc-name oc-anon oc-relay-name" data-relay-platform="twitch" data-relay-name="P00P"><span class="oc-plat" title="From Twitch">Twitch</span>P00P</button> <a class="oc-where is-live" href="#"><span class="oc-where-ic"></span><b class="oc-where-n">${where.n}</b><span class="oc-where-t">${where.t}</span></a> <span class="oc-text">isopropyl?</span></li>`;
 const ev = (id, at) => `<li class="oc-msg oc-ev-row oc-ev-row--live" data-id="${id}"><span class="oc-ev-mark"></span><span class="oc-ev-from">OpenVibe<span class="oc-ev-dot">.</span><span class="oc-ev-tld">Live</span></span> <time class="oc-time" datetime="${at}">09:12</time> <a class="oc-ev oc-ev--live" href="#"><span class="oc-ev-pic"><img alt="" width="128" height="72" src="data:image/gif;base64,R0lGODlhAQABAAAAACw="></span><span class="oc-ev-body"><span class="oc-ev-kick">Live now</span><span class="oc-ev-title">Alex is live</span><span class="oc-ev-sub">Overhead</span></span><span class="oc-ev-go">Watch</span></a></li>`;
 const T = (m) => `2026-12-18T09:${String(m).padStart(2, '0')}:00.000Z`;
 const ALEX = { id: 81, n: 'Alex', t: 'Overhead', live: true }, MAT = { id: 92, n: 'Maticus', t: 'ShrimpQuest' };
@@ -73,7 +73,7 @@ const server = http.createServer((req, res) => {
             assert.ok(s.av1.includes('openvibe.media/o/med_01M6SV8E153JZRS9AJHBGS6XYT'), `${width}: the line's own picture is the mark (${s.av1})`);
             assert.ok(s.av2.includes('openvibe.network/avatar/u/usr_01KKCNDTNGJF6J0A5T9F902Z8A'), `${width}: else Network's avatar by the person's subject (${s.av2})`);
             assert.strictEqual(s.whereShown, 0, `${width}: no where chip beside a name`);
-            assert.ok(s.plat && !s.platInName && s.platRight, `${width}: the RS badge sits at the end of the name line (${JSON.stringify(s)})`);
+            assert.ok(s.plat && !s.platInName && s.platRight, `${width}: the Twitch badge sits at the end of the name line (${JSON.stringify(s)})`);
             assert.strictEqual(s.evAt, '09:12', `${width}: the announcement's time is in its kicker`);
             assert.strictEqual(s.evHead, 'none', `${width}: no "OpenVibe.Live 09:12" line above the card`);
             assert.ok(s.goBeside, `${width}: Watch stays beside the title, not on a row of its own`);
