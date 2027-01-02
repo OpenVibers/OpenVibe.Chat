@@ -188,13 +188,14 @@ async function writeMessage(b, req) {
         ...b,
         is_global: b.is_global ?? (!b.stream_id && !b.channel_user_id),
         is_filtered: b.frame?.filtered === true ? 1 : 0,
+        ...(req.held ? { held: { why: req.held, hide: true } } : {}),
     });
     const id = Number(saved.lastInsertRowid);
     if (b.source_platform) await twins.saved(req.principal.sub, b.key, id);
     const channelUserId = b.channel_user_id || (b.stream_id ? (await ctx.getStreamById(b.stream_id))?.user_id : null) || null;
     // first_chat (chat.send-result 1.2.0): the save records the welcome in the resolved
     // channel, so its answer already says whether this line used it up.
-    return { id, stream_id: b.stream_id || null, channel_user_id: channelUserId, first_chat: !!saved.first_chat };
+    return { id, stream_id: b.stream_id || null, channel_user_id: channelUserId, first_chat: !!saved.first_chat, ...(req.held && saved.held ? { held: saved.held.why } : {}) };
 }
 
 // A relayed person's line goes past the help check first, whatever becomes of it (shown, hidden, expired), as a line typed
@@ -238,6 +239,9 @@ async function fanoutMessage(chatServer, b, result) {
     // Bridge-side policy caches can lag a ban. Check Chat's policy once for all fanout,
     // including the Global mirror and the TTS queue.
     if (!(await require('./relay-visibility').filter([frame])).length) return;
+    // Saved held (applyAs `held`): every way out below (the room, Global, the streamer's other rooms, TTS) finds it held by
+    // its id, so it reaches only who moderates there, in red, as a line the room's words held.
+    if (result.held) chatServer._rememberHeld([result.id], { why: result.held, user_id: null, anon_id: null, room: result.channel_user_id || null });
     if (result.channel_user_id || result.stream_id) await chatServer.broadcastToChannelRoom(result.channel_user_id, result.stream_id, frame);
     // A Global card line from Live: older go-live cards of the channel end where a new one begins, and a recording
     // that joins its ended go-live card changes that card instead of standing beside it (live-cards.js).
@@ -456,7 +460,9 @@ const MOD_FIELDS = {
     'relay-hide': ['channel_id', 'platform', 'external_username', 'reason', 'created_by', 'mode'],
     'relay-unhide': ['id', 'channel_id', 'platform', 'external_username'],
     'relay-record': ['platform', 'username'],
-    'relay-log': ['platform', 'channel', 'channel_name', 'username', 'message', 'avatar_url', 'sent_at', 'stream_id', 'hidden', 'owns_channel'],
+    // paid, gift, member_months: what the platform said was paid (openre.chat.message's fields, optional); only their contract
+    // shapes are logged, and a line with any other shape is logged without them (database.js logRelayMessage).
+    'relay-log': ['platform', 'channel', 'channel_name', 'username', 'message', 'avatar_url', 'sent_at', 'stream_id', 'hidden', 'owns_channel', 'paid', 'gift', 'member_months'],
     'archive-removal-decide': ['id', 'decision', 'decided_by', 'note'],
     'tts-voice-override': ['identity_key', 'params', 'set_by'],
     disconnect: ['user_id', 'ip', 'stream_id'],
@@ -542,9 +548,14 @@ async function writeModeration(b, req) {
         const own = await require('./one-chat-out').isOwnCopy({ streamId: b.stream_id, text: b.message, owns: b.owns_channel });
         const first = own ? null : await twins.second({ kind: 'log', streamId: b.stream_id, platform: b.platform, username: b.username, text: b.message, from: req.principal.sub, id: b.key });
         if (own) result = { changes: 0, lastInsertRowid: null };   // our own copy (one chat everywhere): the line is in our log as it was said here
-        else if (first) result = { changes: 0, lastInsertRowid: req.principal.sub === 'openre' ? twins.messageOf(first) : null };
+        else if (first) {
+            result = { changes: 0, lastInsertRowid: req.principal.sub === 'openre' ? twins.messageOf(first) : null };
+            // Live's copy stands but knows nothing of what was paid: the row that stands keeps what OpenRestream says.
+            const paid = result.lastInsertRowid && require('openvibe-shared/ov-relay-lines').shape({ paid: b.paid, gift: b.gift, member_months: b.member_months });
+            if (paid) await db.run('UPDATE relay_log SET paid = ?::jsonb WHERE id = ? AND paid IS NULL', [JSON.stringify(paid), result.lastInsertRowid]);
+        }
         else {
-            result = await isClaimProof(b.platform, b.username, b.message, { via: 'log', channel: b.channel, channelName: b.channel_name, stream: b.stream_id, owns: b.owns_channel }) ? { changes: 0 } : await db.logRelayMessage({ platform: b.platform, channel: b.channel, channelName: b.channel_name, username: b.username, message: b.message, avatarUrl: b.avatar_url, sentAt: b.sent_at, viaStreamId: b.stream_id, hidden: b.hidden === true });
+            result = await isClaimProof(b.platform, b.username, b.message, { via: 'log', channel: b.channel, channelName: b.channel_name, stream: b.stream_id, owns: b.owns_channel }) ? { changes: 0 } : await db.logRelayMessage({ platform: b.platform, channel: b.channel, channelName: b.channel_name, username: b.username, message: b.message, avatarUrl: b.avatar_url, sentAt: b.sent_at, viaStreamId: b.stream_id, hidden: b.hidden === true, paid: { paid: b.paid, gift: b.gift, member_months: b.member_months } });
             await twins.saved(req.principal.sub, b.key, result.changes ? result.lastInsertRowid : null);
         }
     }
@@ -648,9 +659,11 @@ const FAMILIES = {
     events: [validateEvent, writeEvent, deliverEvent],
     moderation: [validateModeration, writeModeration, deliverModeration],
 };
-async function applyAs(chatServer, principal, family, body) {
+// `held` (messages only, Chat's own callers only, never a request's body): the line is saved held for that reason and goes
+// out as a held line does (./openre-lines.js: a linked writer banned in that stream, ./linked-people.js heldBefore).
+async function applyAs(chatServer, principal, family, body, { held = null } = {}) {
     const [validate, write, deliver] = FAMILIES[family];
-    const req = { principal: { sub: principal } };
+    const req = { principal: { sub: principal }, ...(family === 'messages' && held ? { held: String(held) } : {}) };
     validate(body);
     const { rows, ...result } = await once(req, family, body, () => write(body, req), (saved) => deliver(chatServer, body, saved));
     return result;

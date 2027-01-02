@@ -2932,8 +2932,10 @@ class ChatServer {
     // failed) or undefined when the message is not read at all.
     async synthesizeAndBroadcastTTS(streamId, username, text, voiceFX, sourcePlatform = null, identityKey = null, channelUserId = null, ttsKey = null, personUserId = null, overrideKey = null, { shown = false } = {}) {
         // A line its room holds is not read aloud either; `shown`: somebody let it through (speakShownLine).
-        if (!shown && await heldLines.whyHeld(channelUserId || (await ctx.getStreamById(streamId).catch(() => null))?.user_id, { message: text, username }, personUserId ? await ctx.getUserById(personUserId).catch(() => null) : null)) {
-            const id = /^m(\d+)$/.exec(String(ttsKey || ''))?.[1];
+        // A line remembered held by its id (held before it went out: internal-ingress applyAs `held`) is not read aloud either.
+        const lineId = /^m(\d+)$/.exec(String(ttsKey || ''))?.[1];
+        if (!shown && ((lineId && this.heldLines.has(Number(lineId))) || await heldLines.whyHeld(channelUserId || (await ctx.getStreamById(streamId).catch(() => null))?.user_id, { message: text, username }, personUserId ? await ctx.getUserById(personUserId).catch(() => null) : null))) {
+            const id = lineId;
             if (id) {
                 this.heldSpeech.set(Number(id), { username, text, voiceFX, sourcePlatform, identityKey, personUserId, overrideKey });
                 if (this.heldSpeech.size > 500) this.heldSpeech.delete(this.heldSpeech.keys().next().value);

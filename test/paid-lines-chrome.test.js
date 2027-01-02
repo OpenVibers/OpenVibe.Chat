@@ -1,7 +1,7 @@
 'use strict';
 /**
  * Paid lines stand out on Global, in a real Chrome at 390 and 1280 px, dark and light (openre.chat.message `paid`, `gift`,
- * `member_months` from OpenRestream; public/web/paid-lines.js, server/web/pages.js, public/web/chat.js, chat.css):
+ * `member_months` from OpenRestream; openvibe-shared/ov-relay-lines.js + .css, server/web/pages.js, public/web/chat.js, chat.css):
  *
  *   - the amount in the writer's currency is one solid chip before the words ($5.00, ¥1,000, 500 bits), the line sits on a
  *     tinted ground with an edge in the platform's colour, and its words are larger by tier in three steps
@@ -64,10 +64,10 @@ const MEASURE = `(() => {
     const contrast = (el) => { const bg = ground(el), fg = over(getComputedStyle(el).color, bg), [x, y] = [lum(fg), lum(bg)].sort((p, q) => q - p); return (x + 0.05) / (y + 0.05); };
     const still = (el) => { const s = getComputedStyle(el); return s.animationName === 'none' && s.backdropFilter === 'none' && s.filter === 'none'; };
     return [...document.querySelectorAll('.oc-msg')].filter((li) => li.getBoundingClientRect().height > 0 && li.querySelector('.oc-text')).map((li) => {
-        const text = li.querySelector('.oc-text'), chip = li.querySelector('.oc-paid-chip'), note = li.querySelector('.oc-paid-note');
+        const text = li.querySelector('.oc-text'), chip = li.querySelector('.ovln-chip'), note = li.querySelector('.ovln-note');
         const r = li.getBoundingClientRect(), cr = chip && chip.getBoundingClientRect();
         return {
-            words: text.textContent, paid: li.classList.contains('oc-paid'), step: (/oc-paid--(\\d)/.exec(li.className) || [])[1] || null,
+            words: text.textContent, paid: li.classList.contains('ovln-paid'), step: (/ovln-paid--(\\d)/.exec(li.className) || [])[1] || null,
             chip: chip ? chip.textContent : null, chipFirst: !!chip && text.firstElementChild === chip, note: note ? note.textContent : null,
             edge: getComputedStyle(li).boxShadow, pc: li.style.getPropertyValue('--pc'), size: parseFloat(getComputedStyle(text).fontSize),
             top: r.top, bottom: r.bottom, right: r.right, chipInside: !cr || (cr.left >= r.left - 0.5 && cr.right <= r.right + 0.5 && cr.right <= innerWidth),
@@ -109,7 +109,7 @@ t('paid lines stand out and stay readable at 390 and 1280, dark and light', asyn
             await pg.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: scheme }] });
             if (scheme === 'light') await pg.send('Page.addScriptToEvaluateOnNewDocument', { source: PICK });
             await pg.goto(`${h.base}/`, { quietMs: 200, minMs: 0 });
-            await b.eventually(async () => assert.ok(await pg.evaluate(`document.readyState === 'complete' && !!window.OVPaidLines && [...document.querySelectorAll('.oc-msg .oc-text')].some((x) => /rush 10 of ten/.test(x.textContent))`)), { timeout: 10000 });
+            await b.eventually(async () => assert.ok(await pg.evaluate(`document.readyState === 'complete' && !!window.OVRelayLines && [...document.querySelectorAll('.oc-msg .oc-text')].some((x) => /rush 10 of ten/.test(x.textContent))`)), { timeout: 10000 });
             // A paid line while the page is open: the browser draws it (public/web/chat.js).
             const now = `live rush ${width} ${scheme}`;
             await say('youtube', now, usd(2500, 4), 'Late');
@@ -128,8 +128,8 @@ t('paid lines stand out and stay readable at 390 and 1280, dark and light', asyn
             assert.equal(row(/big one from japan/).chip, '¥1,000', L);
             assert.equal(row(/cheer for the clutch/).chip, '500 bits', L);
             assert.equal(row(/cheer for the clutch/).pc, '#9146ff', `the edge is Twitch's: ${L}`);
-            // IDR's minor unit as Intl gives it (0 digits), the way the contract tells the sender to fill amount_minor.
-            assert.match(row(/a long name/).chip, /^IDR\s99,999,999,999,999$/, `${row(/a long name/).chip}: ${L}`);
+            // IDR's minor unit as ISO 4217 has it (2 digits; Intl shows none), the way amount_minor is read everywhere.
+            assert.match(row(/a long name/).chip, /^IDR\s999,999,999,999\.99$/, `${row(/a long name/).chip}: ${L}`);
             const live = row(new RegExp(now));
             assert.deepEqual([live.chip, live.paid, live.step, live.chipFirst], ['$25.00', true, '3', true], `a line while open looks the same: ${L}`);
 
@@ -191,7 +191,7 @@ t('channel-live-reload: a channel room draws a paid line as it comes, after a re
             if (scheme === 'light') await pg.send('Page.addScriptToEvaluateOnNewDocument', { source: PICK });
             await pg.send('Page.addScriptToEvaluateOnNewDocument', { source: CHANNEL_SOCKET });
             await pg.goto(`${h.base}/channel/plstreamer`, { quietMs: 200, minMs: 0 });
-            await b.eventually(async () => assert.ok(await pg.evaluate(`document.readyState === 'complete' && !!window.OVPaidLines && !!window.testChannelSocket && window.testChannelSocket.readyState === 1 && ${has('rush 10 of ten')}`), `the channel page is open: ${L}`), { timeout: 10000 });
+            await b.eventually(async () => assert.ok(await pg.evaluate(`document.readyState === 'complete' && !!window.OVRelayLines && !!window.testChannelSocket && window.testChannelSocket.readyState === 1 && ${has('rush 10 of ten')}`), `the channel page is open: ${L}`), { timeout: 10000 });
             // The socket has joined the channel's room once a plain line arrives through it.
             const plainNow = `channel plain ${width} ${scheme}`, paidNow = `channel paid ${width} ${scheme}`, missed = `channel missed ${width} ${scheme}`;
             await b.eventually(async () => { await say('youtube', `${plainNow} ${++n}`, {}, 'Quiet'); assert.ok(await pg.evaluate(has(plainNow)), `the room is joined: ${L}`); }, { timeout: 10000 });
@@ -212,7 +212,7 @@ t('channel-live-reload: a channel room draws a paid line as it comes, after a re
             await pg.evaluate('window.dropChat = false; window.testChannelSocket.close()');
             await b.eventually(async () => assert.ok(await pg.evaluate(has(missed)), `the backfill brings the missed line: ${L}`), { timeout: 15000 });
             assert.deepEqual(shape(await drawn(new RegExp(missed))), ['500 bits', true, '2', true, '#9146ff'], `a backfilled paid line: ${L}`);
-            assert.equal(await pg.evaluate(`[...document.querySelectorAll('#oc-feed .oc-msg')].filter((li) => li.textContent.includes(${JSON.stringify(paidNow)}))[0].querySelectorAll('.oc-paid-chip').length`), 1, `a kept row keeps one chip: ${L}`);
+            assert.equal(await pg.evaluate(`[...document.querySelectorAll('#oc-feed .oc-msg')].filter((li) => li.textContent.includes(${JSON.stringify(paidNow)}))[0].querySelectorAll('.ovln-chip').length`), 1, `a kept row keeps one chip: ${L}`);
 
             // Reloaded, the served rows are the same.
             await pg.goto(`${h.base}/channel/plstreamer`, { quietMs: 200, minMs: 0 });
@@ -221,6 +221,46 @@ t('channel-live-reload: a channel room draws a paid line as it comes, after a re
             assert.deepEqual(shape(await drawn(new RegExp(missed))), ['500 bits', true, '2', true, '#9146ff'], L);
             assert.deepEqual([(await drawn(new RegExp(plainNow))).paid, (await drawn(new RegExp(plainNow))).chip], [false, null], L);
             assert.ok(await pg.evaluate('document.documentElement.scrollWidth <= innerWidth'), `no sideways scroll: ${L}`);
+        } finally { await pg.close(); await ctx.dispose(); }
+    }
+});
+
+// The public log of the same lines (relay_log.paid; server/archive/look.js): the same chip and note, readable, inside the row.
+const LOG_MEASURE = MEASURE.replace("document.querySelectorAll('.oc-msg')", "document.querySelectorAll('.ov-logs-line')")
+    .replace("li.querySelector('.oc-text')).map", "li.querySelector('.ov-logs-text')).map")
+    .replace("text = li.querySelector('.oc-text')", "text = li.querySelector('.ov-logs-text')");
+t('the public log draws the same paid lines at 390 and 1280, dark and light', async () => {
+    const day = new Date().toISOString().slice(0, 10);
+    for (const width of [390, 1280]) for (const scheme of ['light', 'dark']) {
+        const ctx = await browser.newContext();
+        const pg = await b.openPage(browser, ctx, { width, height: 900 });
+        const L = `log ${width}px ${scheme}`;
+        try {
+            await pg.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: scheme }] });
+            if (scheme === 'light') await pg.send('Page.addScriptToEvaluateOnNewDocument', { source: PICK });
+            await pg.goto(`${h.base}/logs/relay/youtube/plroom/${day}`, { quietMs: 200, minMs: 0 });
+            const rows = await pg.evaluate(LOG_MEASURE);
+            const row = (re) => { const r = rows.find((x) => re.test(x.words)); assert.ok(r, `${re} is drawn: ${L}`); return r; };
+            assert.deepEqual([row(/thanks for the stream/).chip, row(/thanks for the stream/).paid, row(/thanks for the stream/).chipFirst], ['$5.00', true, true], L);
+            assert.equal(row(/thanks for the stream/).pc, '#ff0000', `the edge is YouTube's: ${L}`);
+            assert.match(row(/a long name/).chip, /^IDR\s999,999,999,999\.99$/, L);
+            // On YouTube: $5.00, ¥1,000, the long IDR one, ten in the rush, the four that came while a page was open and the two
+            // the channel's room got.
+            const counted = await pg.evaluate(`document.querySelector('[data-paid-count]').textContent`);
+            assert.equal(counted, '19 paid lines this day.', `counted, never summed: ${L}`);
+            for (const r of rows.filter((x) => x.paid || x.note)) {
+                const what = `${r.words.slice(0, 40)}: ${L}`;
+                assert.ok(r.textContrast >= 4.5, `words at ${r.textContrast.toFixed(2)}:1: ${what}`);
+                assert.ok(r.chipContrast >= 4.5, `chip at ${r.chipContrast.toFixed(2)}:1: ${what}`);
+                assert.ok(r.noteContrast >= 4.5, `note at ${r.noteContrast.toFixed(2)}:1: ${what}`);
+                assert.ok(r.chipSolid && r.still, `one solid chip, nothing moves: ${what}`);
+                assert.ok(r.chipInside && r.right <= width + 0.5, `inside the row: ${what}`);
+            }
+            assert.ok(await pg.evaluate('document.documentElement.scrollWidth <= innerWidth'), `no sideways scroll: ${L}`);
+            if (process.env.SHOT_DIR) {
+                const { data } = await pg.send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: true });
+                require('node:fs').writeFileSync(require('node:path').join(process.env.SHOT_DIR, `paid-log-${width}-${scheme}.png`), Buffer.from(data, 'base64'));
+            }
         } finally { await pg.close(); await ctx.dispose(); }
     }
 });

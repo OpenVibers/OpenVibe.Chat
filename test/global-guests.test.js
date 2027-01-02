@@ -104,7 +104,7 @@ function globalPage({ me = null, guest = false, files = [] } = {}) {
     const start = client.indexOf('  function startGlobal() {'), end = client.indexOf('  // ── A conversation ──');
     assert.ok(start > 0 && end > start, 'the page\'s own startGlobal');
     const ctx = vm.createContext({
-        cfg: { view: 'global', me }, form, input, feed: node('ol'), roomFeed: null, replying: null, latest: 0, reads: null,
+        cfg: { view: 'global', me }, form, input, feed: node('ol'), roomFeed: null, replying: null, latest: 0, reads: null, people: null,
         el: node, showError: (text) => errors.push(text), sessionToken: () => undefined, recordChatView() {}, stopReply() {},
         globalReads: () => ({ seen() {} }), findPanel() {}, hereList: () => ({ ask() {}, update() {} }),
         window: { OvChatHistory: { attach() {} } }, location: { protocol: 'https:', host: 'openvibe.chat', reload() {} },

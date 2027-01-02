@@ -311,12 +311,20 @@
     return bot.querySelector('.ovt-reply');
   }
   // Vibe's answer, as the server draws it (answerOf in server/web/vibe-pages.js): Undo is the same plain form.
+  function companySaysUnder(body, answer) {
+    var existing = body.parentNode.querySelector('.vb-company-says');
+    var says = typeof answer.company_says === 'string' ? answer.company_says.trim() : '';
+    if (!says) { if (existing) existing.remove(); return; }
+    if (existing) existing.textContent = 'Company says: ' + says;
+    else body.parentNode.insertBefore(el('p', 'vb-company-says', 'Company says: ' + says), body.nextSibling);
+  }
   function fillAnswer(reply, m) {
     reply.textContent = '';
     reply.appendChild(el('p', 'oc-sr', 'Vibe said:'));
     var ans = el('div', 'ovt-answer'); ans.setAttribute('data-ovt-answer', '');
     if (MD) ans.innerHTML = MD.render(m.message); else ans.textContent = m.message;
     reply.appendChild(ans);
+    companySaysUnder(ans, m);
     if (m.card && m.card.kind === 'agent-run') {
       var run = String(m.card.run_url || ''), events = String(m.card.events_url || '');
       if (/^https:\/\/openvibe\.network\/api\/frame\/(?:codes-runs|agent-runs\/actor)\/tsk_[0-9A-HJKMNP-TV-Z]{26}(?:~[1-9][0-9]*)?$/.test(run) && events === run + '/events') {
@@ -1059,6 +1067,7 @@
             var body = panel.querySelector('[data-vb-text]');
             if (a.status === 'finished') body.innerHTML = MD.render(a.text);
             else if (a.status === 'failed') { body.textContent = a.error || 'Could not answer'; receiptUnder(body, a.receipt, a.receipt_id, m.id, i); }
+            companySaysUnder(body, a.status === 'finished' ? a : {});
             var head = panel.querySelector('small'); if (head && a.status === 'finished') head.textContent = [a.provider, a.cost_usd == null ? null : '$' + Number(a.cost_usd).toFixed(4), a.ms == null ? null : (a.ms / 1000).toFixed(1) + 's'].filter(Boolean).join(' · ');
             var dot = wrap.querySelector('[data-vb-tab="' + i + '"] span'); if (dot) dot.textContent = a.status === 'finished' ? '●' : '○';
           });
