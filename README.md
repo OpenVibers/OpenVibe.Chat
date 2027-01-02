@@ -1054,6 +1054,24 @@ queue are still Live's and reached through `live-context`. Calls are ported with
 - media bytes (attachments are Media references)
 - billing of paid messages (Tips/Billing)
 
+## Paid lines from other platforms
+
+A line from OpenRestream (`openre.chat.message`, with `CHAT_OPENRE_LINES` on) may say what its platform reports was paid
+(`paid`: a Super Chat, Super Sticker, Rant or tip in the writer's currency, or Twitch bits), gifted (`gift`: how many
+subs, never to whom) or a membership's months (`member_months`). The fields are optional (openvibe-contracts PR #665);
+[public/web/paid-lines.js](public/web/paid-lines.js) keeps only their contract shapes with the line's metadata and reads
+them for the server's rows and the browser's (`decorate`, which chat.js and channel-embed.js share). On Global, a
+stream's room and a channel's room (`/channel/:name`: a line as it comes, one a reconnect brings back and the same rows
+after a reload), a paid line shows its amount as one solid chip before the words ($5.00, ¥1,000, 500 bits), exact to its
+last minor unit, on a calm ground with an edge in the platform's colour, its words a step larger by tier (five tiers,
+three steps). A gift ("gifted 10 subs") and months ("member for 14 months") are a
+quiet note. Nothing moves and nothing is blurred; words, chip and note read at 4.5:1 or more in every theme
+(test/paid-lines-chrome.test.js).
+
+The amount is only what the platform reported. Chat never takes, holds or passes on that money, never converts or adds
+up amounts across currencies, and **grants nothing for a paid line**: no rights, no roles, no XP, no balance, no place
+in a queue. It is an ordinary chat line that looks different.
+
 ## Capabilities and events
 
 Introduced here and registered in `openvibe-contracts` v0.13.0:
