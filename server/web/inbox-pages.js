@@ -57,6 +57,7 @@ function embedHtml(inbox) {
 <script src="/shared/ov-upload.js" defer></script>
 <script src="${asset('vibe-md.js')}" defer></script>
 <script src="${asset('support-call.js')}" defer></script>
+<script src="${asset('inbox-history.js')}" defer></script>
 <script src="${asset('embed.js')}" defer></script>
 </head>
 <body style="--accent:${esc(inbox.color)}">
@@ -64,7 +65,7 @@ function embedHtml(inbox) {
 <header class="em-head"><span class="em-mark" aria-hidden="true">${esc(inbox.name.slice(0, 1).toUpperCase())}</span>
 <div><b>${esc(inbox.name)}</b><span id="em-state">${(() => { const away = inboxes.publicConfig(inbox).away; return !Number(inbox.ai_enabled) ? (away ? `We're away: back ${away}.` : 'We usually reply within a few hours.') : !inboxes.peopleAnswer(inbox) ? 'Vibe, the assistant, answers right away.' : away ? `Vibe answers now; the team is back ${away}.` : 'Vibe answers right away. Ask for a person any time.'; })()}</span></div>
 <button class="em-x" type="button" data-close aria-label="Close the chat">&times;</button></header>
-<ol class="em-thread" id="em-thread" aria-live="polite"><li class="em-msg em-them"><small>${esc(inbox.name)}</small><div class="em-bubble">${esc(inbox.greeting)}</div></li></ol>
+<ol class="em-thread" id="em-thread" aria-live="polite"><li class="em-earlier" hidden><button type="button" data-inbox-earlier>Earlier messages</button></li><li class="em-msg em-them"><small>${esc(inbox.name)}</small><div class="em-bubble">${esc(inbox.greeting)}</div></li></ol>
 <div class="em-handoff"><button type="button" id="em-person" hidden>Talk to a person</button></div>
 <form class="em-composer" id="em-form"><label class="em-sr" for="em-input" hidden>Your message</label>
 ${pictures.enabled() ? '<button type="button" class="em-attach" id="em-attach" aria-label="Send a picture" title="Send a picture"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="9" cy="10" r="2"/><path d="m21 16-5-5-9 9"/></svg></button>' : ''}
@@ -418,18 +419,18 @@ ${saved.length ? `<ul class="oc-members">${saved.map((r) => `<li><b>/${esc(r.sho
     async function supportPage(req, res, actor, conv, { status = 200, error = '', draft = '' } = {}) {
         const inbox = conv ? await inboxes.get(conv.inbox_id) : null;
         if (!conv || !inbox) return await page(req, res, 404, { actor, title: 'Conversation not found', path: '/messages', robots: 'noindex, nofollow', body: '<h1>Conversation not found</h1><p><a href="/messages">Your messages</a></p>' });
-        const msgs = await inboxes.messages(conv);
+        const history = await inboxes.messagesPage(conv), msgs = history.messages;
         const who = (m) => (m.author === 'visitor' ? 'You' : m.author === 'ai' ? 'Vibe' : m.author === 'system' ? '' : (m.author_name || inbox.name));
         const line = (m) => (m.author === 'system' ? `<li class="oc-muted sp-sys" data-id="${m.id}">${esc(m.body)}</li>`
             : `<li class="sp-msg${m.author === 'visitor' ? ' sp-me' : ''}" data-id="${m.id}"><b>${esc(who(m))}</b> <span class="sp-text">${m.author === 'ai' ? md.render(m.body) : esc(m.author === 'agent' || m.account ? pictures.withoutLinks(m.body) : m.body).replace(/\n/g, '<br>')}</span>${m.author === 'agent' || m.account ? pictures.pageHtml(m.body) : ''}${ui.linkCard(m.card)}</li>`);
         await page(req, res, status, {
             actor, title: `${inbox.name}: support`, path: `/support/${conv.id}`, active: 'messages', robots: 'noindex, nofollow', footer: 'compact',
-            page: { view: 'support', inbox: inbox.id, conversation: conv.id, latest: msgs.length ? msgs[msgs.length - 1].id : 0 },
-            scripts: ['vibe-md.js', 'support.js'],
+            page: { view: 'support', inbox: inbox.id, conversation: conv.id, latest: msgs.length ? msgs[msgs.length - 1].id : 0, more: history.more },
+            scripts: ['vibe-md.js', 'inbox-history.js', 'support.js'],
             body: `<p><a href="/messages">&larr; Messages</a></p>
 <h1><span class="ib-dot" style="background:${esc(inbox.color)}"></span> ${esc(inbox.name)} <span class="oc-badge">${esc(STATUS[conv.status] ? STATUS[conv.status][0] : conv.status)}</span></h1>
 <p class="oc-muted">Your conversation with ${esc(inbox.name)}${conv.page_url ? `, from <a href="${esc(conv.page_url)}" rel="noopener nofollow" target="_blank">${esc(conv.page_url.replace(/^https?:\/\//, '').slice(0, 60))}</a>` : ''}. Replies show here and in the chat on their site.</p>
-<ol class="sp-thread" id="sp-thread" aria-live="polite">${msgs.map(line).join('')}</ol>
+<ol class="sp-thread" id="sp-thread" aria-live="polite"><li class="sp-earlier" hidden><button type="button" class="oc-button oc-button--quiet" data-inbox-earlier>Earlier messages</button></li>${msgs.map(line).join('')}</ol>
 ${error ? notice('error', error) : ''}<form class="oc-compose" method="post" action="/support/${esc(conv.id)}" id="sp-form"><label for="sp-input" class="oc-sr">Your message</label><textarea id="sp-input" name="message" maxlength="4000" rows="2" required placeholder="${conv.status === 'resolved' ? 'Write to start a new conversation' : 'Write a message'}">${esc(draft)}</textarea><button type="submit">Send</button></form>`,
         });
     }

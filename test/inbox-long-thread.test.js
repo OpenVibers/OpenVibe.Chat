@@ -97,7 +97,7 @@ async function panel(saved = {}) {
     class FakeSocket { constructor() { this.readyState = 1; sockets.push(this); } send() {} }
     const pending = new Set();
     const stored = new Map(Object.entries(saved));
-    const p = { dom, reads: [], onFirstRead: null, fail: 0 };
+    const p = { dom, reads: [], onFirstRead: null, fail: 0, listeners: [] };
     const win = {
         document: dom.document, Event: dom.Event, location: { protocol: 'https:', host: 'openvibe.chat', search: '' },
         navigator: { language: 'en' }, WebSocket: FakeSocket, URLSearchParams, crypto: globalThis.crypto, btoa, Uint8Array,
@@ -115,7 +115,7 @@ async function panel(saved = {}) {
             pending.add(f); f.finally(() => pending.delete(f)).catch(() => {});
             return f;
         },
-        alert() {}, postMessage() {}, addEventListener() {}, scrollTo() {}, open() {},
+        alert() {}, postMessage() {}, addEventListener(type, fn) { if (type === 'message') p.listeners.push(fn); }, scrollTo() {}, open() {},
         setTimeout, clearTimeout, setInterval: () => 0, clearInterval() {}, Date, JSON, Math, Array, Object, String, Number, Promise,
     };
     win.window = win; win.parent = win;
@@ -126,6 +126,8 @@ async function panel(saved = {}) {
     p.ws = sockets[0];
     assert.ok(p.ws, 'the panel follows the socket');
     p.drawn = () => [...dom.document.querySelectorAll('#em-thread > li[data-id]')].map((li) => Number(li.dataset.id));
+    // The site's page names its visitor again (widget.js identify): the panel visits again.
+    p.identify = (user) => { for (const fn of p.listeners) fn({ source: win, data: { ov: 'chat', type: 'identify', user } }); };
     p.push = (n) => p.ws.onmessage({ data: JSON.stringify({ type: 'inbox_message', inbox: inbox.id, conversation: cid, message: { id: byLine.get(`Line ${n}.`), author: 'agent', author_name: 'Ann', body: `Line ${n}.` } }) });
     return p;
 }
@@ -146,7 +148,7 @@ t('widget-catches-up-more-than-one-page: a reconnect draws every line it missed,
     assert.deepStrictEqual([...ids].sort((x, y) => x - y), lineIds(LINES - 199, LINES + 402), 'every line from the visit\'s first to the newest, none missing');
 });
 
-t('a newer visit that starts while the catch-up reads ends it: a visitor who signs out is drawn none of the lines it read', async () => {
+t('a newer visit that starts while the catch-up reads ends it: a visitor who signs out is left no line of the conversation', async () => {
     const p = await panel({ [`ov-inbox-${inbox.id}`]: token, 'ov-embed-token': carol.token });
     const link = p.dom.document.querySelector('#em-account a');
     assert.ok(link && /Signed in as/.test(link.textContent), 'the panel is signed in as carol');
@@ -157,8 +159,17 @@ t('a newer visit that starts while the catch-up reads ends it: a visitor who sig
     p.ws.onopen();
     await p.idle();
     assert.deepStrictEqual(p.reads, [200], 'the catch-up reads no further page once the visit changed');
-    assert.deepStrictEqual(p.drawn(), before, 'the signed-out panel is drawn none of the lines the old catch-up read');
+    assert.deepStrictEqual(p.drawn(), [], 'the signed-out panel keeps none of her lines, and the old catch-up draws none back');
     assert.ok(/Keep this conversation/.test(p.dom.document.querySelector('#em-account a').textContent), 'the panel is signed out');
+});
+
+t('sign-out: an unchanged visit (the same token and conversation) keeps the history it drew', async () => {
+    const p = await panel({ [`ov-inbox-${inbox.id}`]: token });
+    const before = p.drawn();
+    assert.strictEqual(before.length, 200);
+    p.identify(null);
+    await p.idle();
+    assert.deepStrictEqual(p.drawn(), before, 'the same conversation is not cleared, nor drawn twice');
 });
 
 t('newer-catchup-keeps-unread-prefix: a newer catch-up of the same conversation, while the first one\'s page is held, still draws every line', async () => {

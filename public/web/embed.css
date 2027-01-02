@@ -154,3 +154,6 @@ dialog.em-upload::backdrop { background: rgba(0, 0, 0, .5); }
 .re-poll-count { flex: none; font-variant-numeric: tabular-nums; color: var(--muted); font-size: .8rem; }
 .re-poll-foot { margin: 8px 0 0; font-size: .75rem; color: var(--muted); }
 @media (prefers-reduced-motion: reduce) { .re-poll-option::before { transition: none; } }
+
+.em-earlier[hidden] { display: none; }
+.em-earlier button { min-height: 44px; min-width: 44px; width: 100%; color: var(--text-secondary); background: transparent; border: 0; cursor: pointer; font: inherit; }
