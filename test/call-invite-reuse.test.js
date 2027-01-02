@@ -168,6 +168,27 @@ t('a join that passed its first check is refused if the invite ended before it t
     await bye(a);
 });
 
+t('a retried answer names its ring and never ends a newer one on the same channel', async () => {
+    const first = await ring(ivy, bob);
+    const channelId = first.body.channel.id;
+    const current = () => h.db.get('SELECT id, state FROM calls WHERE channel_id = ? AND target_user_id = ? ORDER BY id DESC LIMIT 1', [channelId, bob.id]);
+    const respond = (ring_id, status) => api('POST', '/voice-channels/call-user/respond', bob,
+        { caller_user_id: ivy.id, channel_id: channelId, ring_id, status });
+    const a = await current();
+    assert.strictEqual((await respond(a.id, 'declined')).status, 200);
+    assert.strictEqual((await ring(ivy, bob)).body.channel.id, channelId);
+    const b = await current();
+    assert.notStrictEqual(a.id, b.id);
+    for (const status of ['declined', 'accepted', 'no-answer']) {
+        assert.strictEqual((await respond(a.id, status)).status, 409);
+        assert.deepStrictEqual(await current(), b);
+        assert.strictEqual(callServer.hasInvite(channelId, bob.id), true);
+    }
+    assert.strictEqual((await respond(b.id, 'declined')).status, 200);
+    assert.strictEqual((await current()).state, 'declined');
+    assert.strictEqual(callServer.hasInvite(channelId, bob.id), false);
+});
+
 t('a decline ends the invite at once: no list, no page, no seat, no late yes; the caller can still ring again', async () => {
     let r = await ring(bob, carol);
     const id = r.body.channel.id;

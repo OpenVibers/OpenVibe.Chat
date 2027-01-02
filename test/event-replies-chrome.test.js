@@ -62,8 +62,11 @@ const settle=ms=>new Promise(r=>setTimeout(r,ms));
     const count=await p.evaluate("document.querySelector('[data-id=\"11\"] .oc-event-replies summary')?.textContent");assert.equal(count,'1 reply');
     await p.evaluate("document.querySelector('[data-id=\"11\"] .oc-event-replies summary').click()");
     assert.match(await p.evaluate("document.querySelector('[data-id=\"11\"] .oc-event-reply-list').textContent"),/previously recorded reply/);
+    // The row is marked only where motion is on (a mark that cannot move is never shown, and never left behind).
+    await p.evaluate("document.documentElement.setAttribute('data-ov-motion','full')");
     await p.evaluate("document.querySelector('[data-id=\"14\"] .oc-reply-to').click()");
     assert.ok(await p.evaluate("document.querySelector('[data-id=\"11\"]').classList.contains('oc-flash')"),'quote goes back to event');
+    await p.evaluate("document.documentElement.setAttribute('data-ov-motion','off')");
     await p.evaluate("document.querySelector('[data-id=\"11\"]').remove();document.querySelector('[data-id=\"14\"] .oc-reply-to').click()");
     assert.deepEqual(await p.evaluate('window.opened'),[wire.reply_to.url],'unloaded quote opens only its approved address (mock)');
     // A missing (unloaded) source is not a deletion; only a confirmed delete withdraws the quote and its old link.

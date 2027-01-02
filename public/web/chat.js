@@ -839,10 +839,35 @@
       if (!p) { if (ref.eventId && typeof ref.url === 'string' && /^https:\/\/[^\s]+$/.test(ref.url)) window.open(ref.url, '_blank', 'noopener,noreferrer'); return; }
       if (roomFeed) roomFeed.reveal(p);
       p.scrollIntoView({ block: 'center', behavior: document.documentElement.getAttribute('data-ov-motion') === 'off' ? 'auto' : 'smooth' });
-      p.classList.remove('oc-flash'); void p.offsetWidth; p.classList.add('oc-flash');
+      flashRow(p);
     });
     // Above the line, as a reference to what it answers (the line's own words keep their place).
     li.insertBefore(q, li.firstChild);
+  }
+  function flashRow(row) {
+      const pending = flashRow.pending || (flashRow.pending = new WeakMap());
+      const previous = pending.get(row);
+      if (previous) previous();
+      else row.classList.remove('oc-flash');
+      if (document.documentElement.getAttribute('data-ov-motion') === 'off') return;
+      let timer;
+      function clear(event) {
+          if (event && (event.target !== row || event.animationName !== 'ocFlash')) return;
+          // A jump can restart the animation before the old cancellation event arrives.
+          if (event && row.getAnimations().some(a => a.animationName === 'ocFlash' && (a.pending || a.playState === 'running'))) return;
+          clearTimeout(timer);
+          row.classList.remove('oc-flash');
+          row.removeEventListener('animationend', clear);
+          row.removeEventListener('animationcancel', clear);
+          pending.delete(row);
+      }
+      void row.offsetWidth;
+      pending.set(row, clear);
+      row.addEventListener('animationend', clear);
+      row.addEventListener('animationcancel', clear);
+      row.classList.add('oc-flash');
+      // Folded rows can stop painting without delivering an animation event. Never keep their flash class.
+      timer = setTimeout(clear, 1800);
   }
   function findEventRow(id) {
     if (!feed || !id) return null;
@@ -874,7 +899,7 @@
       summary.textContent=children.length+' '+(children.length===1?'reply':'replies');
       var list=box.querySelector('.oc-event-reply-list');
       if(!list){list=el('div','oc-event-reply-list');box.appendChild(list);} list.replaceChildren();
-      children.forEach(function(row){var text=rowText(row), b=el('button','oc-event-reply-line',nameOf(row)+': '+String(text?text.textContent:'').trim().slice(0,140));b.type='button';b.addEventListener('click',function(){if(roomFeed)roomFeed.reveal(row);row.scrollIntoView({block:'center',behavior:'auto'});row.classList.add('oc-flash');});list.appendChild(b);});
+      children.forEach(function(row){var text=rowText(row), b=el('button','oc-event-reply-line',nameOf(row)+': '+String(text?text.textContent:'').trim().slice(0,140));b.type='button';b.addEventListener('click',function(){if(roomFeed)roomFeed.reveal(row);row.scrollIntoView({block:'center',behavior:'auto'});flashRow(row);});list.appendChild(b);});
       box.open=!!open;
     });
   }
@@ -1972,7 +1997,7 @@
         close();
         if (roomFeed) roomFeed.reveal(row);
         row.scrollIntoView({ block: 'center', behavior: document.documentElement.getAttribute('data-ov-motion') === 'off' ? 'auto' : 'smooth' });
-        row.classList.remove('oc-flash'); void row.offsetWidth; row.classList.add('oc-flash');
+        flashRow(row);
         return;
       }
       var ul = list(); ul.textContent = ''; say('Opening');

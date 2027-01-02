@@ -134,12 +134,12 @@ async function fail(id, reason) {
  * The callee answered (a respond status). Returns the row after the answer, or null when there is
  * no ring to answer (never rang, already over). `accepted` on an active call changes nothing.
  */
-async function respond({ callerId, targetId, channelId, status }) {
+async function respond({ callerId, targetId, channelId, status, ringId }) {
     const rule = RESPONSES[status];
     if (!rule) return null;
     const row = await db.get(`SELECT * FROM calls WHERE kind = 'direct' AND created_by = ? AND target_user_id = ? AND channel_id = ?
         AND state IN ('pending', 'ringing', 'active') ORDER BY id DESC LIMIT 1`, [callerId, targetId, String(channelId)]);
-    if (!row) return null;
+    if (!row || (ringId !== undefined && String(row.id) !== String(ringId))) return null;
     if (row.state === 'active') return status === 'accepted' ? row : null;
     return await transition(row.id, rule[0], { reason: rule[1] });
 }

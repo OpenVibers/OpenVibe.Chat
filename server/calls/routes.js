@@ -171,6 +171,7 @@ router.post('/voice-channels/call-user', requireAuth, ringLimit, async (req, res
         const callerName = req.user.display_name || req.user.username || 'Someone';
         const payload = {
             type: 'vc-call-invite',
+            ringId: call.id,
             channelId: channel.id,
             channelName: channel.name,
             fromUserId: req.user.id,
@@ -218,15 +219,27 @@ router.post('/voice-channels/call-user/respond', requireAuth, answerLimit, async
         const ch = await callServer.getChannel(channelId, req.user);
         if (!ch || ch.createdBy !== callerUserId || !callServer.hasInvite(channelId, req.user.id)) return res.status(403).json({ error: 'No such invite' });
 
-        // In the caller's turn, so a ring being set up and this answer do not cross.
-        await inCallerTurn(callerUserId, async () => {
-            try { await lifecycle.respond({ callerId: callerUserId, targetId: req.user.id, channelId, status }); } catch (err) { console.warn('[Calls] lifecycle:', err.message); }
-            if (!ENDS_INVITE.has(status)) return;
+        // Older clients omit the id. An answer with an id is for that ring only, even when
+        // the channel has since been reused by the same pair. Check before any side effects.
+        const ringId = req.body?.ring_id;
+        if (ringId !== undefined && !(Number.isSafeInteger(ringId) && ringId > 0)
+            && !(typeof ringId === 'string' && /^[1-9]\d*$/.test(ringId))) return res.status(400).json({ error: 'Invalid ring id' });
+        const answered = await inCallerTurn(callerUserId, async () => {
+            let row;
+            try { row = await lifecycle.respond({ callerId: callerUserId, targetId: req.user.id, channelId, status, ringId }); }
+            catch (err) {
+                if (ringId !== undefined) throw err;
+                console.warn('[Calls] lifecycle:', err.message);
+            }
+            if (ringId !== undefined && !row) return false;
+            if (!ENDS_INVITE.has(status)) return true;
             // A failed lookup is not "still asked": the no stands.
             let asked = [];
             try { asked = await lifecycle.stillAsked(channelId); } catch (err) { console.warn('[Calls] lifecycle:', err.message); }
             callServer.endInvite(channelId, req.user.id, asked);
+            return true;
         });
+        if (!answered) return res.status(409).json({ error: 'That ring has ended.' });
 
         const fromDisplayName = req.user.display_name || req.user.username || 'Someone';
         await chatServer.sendDm(callerUserId, {

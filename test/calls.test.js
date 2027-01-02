@@ -361,6 +361,7 @@ t('call-user: ringing → accepted → active → ended; private call; Live aske
     const invite = await catChat.next((m) => m.type === 'vc-call-invite');
     assert.deepStrictEqual([invite.channelId, invite.channelName, invite.fromUserId, invite.fromUsername, invite.fromDisplayName], [annCall, 'Ann\'s call', ann.id, 'ann', 'Ann']);
     let ring = (await rows({ kind: 'direct' }))[0];
+    assert.strictEqual(invite.ringId, ring.id, 'the invite identifies this ring, not just its channel');
     assert.deepStrictEqual([ring.state, ring.created_by, ring.target_user_id, ring.channel_id, ring.created_by_subject, ring.target_subject], ['ringing', ann.id, cat.id, annCall, ann.subject_id, cat.subject_id]);
     const note = await until(() => h.live.effects.find((e) => e.name === 'notify/call-invite'));
     assert.deepStrictEqual(note.body, { caller_id: ann.id, target_id: cat.id, channel_id: annCall, channel_name: 'Ann\'s call' });

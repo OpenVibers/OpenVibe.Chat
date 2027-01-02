@@ -15,6 +15,8 @@ const RESERVE_USD = 0.01;
 const ENABLED = process.env.CHAT_PERSON_MEMORY_ENABLED === '1';
 const MAX_MESSAGES = 180;
 const MIN_NEW_MESSAGES = 15;
+const MAX_DAYS_PER_TICK = 2;
+const CANDIDATE_CHECKS = 100;
 
 const date = (s) => String(s || '').slice(0, 10);
 const week = (s) => {
@@ -206,19 +208,21 @@ async function rollup(userId, channelId, level, period, childLevel, began) {
 
 async function processDay(c) {
     const began = await notesFrom(c.user_id);
-    if (began.off) return;
+    if (began.off) return false;
     const messages = await db.all(`SELECT m.id, m.message, m.timestamp, m.stream_id, m.subject_id, m.reply_to_id FROM chat_messages m
         WHERE m.user_id = ? AND COALESCE(m.channel_user_id, 0) = ? AND left(m.timestamp, 10) = ? AND m.id > ?
         AND m.is_deleted = 0 AND m.is_filtered = 0 AND m.message_type = 'chat' AND m.auto_delete_at IS NULL AND ${liveChannelOn('m')}
         ORDER BY m.id ASC LIMIT ?`, [c.user_id, c.channel_user_id, c.period_start, Math.max(Number(c.last_message_id || 0), began.after), MAX_MESSAGES]);
     // The channel went out between the pick and this read: nothing to read, and nothing of the person's notes is forgotten.
-    if (!messages.length) return;
-    const allowed = await consent.filterRows(messages);
+    if (!messages.length) return false;
+    let allowed, answered = true;
+    try { allowed = await consent.filterRows(messages, { strict: true }); }
+    catch { allowed = []; answered = false; }
     const prior = await db.get('SELECT * FROM person_chat_memory WHERE user_id = ? AND channel_user_id = ? AND level = ? AND period_start = ?', [c.user_id, c.channel_user_id, 'day', c.period_start]);
     if (!allowed.length) {
         // A withdrawn or unverifiable consent erases every cached level and the old profile.
-        await forget(c.user_id, false);
-        return;
+        await forget(c.user_id, false);   // also remembers the newest line
+        return answered ? false : null;   // an unanswered check must not widen the pass
     }
     // Mentions can name a person who opted out; strip them from the model input. A hard moment and the lines around it are not
     // read at all (server/ai/hard-moments.js): a day of nothing else keeps only its count.
@@ -273,8 +277,16 @@ async function tick() {
         AND COALESCE(s.opted_out, 0) = 0 AND ${liveChannelOn('m')}
         GROUP BY m.user_id, COALESCE(m.channel_user_id, 0), left(m.timestamp, 10), p.last_message_id, s.resume_after_id
         HAVING COUNT(*) >= ? OR left(m.timestamp, 10) < ?
-        ORDER BY period_start DESC LIMIT 2`, [MIN_NEW_MESSAGES, new Date().toISOString().slice(0, 10)]);
-    for (const c of candidates) await processDay(c);
+        ORDER BY period_start DESC LIMIT ?`, [MIN_NEW_MESSAGES, new Date().toISOString().slice(0, 10), CANDIDATE_CHECKS]);
+    // As in _userPass, skipped candidates do no day work and leave a place for
+    // the next one. Keep both the work ceiling and the examination ceiling.
+    let asked = 0;
+    for (const c of candidates) {
+        if (asked >= MAX_DAYS_PER_TICK) break;
+        const result = await processDay(c);
+        if (result === null) break;
+        if (result !== false) asked++;
+    }
 }
 
 async function read(userId, { channelId = null, level = 'day', privateView = false, limit = 60 } = {}) {

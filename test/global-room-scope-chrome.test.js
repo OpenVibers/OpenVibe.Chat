@@ -1,6 +1,6 @@
 'use strict';
 /** Global room cards keep each room's AI viewers in their own card: first paint, the real HTTP replay after a reconnect,
- *  each room's own history, and the page without the room asset. Moved out of global-room-cards-chrome.test.js, whose
+ *  each room's own history, and the page without the room asset. Moved out of the global-room-cards Chrome tests, whose
  *  four viewports alone come near the runner's 60 s for one file on CI. */
 const assert = require('node:assert/strict');
 const path = require('node:path');

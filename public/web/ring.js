@@ -20,7 +20,7 @@
   function respond(msg, status) {
     return fetch('/api/streams/voice-channels/call-user/respond', {
       method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ caller_user_id: Number(msg.fromUserId), channel_id: String(msg.channelId), channel_name: String(msg.channelName || 'Voice Channel'), status: status }),
+      body: JSON.stringify({ caller_user_id: Number(msg.fromUserId), channel_id: String(msg.channelId), channel_name: String(msg.channelName || 'Voice Channel'), status: status, ring_id: msg.ringId }),
     }).then(function (r) { return r.ok; }, function () { return false; });
   }
   function dismiss() {
@@ -35,7 +35,11 @@
 
   function show(msg) {
     if (!msg.fromUserId || !msg.channelId) return;
-    if (ring && ring.msg.channelId === msg.channelId) return;
+    if (ring && ring.msg.channelId === msg.channelId) {
+      // A replay of the same invite leaves its card/timer alone. A different ring is a new card.
+      if (!msg.ringId || !ring.msg.ringId || ring.msg.ringId === msg.ringId) return;
+      dismiss();
+    }
     if (ring || inCall()) { respond(msg, 'busy'); return; }
     var who = msg.fromDisplayName || msg.fromUsername || 'Someone';
     var box = el('div', 'oc-ring');
@@ -53,18 +57,21 @@
     actions.appendChild(answer); actions.appendChild(decline);
     box.appendChild(text); box.appendChild(actions);
     document.body.appendChild(box);
-    ring = { msg: msg, el: box, title: document.title, timer: setTimeout(function () { var m = ring && ring.msg; dismiss(); if (m) respond(m, 'no-answer'); }, RING_MS) };
+    var shown = { msg: msg, el: box, title: document.title, timer: null };
+    ring = shown;
+    shown.timer = setTimeout(function () { if (ring !== shown) return; dismiss(); respond(msg, 'no-answer'); }, RING_MS);
     document.title = who + ' is calling · ' + ring.title;
     answer.addEventListener('click', function () {
-      var m = ring && ring.msg; if (!m) return;
+      if (ring !== shown) return;
       answer.disabled = decline.disabled = true;
-      respond(m, 'accepted').then(function (ok) {
+      respond(msg, 'accepted').then(function (ok) {
+        if (ring !== shown) return;
         dismiss();
-        if (ok) location.href = '/call/' + encodeURIComponent(m.channelId);
+        if (ok) location.href = '/call/' + encodeURIComponent(msg.channelId);
         else { var gone = el('p', 'oc-ring oc-ring-gone', 'That call has ended.'); gone.setAttribute('role', 'status'); document.body.appendChild(gone); setTimeout(function () { gone.remove(); }, 4000); }
       });
     });
-    decline.addEventListener('click', function () { var m = ring && ring.msg; dismiss(); if (m) respond(m, 'declined'); });
+    decline.addEventListener('click', function () { if (ring !== shown) return; dismiss(); respond(msg, 'declined'); });
     answer.focus();
   }
 
