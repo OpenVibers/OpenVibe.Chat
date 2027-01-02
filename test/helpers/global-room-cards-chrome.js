@@ -4,22 +4,11 @@ const assert = require('node:assert/strict');
 const path = require('node:path');
 const fs = require('node:fs');
 const os = require('node:os');
-const b = require('openvibe-shared/browser-harness');
-const { mark } = require('../server/web/global-room-feed');
-const { boot } = require('./helpers');
-
-// This source-only draft can be stored before the release-train pin, but a released pin must activate it.
-const sharedPin = require('../package.json').dependencies['openvibe-shared'];
-if (!mark && sharedPin.endsWith('/v4.472.0.tar.gz')) {
-    const layout = fs.readFileSync(path.join(__dirname, '..', 'server', 'web', 'layout.js'), 'utf8');
-    assert.match(layout, /o\.script && chatAiMark/);
-    console.log('global-room-cards-chrome: actual v4.472.0 pin predates room cards; activation guarded');
-    process.exit(0);
-}
-assert.equal(typeof mark?.classifyGlobalRoomOrigin, 'function', 'the pinned Shared release must activate room cards');
-if (process.env.OV_SKIP_BROWSER === '1' || !b.findChrome()) {
-    console.log('global-room-cards-chrome: skipped (no Chrome)'); process.exit(0);
-}
+// One width per test file; each still has both themes and both original passes.
+const FILES = { 'global-room-cards-390-chrome': 390, 'global-room-cards-1280-chrome': 1280 };
+const THEMES = ['dark', 'light'];
+const passesOf = width => THEMES.map(theme => [width, theme]);
+const casesOf = width => passesOf(width).flatMap(([w, theme]) => ['native', 'interactive'].map(pass => `${w}px ${theme} ${pass}`));
 
 const OWNER = 'usr_01KKCNDTNGJF6J0A5T9F902Z8A';
 const SITE = 'https://openvibe.chat';
@@ -70,7 +59,7 @@ function mockWire(realHistory = false) {
     window.receiveChat = (frame) => window.chatSocket.onmessage({ data: JSON.stringify(frame) });
 }
 
-(async () => {
+async function run(widthForFile, b, boot) {
     const h = await boot({ env: { CHAT_WEB_URL: SITE } });
     let browser;
     const chromeProfile = fs.mkdtempSync(path.join(os.tmpdir(), 'ov-global-card-'));
@@ -80,7 +69,7 @@ function mockWire(realHistory = false) {
         const channel = h.addChannel(owner.id);
         const stream = h.addStream(owner.id, channel);
         await h.ctx.sync();
-        const db = require('../server/db/database');
+        const db = require('../../server/db/database');
         const save = (body) => db.saveChatMessage({ message_type: 'chat', user_id: author.id, username: 'speaker', ...body });
         for (let i = 0; i < 5; i++) {
             const human = i % 2 === 0;
@@ -122,7 +111,7 @@ function mockWire(realHistory = false) {
         const blocked = ['https://openvibe.*/*', 'https://*.openvibe.*/*', 'https://cdn*/*', 'https://fonts*/*',
             'https://static.cloudflareinsights.com/*', 'https://cdnjs.cloudflare.com/*'];
         const shots = process.env.OV_ROOM_ROW_SHOTS;
-        for (const [width, theme] of [[390, 'dark'], [390, 'light'], [1280, 'dark'], [1280, 'light']]) {
+        for (const [width, theme] of passesOf(widthForFile)) {
             const c = await browser.newContext();
             try {
                 const pg = await b.openPage(browser, c, { width, height: 900, block: [...blocked, '*/web/global-room-feed.js*'] });
@@ -150,7 +139,7 @@ function mockWire(realHistory = false) {
                 await browser.send('Target.disposeBrowserContext', { browserContextId: c.id });
             }
         }
-        for (const [width, theme] of [[390, 'dark'], [390, 'light'], [1280, 'dark'], [1280, 'light']]) {
+        for (const [width, theme] of passesOf(widthForFile)) {
             const c = await browser.newContext();
             try {
                 const pg = await b.openPage(browser, c, { width, height: 900, block: blocked });
@@ -378,4 +367,30 @@ function mockWire(realHistory = false) {
         await h.close();
         fs.rmSync(chromeProfile, { recursive: true, force: true });
     }
-})().then(() => process.exit(0), (e) => { console.error(e); process.exit(1); });
+}
+
+function runRoomCardsFile(filename) {
+    const label = path.basename(filename, '.test.js');
+    const width = FILES[label];
+    assert.ok(width, label + ' is not in FILES');
+    const b = require('openvibe-shared/browser-harness');
+    const { mark } = require('../../server/web/global-room-feed');
+    const { boot } = require('../helpers');
+
+    // This source-only draft can be stored before the release-train pin, but a released pin must activate it.
+    const sharedPin = require('../../package.json').dependencies['openvibe-shared'];
+    if (!mark && sharedPin.endsWith('/v4.472.0.tar.gz')) {
+        const layout = fs.readFileSync(path.join(__dirname, '..', '..', 'server', 'web', 'layout.js'), 'utf8');
+        assert.match(layout, /o\.script && chatAiMark/);
+        console.log(label + ': actual v4.472.0 pin predates room cards; activation guarded');
+        process.exit(0);
+    }
+    assert.equal(typeof mark?.classifyGlobalRoomOrigin, 'function', 'the pinned Shared release must activate room cards');
+    if (process.env.OV_SKIP_BROWSER === '1' || !b.findChrome()) {
+        if (process.env.OV_REQUIRE_BROWSER === '1') throw new Error('required Chrome missing');
+        console.log(label + ': skipped (no Chrome)'); process.exit(0);
+    }
+    return run(width, b, boot).then(() => process.exit(0), (e) => { console.error(e); process.exit(1); });
+}
+
+module.exports = { FILES, casesOf, runRoomCardsFile };
