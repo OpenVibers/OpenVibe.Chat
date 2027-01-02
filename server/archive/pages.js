@@ -319,9 +319,11 @@ function createLogRoutes({ config, terms = null }) {
         if (!validDay(day)) return notFound(req, res, 'That date');
         const about = scopeOpts.scope === 'global' ? await globalDay(day, tzOf(req)) : null;
         const everywhere = !!about && !about.own;
-        const [page, near] = await Promise.all([
+        const [page, near, paid] = await Promise.all([
             archive.messages({ ...(everywhere ? {} : scopeOpts), ...dayBounds(day), order: 'asc', limit: DAY_PAGE_ROWS, limitMax: DAY_PAGE_ROWS, cursor: one(req.query.cursor) || undefined }),
             nearDays(everywhere ? {} : scopeOpts, day),
+            // How many paid lines the day had: a count of lines, never a sum of money (amounts are in many currencies).
+            archive.count({ ...(everywhere ? {} : scopeOpts), ...dayBounds(day), paid: true }),
         ]);
         // An outside channel with no public line on any day is not a page: one nobody spoke in and one taken out alike.
         if (scopeOpts.relayChannel != null && !page.messages.length && !near.prev && !near.next) return notFound(req, res, 'That channel');
@@ -353,7 +355,7 @@ function createLogRoutes({ config, terms = null }) {
                 + dayPick(base, day, near, tz)
                 + (about ? about.html : '')
                 + (everywhere && page.messages.length ? `<h2 class="ov-logs-every">Every public chat this day</h2>` : '')
-                + `<p class="ov-logs-sub">Oldest first. ${zoneNote(tz)}</p>`
+                + `<p class="ov-logs-sub">Oldest first. ${zoneNote(tz)}${paid ? ` <span data-paid-count>${paid === 1 ? '1 paid line' : `${paid.toLocaleString('en')} paid lines`} this day.</span>` : ''}</p>`
                 + list.html
                 + dayNav(base, day, page.nextCursor, tz)
                 // A quiet way in for the channel's owner, where a room code can prove it (config.logsMine.rooms).
@@ -621,10 +623,13 @@ function createLogRoutes({ config, terms = null }) {
         const platform = String(one(req.query.platform) || '').trim() || null;
         const after = String(req.query.after || '').trim() || null;
         const before = String(req.query.before || '').trim() || null;
+        // Only paid lines (what the platform says was paid for): a question alone, words or not.
+        const paid = one(req.query.paid) === '1';
+        const asked = !!q.trim() || paid;
         // A day that is not a day says so, instead of "no messages match".
         const badDay = timeBound(after, 'after') === undefined || timeBound(before, 'before') === undefined;
-        const page = q.trim() && !badDay
-            ? await archive.search({ q, scope, person: from, ...(platform === 'openvibe' ? { native: true } : { platform }), after, before, order: 'desc', limit: 50, cursor: req.query.cursor || undefined })
+        const page = asked && !badDay
+            ? await archive.search({ q, scope, person: from, ...(platform === 'openvibe' ? { native: true } : { platform }), after, before, ...(paid ? { paid: true } : {}), order: 'desc', limit: 50, cursor: req.query.cursor || undefined })
             : { messages: [], nextCursor: null };
         // The one box takes names too: a name the log shows is offered as its person's page above what was said.
         const who = q.trim() && !from && !badDay ? await archive.person(q.trim()) : null;
@@ -633,23 +638,24 @@ function createLogRoutes({ config, terms = null }) {
         const tz = tzOf(req);
         const tzParam = tz ? { tz } : {};
         const more = page.nextCursor
-            ? `<nav class="ov-logs-nav">${chip(`?${new URLSearchParams({ q, ...(scope ? { in: scope } : {}), ...(from ? { from } : {}), ...(platform ? { platform } : {}), ...(after ? { after } : {}), ...(before ? { before } : {}), ...tzParam, cursor: page.nextCursor }).toString()}`, 'arrow-down', 'More results')}</nav>` : '';
+            ? `<nav class="ov-logs-nav">${chip(`?${new URLSearchParams({ q, ...(scope ? { in: scope } : {}), ...(from ? { from } : {}), ...(platform ? { platform } : {}), ...(after ? { after } : {}), ...(before ? { before } : {}), ...(paid ? { paid: '1' } : {}), ...tzParam, cursor: page.nextCursor }).toString()}`, 'arrow-down', 'More results')}</nav>` : '';
         return send(req, res, {
-            title: q.trim() ? `Search: ${q.trim()}` : 'Search the chat archive', path: '/logs/search', robots: 'noindex, follow',
+            title: q.trim() ? `Search: ${q.trim()}` : paid ? 'Paid lines' : 'Search the chat archive', path: '/logs/search', robots: 'noindex, follow',
             lines: page.messages,
             description: 'Search the public OpenVibe.Chat archive. Removed, private and opted-out messages never appear.',
             body: `<h1>Search the logs</h1>`
                 + `<form class="ov-logs-form" method="get" action="/logs/search" role="search">${tz ? `<input type="hidden" name="tz" value="${esc(tz)}">` : ''}`
-                + `<label class="f">Words <input type="search" name="q" value="${esc(q)}" required></label>`
+                + `<label class="f">Words <input type="search" name="q" value="${esc(q)}"></label>`
                 + `<label class="f">Who said it <input type="text" name="from" value="${esc(from || '')}"></label>`
                 + platformPick(platform, await platforms.seen(require('../db/database')))
                 + `<fieldset class="ov-logs-pick wide"><legend>On OpenVibe</legend>${[['', 'All of it'], ['global', 'Global chat'], ['room', 'Rooms']].map(([v, t]) => `<label><input type="radio" name="in" value="${v}"${(scope || '') === v ? ' checked' : ''}>${t}</label>`).join('')}</fieldset>`
                 + `<label class="f">From day <input type="text" inputmode="numeric" name="after" value="${esc(after || '')}" placeholder="2026-12-01"></label>`
                 + `<label class="f">To day <input type="text" inputmode="numeric" name="before" value="${esc(before || '')}" placeholder="2026-12-31"></label>`
+                + `<label class="ov-logs-check"><input type="checkbox" name="paid" value="1"${paid ? ' checked' : ''}> Only paid lines</label>`
                 + `<button type="submit">Search</button></form>` + named
                 + (badDay ? '<p class="ov-logs-empty" role="alert">Write each day like 2026-12-01.</p>'
-                    : q.trim()
-                    ? (page.messages.length ? `<h2>${icon('chat')} What was said</h2>${messageList(page.messages, { q, tz })}<p class="ov-logs-sub" style="margin-top:1rem">${zoneNote(tz)}</p>` : '<p class="ov-logs-empty">No public archived messages match. Removed, private and opted-out messages never appear here.</p>')
+                    : asked
+                    ? (page.messages.length ? `<h2>${icon('chat')} What was said</h2>${messageList(page.messages, { q, tz })}<p class="ov-logs-sub" style="margin-top:1rem">${zoneNote(tz)}</p>` : `<p class="ov-logs-empty">No public archived ${paid ? 'paid lines' : 'messages'} match. Removed, private and opted-out messages never appear here.</p>`)
                     : '<p class="ov-logs-empty">Type words to search every public message in the archive.</p>')
                 + more,
         });

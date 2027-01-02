@@ -711,7 +711,9 @@ async function recordRelayUser(platform, username) {
 // Every platform of the list is logged (server/chat/platforms.js), and one a newer Live sends that is not listed yet.
 // Read when asked: platforms.js reaches frozen-rs, which reaches the AI's modules, which read this one.
 const relayPlatforms = () => require('../chat/platforms');
-async function logRelayMessage({ platform, channel = null, channelName = null, username, message, avatarUrl = null, sentAt = null, viaStreamId = null, hidden = false } = {}) {
+// paid: what the platform said was paid, gifted or a membership's months ({ paid, gift, member_months }, migration 0185): only
+// the contract's shapes are kept (openvibe-shared/ov-relay-lines.js shape); anything else is left off and the line is logged all the same.
+async function logRelayMessage({ platform, channel = null, channelName = null, username, message, avatarUrl = null, sentAt = null, viaStreamId = null, hidden = false, paid = null } = {}) {
     const p = relayPlatforms().canon(platform, { unknown: true });
     // The shown name loses only the line's own platform's "[Label] ", once (Live's "[Kick] LoudFan", OpenRestream's
     // "[GoodGame] Pat"): a writer's own brackets stay, so Vaughn Live's "[Twitch] Sam" is shown as "[Twitch] Sam". The
@@ -728,13 +730,14 @@ async function logRelayMessage({ platform, channel = null, channelName = null, u
     // The sender as a claim folds it: "[VIP] LoudFan" is its own person, though username_key loses the bracket; a
     // listener that passes Live's "[Kick] LoudFan" means LoudFan. The "log off" switch compares this.
     const sender = require('../archive/claims').senderKeyOf(p, username);
-    return await run(`INSERT INTO relay_log (platform, external_channel, external_channel_name, username, username_key, sender_key, message, avatar_url, sent_at, via_stream_id, hidden_on_openvibe)
-        SELECT ?, ?, ?, ?, ?, ?, ?, ?, COALESCE(?, ov_now()), ?, ?
+    const kept = paid ? require('openvibe-shared/ov-relay-lines').shape(paid) : null;
+    return await run(`INSERT INTO relay_log (platform, external_channel, external_channel_name, username, username_key, sender_key, message, avatar_url, sent_at, via_stream_id, hidden_on_openvibe, paid)
+        SELECT ?, ?, ?, ?, ?, ?, ?, ?, COALESCE(?, ov_now()), ?, ?, ?::jsonb
         WHERE NOT EXISTS (SELECT 1 FROM relay_log l WHERE l.platform = ? AND l.external_channel IS NOT DISTINCT FROM ? AND l.username_key = ?
             AND (l.sender_key IS NULL OR l.sender_key = ?)
             AND l.message = ? AND abs(extract(epoch FROM ov_ts(l.sent_at) - ov_ts(COALESCE(?, ov_now())))) < 5)`,
         [p, ch, channelName ? String(channelName).slice(0, 200) : null, name, key, sender, text, avatarUrl ? String(avatarUrl).slice(0, 500) : null, at,
-            viaStreamId == null ? null : Number(viaStreamId), !!hidden, p, ch, key, sender, text, at]);
+            viaStreamId == null ? null : Number(viaStreamId), !!hidden, kept ? JSON.stringify(kept) : null, p, ch, key, sender, text, at]);
 }
 async function getRelayUser(platform, username) {
     if (!platform || !username) return null;
