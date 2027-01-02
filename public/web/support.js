@@ -22,7 +22,7 @@
     }
     return box;
   }
-  function render(m) {
+  function render(m, earlier) {
     if (!m || thread.querySelector('[data-id="' + m.id + '"]')) return;
     var li;
     if (m.author === 'system') li = el('li', 'oc-muted sp-sys', m.body);
@@ -37,9 +37,18 @@
       if (pics) li.appendChild(pics);
     }
     li.dataset.id = String(m.id);
-    thread.appendChild(li);
+    if (earlier) thread.insertBefore(li, earlier); else thread.appendChild(li);
     latest = Math.max(latest, Number(m.id) || 0);
-    li.scrollIntoView({ block: 'nearest' });
+    if (!earlier) li.scrollIntoView({ block: 'nearest' });
+    return li;
+  }
+  if (window.OvInboxHistory) {
+    var history = window.OvInboxHistory(thread, function (before) {
+      return fetch('/api/chat/support/' + cfg.conversation + '/messages?before=' + before, { credentials: 'same-origin' })
+        .then(function (r) { return r.ok ? r.json() : null; })
+        .then(function (d) { return d && d.conversation && d.conversation.id === cfg.conversation ? d : null; });
+    }, render);
+    history.reset(cfg.more);
   }
   function connect() {
     if (!window.WebSocket) return;

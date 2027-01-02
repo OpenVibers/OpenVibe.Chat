@@ -27,13 +27,13 @@
   // A person's reply, or a signed-in visitor's message, may hold OpenVibe.Pics pictures: shown inline, only that host, at most four.
   var picsBase = root.getAttribute('data-pics') || 'https://openvibe.pics';
   var PICS = new RegExp(picsBase.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '/i/([2-9a-km-zA-HJ-NP-Z]{8})\\.(?:jpg|png|gif|webp|avif)(?![\\w/.-])', 'g');
-  function picsOf(text) {
+  function picsOf(text, earlier) {
     var box = null, m, n = 0; PICS.lastIndex = 0;
     while ((m = PICS.exec(String(text || ''))) && n < 4) {
       if (!box) box = el('div', 'em-pics');
       var a = el('a', 'em-pic'); a.href = picsBase + '/i/' + m[1]; a.target = '_blank'; a.rel = 'noopener';
       var img = el('img'); img.src = picsBase + '/i/' + m[1] + '/thumb.webp'; img.alt = 'A picture'; img.loading = 'lazy';
-      img.addEventListener('load', function () { if (thread.scrollHeight - thread.scrollTop - thread.clientHeight < 400) bottom(); });   // it grows the thread once loaded
+      img.addEventListener('load', function () { if (!earlier && thread.scrollHeight - thread.scrollTop - thread.clientHeight < 400) bottom(); });   // it grows the thread once loaded
       a.appendChild(img); box.appendChild(a); n++;
     }
     return box;
@@ -95,11 +95,11 @@
   }
   // A line whose send failed goes; a line the socket gave it (it is on the server) is drawn as its own.
   function dropWaiting(pending) { var took = pending.ovTook; pending.remove(); if (took) render(took); }
-  function render(m) {
+  function render(m, earlier) {
     if (m.id && thread.querySelector('[data-id="' + m.id + '"]')) return;
     // The visitor's own line, back over the socket before the POST answered: the waiting line with the same words is
     // it. A line they wrote meanwhile on another device (signed in, the same conversation) is drawn as its own.
-    if (m.author === 'visitor' && claimWaiting(m)) { latest = Math.max(latest, Number(m.id)); return; }
+    if (!earlier && m.author === 'visitor' && claimWaiting(m)) { latest = Math.max(latest, Number(m.id)); return; }
     if (m.id) latest = Math.max(latest, Number(m.id));
     var li;
     if (m.author === 'system') { li = el('li', 'em-system', m.body); }
@@ -107,16 +107,17 @@
       var mine = m.author === 'visitor';
       li = el('li', 'em-msg ' + (mine ? 'em-me' : 'em-them'));
       if (!mine) li.appendChild(el('small', null, m.author === 'ai' ? 'Vibe' : (m.author_name || 'Support')));
-      var pics = m.author === 'agent' || m.account ? picsOf(m.body) : null;
+      var pics = m.author === 'agent' || m.account ? picsOf(m.body, earlier) : null;
       var text = pics ? String(m.body).replace(PICS, '').replace(/[ \t]+$/gm, '').trim() : m.body;   // the pictures show, not their links
       var b = el('div', 'em-bubble');
       if (m.author === 'ai' && window.VibeMarkdown) b.innerHTML = window.VibeMarkdown.render(m.body); else b.textContent = text;
       if (text) li.appendChild(b);
       if (pics) li.appendChild(pics);
-      if (!mine) { clearTyping(); toParent({ type: 'message', author: m.author }); }
+      if (!mine && !earlier) { clearTyping(); toParent({ type: 'message', author: m.author }); }
     }
     if (m.id) li.dataset.id = String(m.id);
-    thread.appendChild(li); bottom();
+    if (earlier) thread.insertBefore(li, earlier); else { thread.appendChild(li); bottom(); }
+    return li;
   }
   function errorLine(text) {
     var p = root.querySelector('.em-error'); if (!p) { p = el('p', 'em-error'); p.setAttribute('role', 'alert'); form.parentNode.insertBefore(p, form); }
@@ -159,7 +160,7 @@
         .then(function (d) {
           if (!d || !current()) return;
           var list = d.messages || [];
-          list.forEach(render);
+          list.forEach(function (m) { render(m); });
           if (d.conversation) setStatus(d.conversation.status);
           var last = list.length ? Number(list[list.length - 1].id) : 0;
           if (list.length >= PAGE && last > after) { mine.from = last; page(last); }
@@ -181,25 +182,39 @@
   // the frame waits for it (three seconds at most) before its first visit, and a later one starts the visit again: a
   // verified person's token is their own, the same on every device, so their conversation follows them.
   var identity = null, started = false, wantId = new URLSearchParams(location.search).get('id') === '1';
+  var history = window.OvInboxHistory ? window.OvInboxHistory(thread, function (before) {
+    var t = token, c = conv && conv.id;
+    if (!t || !c) return null;
+    return fetch(api + '/messages?before=' + before, { headers: headers({ 'X-Visitor-Token': t }) })
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (d) { return d && token === t && conv && conv.id === c && d.conversation && d.conversation.id === c ? d : null; });
+  }, render, thread) : { reset: function () {} };
+  var visitSeq = 0;
   function begin() {
     started = true;
-    var before = token;
+    var visit = ++visitSeq; history.reset(false);
+    var before = token, prior = conv && conv.id;
     post('/visit', { token: store(function (s) { return s.getItem(KEY); }) }).then(function (x) {
+      if (visit !== visitSeq) return;
       if (!x.ok) { errorLine((x.d && x.d.error) || 'This chat is not available right now.'); return; }
       token = x.d.token; store(function (s) { s.setItem(KEY, token); });
       aiOn = !!(x.d.inbox && x.d.inbox.ai);
       people = !(x.d.inbox && x.d.inbox.people === false);
       away = (x.d.inbox && x.d.inbox.away) || null;
       if (x.d.inbox && x.d.inbox.color) toParent({ type: 'color', color: x.d.inbox.color });
-      if (before && before !== token) Array.prototype.forEach.call(thread.querySelectorAll('[data-id], .em-rate'), function (n) { n.remove(); });
+      if ((before && before !== token) || (prior && prior !== (x.d.conversation && x.d.conversation.id))) {
+        Array.prototype.forEach.call(thread.querySelectorAll('[data-id], .em-rate'), function (n) { n.remove(); });
+        latest = 0; rateEl = null; clearTyping();
+      }
       if (acct && !x.d.account) { acct = null; store(function (s) { s.removeItem(ACCT); }); }   // a sign-in that expired
       acctName = x.d.account ? x.d.account.name : null; accountLine();
       conv = x.d.conversation;
-      (x.d.messages || []).forEach(render);
+      (x.d.messages || []).forEach(function (m) { render(m); });
+      history.reset(x.d.more);
       if (conv) setStatus(conv.status);
       if (conv && conv.call) callCard(null);
       if (!ws) connect(); else watch();
-    }).catch(function () { errorLine('You seem to be offline.'); });
+    }).catch(function () { if (visit === visitSeq) errorLine('You seem to be offline.'); });
   }
   var acctEl = document.getElementById('em-account');
   function newTicket() { var b = new Uint8Array(32); crypto.getRandomValues(b); return btoa(String.fromCharCode.apply(null, b)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''); }
@@ -259,7 +274,7 @@
       latest = Math.max(latest, Number(own));
       var fresh = !conv || conv.id !== x.d.conversation.id;
       conv = x.d.conversation; setStatus(conv.status);
-      if (fresh) watch();
+      if (fresh) { history.reset(false); watch(); }
       if (conv.status === 'bot') showTyping('Vibe');
     }).catch(function () { dropWaiting(pending); input.value = text; errorLine('You seem to be offline. Your message is back in the box.'); })
       .then(function () { sendBtn.disabled = false; input.focus(); });
@@ -296,7 +311,7 @@
         render(x.d.message);
         var fresh = !conv || conv.id !== x.d.conversation.id;
         conv = x.d.conversation; setStatus(conv.status);
-        if (fresh) watch();
+        if (fresh) { history.reset(false); watch(); }
         if (conv.status === 'bot') showTyping('Vibe');
       })
       .catch(function () { pending.remove(); if (uploadMeter) uploadMeter.update({ state: 'failed', message: 'You seem to be offline.' }); errorLine('You seem to be offline.'); })

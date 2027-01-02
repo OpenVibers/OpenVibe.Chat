@@ -97,8 +97,8 @@ widget.get('/messages', visitLimit, async (req, res) => {
     const inbox = await inboxOr404(req, res); if (!inbox) return;
     try {
         // The messages after the visitor's last one come from the conversation itself, not from the page a visit opens on.
-        const v = await inboxes.visit(inbox, tokenOf(req), null, null, { after: req.query.after });
-        noStore(res).json({ conversation: v.conversation, messages: v.messages });
+        const v = await inboxes.visit(inbox, tokenOf(req), null, null, { after: req.query.after, before: req.query.before });
+        noStore(res).json({ conversation: v.conversation, messages: v.messages, more: v.more });
     } catch (err) { send(res, err); }
 });
 widget.post('/messages', postLimit, async (req, res) => {
@@ -331,7 +331,10 @@ support.get('/', requireAuth, async (req, res) => { noStore(res).json({ conversa
 support.get('/:cid/messages', requireAuth, async (req, res) => {
     const conv = await inboxes.myConversation(req.user, req.params.cid);
     if (!conv) return res.status(404).json({ error: 'No such conversation', code: 'inbox.no_conversation' });
-    noStore(res).json({ conversation: inboxes.convShape(conv), messages: await inboxes.messages(conv, { after: req.query.after }) });
+    const page = Number(req.query.after) > 0
+        ? { messages: await inboxes.messages(conv, { after: req.query.after }), more: false }
+        : await inboxes.messagesPage(conv, { before: req.query.before });
+    noStore(res).json({ conversation: inboxes.convShape(conv), ...page });
 });
 support.post('/:cid/messages', requireAuth, postLimit, async (req, res) => {
     const conv = await inboxes.myConversation(req.user, req.params.cid);

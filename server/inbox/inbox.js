@@ -269,6 +269,20 @@ async function messages(conv, { after = 0, limit = 200 } = {}) {
     return rows.map(msgShape);
 }
 
+// Earlier support history, still inside the already selected conversation. Read one extra row to know if another page exists.
+async function messagesPage(conv, { before = 0, limit = 200 } = {}) {
+    const n = Math.max(1, Math.min(500, Math.floor(Number(limit) || 200)));
+    const cursor = Number(before);
+    if (before && !(Number.isSafeInteger(cursor) && cursor > 0)) return { messages: [], more: false };
+    const rows = cursor
+        ? await db.all('SELECT * FROM inbox_messages WHERE conversation_id = ? AND id < ? ORDER BY id DESC LIMIT ?', [conv.id, cursor, n + 1])
+        : await db.all('SELECT * FROM inbox_messages WHERE conversation_id = ? ORDER BY id DESC LIMIT ?', [conv.id, n + 1]);
+    const more = rows.length > n;
+    const page = rows.slice(0, n).reverse();
+    await linkCards.hydrate(page, 'inbox_messages');
+    return { messages: page.map(msgShape), more };
+}
+
 async function openConversationFor(inbox, token) {
     return await db.get(`SELECT * FROM inbox_conversations WHERE inbox_id = ? AND visitor_token_hash = ? AND status <> 'resolved'
         ORDER BY created_at DESC LIMIT 1`, [inbox.id, hashToken(token)]) || null;
@@ -356,7 +370,7 @@ async function deleteReply(inbox, user, id) {
  * A visitor opens the widget: their token (a new one when theirs is missing or malformed; a verified person's own, the
  * same on every device) and their open conversation.
  */
-async function visit(inbox, token, user = null, account = null, { after = 0 } = {}) {
+async function visit(inbox, token, user = null, account = null, { after = 0, before: earlier = 0 } = {}) {
     const who = verifiedIdentity(inbox, user);
     const before = TOKEN_RE.test(String(token || '')) ? String(token) : null;
     const t = who ? identityToken(inbox, who) : account ? accountToken(inbox, account) : before || newToken();
@@ -368,7 +382,9 @@ async function visit(inbox, token, user = null, account = null, { after = 0 } = 
     if (conv && who) await stampIdentity(conv.id, who);
     if (conv && account) await stampAccount(conv.id, account);
     if (conv && (who || account)) conv = await db.get('SELECT * FROM inbox_conversations WHERE id = ?', [conv.id]);
-    return { token: t, verified: !!who, account: account ? { name: account.display_name || account.username } : null, conversation: convShape(conv), messages: conv ? await messages(conv, { after }) : [] };
+    const page = !conv ? { messages: [], more: false } : Number(after) > 0
+        ? { messages: await messages(conv, { after }), more: false } : await messagesPage(conv, { before: earlier });
+    return { token: t, verified: !!who, account: account ? { name: account.display_name || account.username } : null, conversation: convShape(conv), ...page };
 }
 
 async function visitorPost(inbox, token, { message, page_url = null, name = null, user = null, account = null } = {}, deps = {}) {
@@ -768,6 +784,6 @@ function _reset() { inFlight.clear(); again.clear(); }
 module.exports = {
     InboxError, INBOX_RE, CONV_RE, LIMITS, MAX_INBOXES, AI_PER_CONVERSATION, hashToken,
     create, update, remove, get, access, mine, members, addMember, removeMember, shape, publicConfig, plainText, peopleAnswer,
-    visit, visitorPost, handoff, rate, assign, setIdentity, verifiedIdentity, savedReplies, saveReply, deleteReply, mySupport, myConversation, accountPost, conversations, conversation, messages, agentPost, setStatus, markRead, convShape,
+    visit, visitorPost, handoff, rate, assign, setIdentity, verifiedIdentity, savedReplies, saveReply, deleteReply, mySupport, myConversation, accountPost, conversations, conversation, messages, messagesPage, agentPost, setStatus, markRead, convShape,
     startCall, endCall, aiAnswer, inboxPrompt, _reset,
 };
