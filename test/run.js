@@ -20,7 +20,9 @@
 'use strict';
 const path = require('path');
 const { pathToFileURL } = require('url');
-require('openvibe-shared/test-runner').main({
+const options = {
     dir: __dirname, timeoutMs: 60000, pad: 32,
     nodeArgs: ['--import', pathToFileURL(path.join(__dirname, 'helpers', 'pg-preload.mjs')).href],
-});
+};
+module.exports = { options };
+if (require.main === module) require('openvibe-shared/test-runner').main(options);
