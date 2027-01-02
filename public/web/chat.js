@@ -1604,6 +1604,30 @@
     if (m.held && m.held.why) markHeld(li, m.held.why);
     return li;
   }
+  // One person, known everywhere (server/chat/linked-people.js): a Twitch, Kick or YouTube line whose writer linked that
+  // account and shows it in chats becomes them where it stands: their name, worn items and card, their picture when they
+  // show it, the platform's mark beside the name. person null gives the line its platform name back (they switched it off).
+  function linePerson(li, p, as) {
+    var who = li && li.querySelector('.oc-name'), ok = p && OV_SUBJECT.test(String(p.subject || '')) && typeof p.username === 'string';
+    if (!who || (!li.__asPlatform && (!ok || !who.classList.contains('oc-relay-name')))) return;
+    if (!li.__asPlatform) li.__asPlatform = { who: who, av: li.style.getPropertyValue('--av-img') };
+    var was = li.__asPlatform, next = was.who;
+    if (ok) {
+      var plat = was.who.getAttribute('data-relay-platform');
+      next = el('a', 'oc-name oc-linked-name');
+      next.appendChild(wearing({ subject: p.subject }, p.display_name || p.username, p.username));
+      next.href = LIVE + '/u/' + p.subject; next.setAttribute('data-subject', p.subject); next.setAttribute('data-handle', p.username);
+      next.setAttribute('aria-haspopup', 'dialog');
+      if (as && typeof as.name === 'string' && as.name) next.setAttribute('data-writes-as', 'Writes on ' + platformInfo(plat).name + ' as ' + as.name);
+      next.insertBefore(platformBadge(plat), next.firstChild);
+      if (p.avatar_url && /^https:\/\/[^\s"')]+$/.test(p.avatar_url)) { next.setAttribute('data-av', p.avatar_url); li.style.setProperty('--av-img', 'url("' + p.avatar_url + '")'); }
+      else if (was.av) li.style.setProperty('--av-img', was.av); else li.style.removeProperty('--av-img');
+    } else {
+      delete li.__asPlatform;
+      if (was.av) li.style.setProperty('--av-img', was.av); else li.style.removeProperty('--av-img');
+    }
+    who.replaceWith(next);
+  }
   function removeIds(ids, withdrawQuotes = true) {
     if (!feed || !Array.isArray(ids)) return;
     ids.forEach(function (id) { var x = feed.querySelector('[data-id="' + Number(id) + '"]'); if (x) x.remove(); });
@@ -2151,6 +2175,8 @@
         m.ids.forEach(function (id) { markHeld(feed.querySelector('[data-id="' + Number(id) + '"]'), m.why); });
       } else if (m.type === 'decor-updated') {
         applyDecorUpdate(m);
+      } else if (m.type === 'line-person' && Array.isArray(m.ids)) {
+        m.ids.forEach(function (id) { linePerson(feed.querySelector('li.oc-msg[data-id="' + Number(id) + '"]'), m.person, m.as); });
       } else if (m.type === 'live-card' && m.message) {
         liveCardNews(m.message);
         if (Array.isArray(m.joined)) removeIds(m.joined, false); // folded into a live card, not deleted
@@ -3351,7 +3377,7 @@
       dismissShared();
       if (same) return;
       var row = a.closest('.oc-msg, .oc-bubble-row');
-      var where = placeText(placeOf(row));
+      var where = [placeText(placeOf(row)), a.getAttribute('data-writes-as')].filter(Boolean).join(' · ');
       var ticket = openTicket;
       target = { name: a, row: row, subject: subject }; opening = true;
       sharedCard.init({ apiBase: 'https://openvibe.network', token: cfg.me ? sessionToken() : null });
@@ -3389,6 +3415,7 @@
       head.append(av, id, x);
       card.appendChild(head);
       var where = placeOf(li); if (where) { var w = el('p', 'oc-pcard-where'); w.appendChild(where.cloneNode(true)); card.appendChild(w); }
+      if (a.getAttribute('data-writes-as')) card.appendChild(el('p', 'oc-pcard-where oc-pcard-as', a.getAttribute('data-writes-as')));
       var acts = el('div', 'oc-pcard-acts');
       var profile = act('a', 'oc-pcard-profile', 'Profile'); profile.href = LIVE + '/u/' + subject; profile.target = '_blank'; profile.rel = 'noopener';
       acts.appendChild(profile);

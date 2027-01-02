@@ -121,6 +121,9 @@ async function message(chatServer, p, now) {
     const message = saved.id || saved.twin_of;
     if (message) await db.run(`INSERT INTO openre_lines (line_id, stream_id, openre_stream, platform, writer_id, writer_login, message_id, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT (line_id) DO NOTHING`, [`${place.id}:${p.id}`.slice(0, 120), stream.id, p.stream_id, place.id, w.id || null, w.login ? String(w.login).toLowerCase() : null, message, now]);
+    // The writer's linked OpenVibe person, if they show it in chats (linked-people.js): the line that stands becomes them a
+    // moment later; it is never waited for. The platform's own id only, never the name somebody else may take over.
+    if (message && !saved.refused) require('./linked-people').line(chatServer, { platform: place.id, id: str(w.id, 100) ? w.id : null, name, messageId: message, streamId: stream.id });
     if (saved.suppressed || saved.refused || !saved.id) return 'left_out';
     if (now - prunedAt > 3600_000) {
         prunedAt = now;

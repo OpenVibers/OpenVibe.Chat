@@ -23,6 +23,8 @@
  *   openre.session.*, openre.chat.*  the lines of Twitch, Kick and YouTube from OpenRestream, with CHAT_OPENRE_LINES on
  *                           (../chat/openre-lines.js; boot subscribes to them only then). Their once is the ingress's
  *                           own keys for each platform line, not the inbox. Off: acknowledged as ignored:off.
+ *   network.identity.linked_person.changed  a linked Twitch, Kick or YouTube account may show as somebody else now, or as
+ *                           nobody: ../chat/linked-people.js asks again, with CHAT_LINKED_PEOPLE on (else ignored:off).
  *   network.ai_training.changed  someone turned "Use my public posts for AI training" off or on (Contracts 0.494.0):
  *                           ../archive/ai-training.js keeps the newest revision per person, so the chat log's pages
  *                           with their lines say noai at once instead of within the reader's 5-minute recheck.
@@ -192,6 +194,12 @@ function createEventsConsumer({ chatServer, secrets = [], now = () => Date.now()
             // answered after Network took the part or confirmation, so a failure is redelivered without erasing twice.
             const onErased = (subjects, ids) => { for (const id of ids) ctx.invalidateUser(id); };
             return direct(() => require('../chat/account-data').apply(event, { log, onErased }));
+        }
+        if (event.event_type === 'network.identity.linked_person.changed') {
+            // A linked account may show as another person now, or as nobody (../chat/linked-people.js): asked again at once.
+            const linked = require('../chat/linked-people');
+            const p = event.payload && typeof event.payload === 'object' ? event.payload : {};
+            return direct(() => (event.source !== 'network' ? 'ignored:source' : !linked.on() ? 'ignored:off' : linked.changed(chatServer, p.platform, p.account_hash)));
         }
         if (event.event_type.startsWith('openre.')) {
             return direct(() => (config.events.openreLines ? require('../chat/openre-lines').handle(chatServer, event, now()) : 'ignored:off'));
